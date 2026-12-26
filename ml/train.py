@@ -72,7 +72,7 @@ def detect_amp(device: torch.device):
 # Validation buckets
 # --------------------------------------------------------------------------- #
 def make_val_buckets(seed: int = 0, n_per: int = 8, min_duration_s: float = 2.0,
-                     max_duration_s: float = 6.0):
+                     max_duration_s: float = 10.0):
     """Fixed deterministic (name, [pcm, text]) buckets for validation."""
     buckets = [
         ("clean", dict(difficulty=0.0, fade_depth=0.0, qrm_prob=0.0, hum_prob=0.0,
@@ -89,12 +89,12 @@ def make_val_buckets(seed: int = 0, n_per: int = 8, min_duration_s: float = 2.0,
         for i in range(n_per):
             rng = np.random.default_rng(seed * 1009 + bi * 101 + i)
             diff = kw.get("difficulty", 0.3)
-            text = synth.random_message(rng, diff)
             kw2 = {k: v for k, v in kw.items() if k != "difficulty"}
-            pcm = synth.generate(
-                text, rng=rng, difficulty=diff, min_duration_s=min_duration_s,
+            pcm, text = synth.generate_sample(
+                rng, diff, min_duration_s=min_duration_s,
                 max_duration_s=max_duration_s, **kw2
             )
+            assert synth.ctc_feasible(pcm, text)
             samples.append((pcm, text))
         out.append((name, samples))
     return out
@@ -132,7 +132,7 @@ def main() -> None:
     p.add_argument("--steps-per-epoch", type=int, default=200)
     p.add_argument("--num-workers", type=int, default=None)
     p.add_argument("--min-duration-s", type=float, default=1.0)
-    p.add_argument("--max-duration-s", type=float, default=6.0)
+    p.add_argument("--max-duration-s", type=float, default=10.0)
     p.add_argument("--val-every", type=int, default=1, help="epochs between validations")
     p.add_argument("--samples-manifest", default=None, help="real FLAC manifest JSON")
     p.add_argument("--manifest-every", type=int, default=5)

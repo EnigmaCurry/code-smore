@@ -99,6 +99,29 @@ BatchNorm has already been **folded into the convs**, so no BN tensors appear.
 
 `288 == 3 * hidden == 3 * 96`.
 
+## 2b. Audio front-end (spectrogram) — must match `spec.py`
+
+Given mono `float32` PCM at `sr = 3200`:
+
+* **Framing (uncentered)**: frame `k = pcm[k*HOP : k*HOP + N_FFT]` for
+  `k = 0 .. (len(pcm) - N_FFT) // HOP`; if `len(pcm) < N_FFT`, zero-pad to
+  `N_FFT`.  `HOP = 48` (15 ms), `N_FFT = 256`.
+* **Periodic Hann window**: `w[n] = 0.5 * (1 - cos(2*pi*n / N_FFT))` for
+  `n = 0..N_FFT-1` (note: divide by `N_FFT`, NOT `N_FFT-1`).
+* **Magnitude**: `mag = |rfft(frame * w)|` (unnormalised), kept bins
+  `[F_BIN_START, F_BIN_END) = [24, 96)` → 72 bins, 300.0..1187.5 Hz at
+  12.5 Hz/bin.
+* **`noise_q85_log1p` normalisation** over the *whole* `(T, 72)` window:
+
+  1. Flatten `mag` to `N = T * 72` values, sort ascending → `s[0..N-1]`.
+  2. `pos = 0.85 * (N - 1)`, `lo = floor(pos)`, `hi = ceil(pos)`.
+  3. `q85 = s[lo] + (pos - lo) * (s[hi] - s[lo])`  — i.e. NumPy's
+     `np.quantile(mag, 0.85)` default `method="linear"`, computed in `f64`.
+  4. `floor = max(q85, 1e-5)`.
+  5. `feat = log1p(mag / floor)`, cast to `f32`.
+
+`feat` is the model input `[1, 1, T, 72]`.
+
 ## 3. Model forward pass (what the Rust engine must reproduce)
 
 Input features: `x [B=1, 1, T, 72]` (72 = `f_bin_end - f_bin_start`).  Activations:

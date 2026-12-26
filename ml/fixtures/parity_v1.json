@@ -70,10 +70,10 @@
     45
   ],
   "checksums": {
-    "pcm_sum": -0.02174258406739682,
-    "spectrogram_sum": 4052.372764280967,
-    "log_probs_sum": -11279.14055609703,
+    "pcm_sum": -0.027186475254893594,
+    "spectrogram_sum": 3750.7421982834057,
+    "log_probs_sum": -11268.709409952164,
     "bin_sha256": "50f37c876b455fd60bf87c55c0a47b39aaeeab0742fe7e9f3ce0c9f9892ad0a9",
-    "npz_sha256": "fa6c358e2301921a1fd1056dae176bdcc2868177a2b66f5108b1cff7feef93e7"
+    "npz_sha256": "4ca38736bb48cb8bacc0d7a312ea9921505f4dc7f30aeb50e89b7018fa9b3003"
   }
 }

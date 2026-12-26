@@ -95,35 +95,33 @@ def _freq(rng: np.random.Generator) -> str:
     return rng.choice(_FREQS)
 
 
-def random_message(rng: np.random.Generator, difficulty: float = 0.5) -> str:
-    """One realistic QSO-style message.  ``difficulty`` is unused directly but
-    kept in the signature so callers can bias content (e.g. more random groups
-    at high difficulty -> fewer hallucinated dictionary words)."""
-    parts: list[str] = []
-    n = int(rng.integers(2, 6))
-    # At high difficulty lean toward random alphanumeric groups (callsign-like),
-    # and away from dictionary words, so the model never hallucinates words.
+def _random_token(rng: np.random.Generator, difficulty: float = 0.5) -> str:
+    """One random message token (callsign / grid / freq / word / group / etc.)."""
     group_w = 0.10 + 0.35 * float(np.clip(difficulty, 0.0, 1.0))
     qso_w = max(0.02, 0.30 - 0.30 * float(np.clip(difficulty, 0.0, 1.0)))
     raw = np.array([0.24, 0.24, 0.08, 0.08, 0.12, group_w, 0.06, qso_w], dtype=float)
     p = raw / raw.sum()
     cats = ["call", "call", "grid", "freq", "word", "group", "prosign", "qso"]
-    for _ in range(n):
-        k = rng.choice(cats, p=p)
-        if k == "call":
-            parts.append(_callsign(rng))
-        elif k == "grid":
-            parts.append(_grid(rng))
-        elif k == "freq":
-            parts.append(_freq(rng))
-        elif k == "word":
-            parts.append(_word(rng))
-        elif k == "group":
-            parts.append(_group(rng))
-        elif k == "prosign":
-            parts.append(rng.choice(["=", "+", "=", "KN", "BK", "?"]))
-        else:
-            parts.append(rng.choice(QSO_WORDS))
+    k = rng.choice(cats, p=p)
+    if k == "call":
+        return _callsign(rng)
+    if k == "grid":
+        return _grid(rng)
+    if k == "freq":
+        return _freq(rng)
+    if k == "word":
+        return _word(rng)
+    if k == "group":
+        return _group(rng)
+    if k == "prosign":
+        return rng.choice(["=", "+", "=", "KN", "BK", "?"])
+    return rng.choice(QSO_WORDS)
+
+
+def random_message(rng: np.random.Generator, difficulty: float = 0.5) -> str:
+    """One realistic QSO-style message.  ``difficulty`` biases content toward
+    random alphanumeric groups at high difficulty (fewer hallucinated words)."""
+    parts = [_random_token(rng, difficulty) for _ in range(int(rng.integers(2, 6)))]
     msg = " ".join(parts)
     # Occasional operator error-correction run (five dits).
     if rng.random() < 0.06:
@@ -216,6 +214,83 @@ def _text_to_segments(
                 dur *= _jitter(rng, 0.12 * js)
                 segs.append((True, max(dur, 0.5 * unit0), "dit" if sym == "." else "dah"))
     return segs
+
+
+def _render_char_segs(
+    ch: str, unit0: float, ratio: float, rng: np.random.Generator, js: float
+) -> tuple[list[tuple[bool, float, str]], float]:
+    """Render one character's elements (no leading gap).  Returns (segs, dur_s)."""
+    code = MORSE.get(ch.upper())
+    if not code:
+        return [], 0.0
+    segs: list[tuple[bool, float, str]] = []
+    dur = 0.0
+    for ei, sym in enumerate(code):
+        if ei > 0:
+            g = INTRA_GAP_UNITS * unit0 * _jitter(rng, 0.2 * js)
+            segs.append((False, g, "intra"))
+            dur += g
+        d = unit0 if sym == "." else ratio * unit0
+        d *= _jitter(rng, 0.12 * js)
+        d = max(d, 0.5 * unit0)
+        segs.append((True, d, "dit" if sym == "." else "dah"))
+        dur += d
+    return segs, dur
+
+
+def fit_message(
+    rng: np.random.Generator,
+    difficulty: float,
+    *,
+    wpm: float,
+    ratio: float,
+    fist: str = "auto",
+    budget_s: float,
+    lead_s: float = 0.05,
+) -> tuple[str, list[tuple[bool, float, str]]]:
+    """Build a message whose Morse rendering fits inside ``budget_s`` seconds.
+
+    Characters are appended one at a time; a character (and its preceding gap)
+    is committed only when its *entire* Morse code fits in the remaining budget,
+    so the envelope is NEVER truncated mid-character and the returned text label
+    matches the audio exactly.  Returns ``(text, segs)``.
+    """
+    unit0 = 1.2 / wpm
+    if fist == "auto":
+        fist = rng.choice(["straight", "bug", "paddle"])
+    js = _FIST_JITTER[fist]
+    farnsworth = rng.random() < 0.3
+    farn = float(rng.uniform(1.3, 2.6)) if farnsworth else 1.0
+
+    text = ""
+    segs: list[tuple[bool, float, str]] = []
+    dur = lead_s
+    for _ in range(int(rng.integers(2, 6))):
+        token = _random_token(rng, difficulty).upper()
+        for ci, ch in enumerate(token):
+            if ch not in MORSE:
+                continue
+            char_segs, char_dur = _render_char_segs(ch, unit0, ratio, rng, js)
+            gap = 0.0
+            gap_kind = "char"
+            if text:
+                if ci == 0:
+                    gap = _word_gap_seconds(unit0, farn, rng, js)
+                    gap_kind = "word"
+                else:
+                    gap = _char_gap_seconds(unit0, farn, rng, js)
+            if text and dur + gap + char_dur > budget_s:
+                # this whole character (plus its gap) would overflow -> stop.
+                # (The very first character is always committed so the message
+                #  is never empty, even if the budget is tiny / WPM very slow.)
+                return text, segs
+            if gap > 0:
+                segs.append((False, gap, gap_kind))
+                dur += gap
+            segs.extend(char_segs)
+            dur += char_dur
+            text += ch
+    return text, segs
 
 
 def _write_rc(env: np.ndarray, s: int, e: int, r: int) -> None:
@@ -316,18 +391,19 @@ def _qsb(sig: np.ndarray, rng: np.random.Generator, depth: float = 1.0) -> np.nd
 
 
 def _qrm(rng: np.random.Generator, n: int, main_tone: float) -> np.ndarray:
-    """Off-frequency interfering CW tone(s), weaker than the target."""
+    """Off-frequency interfering CW tone(s), returned at unit RMS so the caller
+    can scale them relative to the target signal (keeping the target dominant)."""
     out = np.zeros(n, dtype=np.float32)
     t = np.arange(n, dtype=np.float64) / SR
     for _ in range(int(rng.integers(1, 3))):
         f = main_tone + float(rng.choice([-1.0, 1.0]) * rng.uniform(40.0, 180.0))
-        amp = float(rng.uniform(0.05, 0.4))
         gate = (
             np.sin(2.0 * np.pi * rng.uniform(0.3, 1.5) * t + rng.uniform(0, 2 * np.pi))
             > rng.uniform(-0.5, 0.3)
         ).astype(np.float32)
-        out += amp * np.sin(2.0 * np.pi * f * t).astype(np.float32) * gate
-    return out
+        out += np.sin(2.0 * np.pi * f * t).astype(np.float32) * gate
+    rms = float(np.sqrt(np.mean(out.astype(np.float64) ** 2))) + 1e-9
+    return (out / rms).astype(np.float32)
 
 
 def _hum(rng: np.random.Generator, n: int) -> np.ndarray:
@@ -359,15 +435,12 @@ def _qrn(rng: np.random.Generator, n: int) -> np.ndarray:
     return out.astype(np.float32)
 
 
-def _soft_clip_agc(sig: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+def _soft_clip(sig: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """Mild soft clipping (a gentle limiter).  A memoryless `tanh` nonlinearity
+    applied to the *whole* signal+noise mixture preserves the SNR ratio for the
+    (small-signal) operating region and does not pump noise in the gaps."""
     thr = float(rng.uniform(0.7, 1.5))
-    sig = np.tanh(sig / thr) * thr
-    win = 256
-    rms = np.sqrt(np.convolve(sig.astype(np.float64) ** 2, np.ones(win) / win, mode="same"))
-    target = float(rng.uniform(0.15, 0.4))
-    gain = np.clip(target / (rms + 1e-6), 0.1, 4.0)
-    gain = np.convolve(gain, np.ones(128) / 128, mode="same")
-    return (sig * gain).astype(np.float32)
+    return (np.tanh(sig / thr) * thr).astype(np.float32)
 
 
 def _reverb(sig: np.ndarray, rng: np.random.Generator) -> np.ndarray:
@@ -389,6 +462,112 @@ def _reverb(sig: np.ndarray, rng: np.random.Generator) -> np.ndarray:
 # --------------------------------------------------------------------------- #
 # Top-level generator
 # --------------------------------------------------------------------------- #
+def _pick_keying(rng: np.random.Generator, difficulty: float) -> dict:
+    return dict(
+        wpm=float(np.exp(rng.uniform(np.log(6.0), np.log(45.0)))),
+        tone_hz=float(rng.uniform(360.0, 1080.0)),
+        ratio=float(rng.uniform(2.2, 4.2)),
+        rise_ms=float(rng.uniform(1.0, 12.0)),
+        snr_db=25.0 - 31.0 * float(np.clip(difficulty, 0.0, 1.0)),
+    )
+
+
+def _render(
+    segs,
+    *,
+    tone_hz: float,
+    rise_s: float,
+    snr_db: float,
+    fade_depth: float,
+    noise_kind: Optional[str],
+    hangover_ms: Optional[float],
+    qrm_prob: float,
+    hum_prob: float,
+    squelch_prob: float,
+    reverb_prob: float,
+    bandpass: bool,
+    min_duration_s: float,
+    tail_s: float,
+    rng: np.random.Generator,
+    return_info: bool = False,
+):
+    env = _envelope(segs, rise_s, rng)
+
+    # Key-up acoustic / reverb hangover tail (10-60 ms), as observed in real
+    # recordings: convolve the keying envelope with a short exponential room IR
+    # so dits ring on and gaps close up.
+    if hangover_ms is None:
+        hangover_ms = float(rng.uniform(10.0, 60.0)) if rng.random() < 0.5 else 0.0
+    if hangover_ms > 0:
+        tau = hangover_ms / 1000.0
+        L = max(1, int(round(tau * SR * 4)))
+        h = np.exp(-np.arange(L) / (tau * SR)).astype(np.float32)
+        h /= h.sum()
+        env = np.convolve(env, h, mode="same").astype(np.float32)
+        env = np.clip(env, 0.0, None)
+
+    n = env.shape[0]
+    carrier = _carrier(tone_hz, n, rng)
+    clean = (carrier * env).astype(np.float32)
+
+    # Target tone through the channel (fading + bandpass), so the SNR reference
+    # is the signal *actually present* (fading included), measured BEFORE gain.
+    target = _qsb(clean, rng, fade_depth)
+    if bandpass:
+        target = _bandpass(target, rng)
+    active = env > 0.5
+    ref_power = float(np.mean(target[active] ** 2)) if np.any(active) else 1e-12
+    ref_power = max(ref_power, 1e-12)
+    target_rms = float(np.sqrt(ref_power))
+
+    sig = target
+    if rng.random() < qrm_prob:
+        # Interfering CW scaled relative to the target so it stays dominant.
+        sig = sig + _qrm(rng, n, tone_hz) * (target_rms * float(rng.uniform(0.1, 0.6)))
+    if rng.random() < hum_prob:
+        sig = sig + _hum(rng, n) * target_rms
+
+    # Add noise at the EXACT requested target SNR (relative to ref_power).
+    noise = _noise(n, rng, noise_kind)
+    p_noise = float(np.mean(noise.astype(np.float64) ** 2)) + 1e-12
+    noise = noise * np.sqrt((ref_power / (10.0 ** (snr_db / 10.0))) / p_noise).astype(np.float32)
+    sig = sig + noise
+
+    if rng.random() < squelch_prob:
+        sig = sig + _qrn(rng, n)
+    sig = _soft_clip(sig, rng)
+    if rng.random() < reverb_prob:
+        sig = _reverb(sig, rng)
+
+    # Random overall output gain AFTER mixing signal + noise (SNR-invariant).
+    gain = float(rng.uniform(0.01, 1.0))
+    sig = sig * gain
+
+    # squelch tail + pad to min duration (never truncates the rendered Morse).
+    tail = int(round(tail_s * SR))
+    sig = np.concatenate([sig, np.zeros(tail, dtype=np.float32)])
+    min_n = int(round(min_duration_s * SR))
+    if sig.shape[0] < min_n:
+        sig = np.concatenate([sig, np.zeros(min_n - sig.shape[0], dtype=np.float32)])
+    sig = sig - float(np.mean(sig))
+    peak = float(np.abs(sig).max()) + 1e-9
+    sig = (sig / peak * 0.95).astype(np.float32)
+
+    if return_info:
+        info = dict(
+            snr_db=snr_db,
+            gain=gain,
+            ref_power=ref_power,
+            noise_power=float(np.mean(noise.astype(np.float64) ** 2)),
+            target=target,
+            noise=noise,
+            env=env,
+            n=n,
+        )
+        return sig, info
+    return sig
+
+
 def generate(
     text: str,
     *,
@@ -405,7 +584,6 @@ def generate(
     noise_kind: Optional[str] = None,
     hangover_ms: Optional[float] = None,
     min_duration_s: float = 1.0,
-    max_duration_s: Optional[float] = None,
     tail_s: float = 0.25,
     qrm_prob: float = 0.6,
     hum_prob: float = 0.5,
@@ -413,9 +591,8 @@ def generate(
     reverb_prob: float = 0.35,
     bandpass: bool = True,
 ) -> np.ndarray:
-    """Synthesize one CW clip (mono float32 at ``spec.SR``).
-
-    ``difficulty`` in [0, 1] maps SNR from +25 dB (0) to -6 dB (1) when
+    """Synthesize one CW clip for an EXPLICIT ``text`` (rendered in full, never
+    truncated).  ``difficulty`` maps SNR from +25 dB (0) to -6 dB (1) when
     ``snr_db`` is not given explicitly.
     """
     if rng is None:
@@ -435,65 +612,95 @@ def generate(
     rise_s = rise_ms / 1000.0
 
     segs = _text_to_segments(text, wpm, ratio, rng, fist)
-    env = _envelope(segs, rise_s, rng)
+    return _render(
+        segs,
+        tone_hz=tone_hz,
+        rise_s=rise_s,
+        snr_db=snr_db,
+        fade_depth=fade_depth,
+        noise_kind=noise_kind,
+        hangover_ms=hangover_ms,
+        qrm_prob=qrm_prob,
+        hum_prob=hum_prob,
+        squelch_prob=squelch_prob,
+        reverb_prob=reverb_prob,
+        bandpass=bandpass,
+        min_duration_s=min_duration_s,
+        tail_s=tail_s,
+        rng=rng,
+    )
 
-    # Key-up acoustic / reverb hangover tail (10-60 ms), as observed in real
-    # recordings: convolve the keying envelope with a short exponential room IR
-    # so dits ring on and gaps close up.
-    if hangover_ms is None:
-        hangover_ms = float(rng.uniform(10.0, 60.0)) if rng.random() < 0.5 else 0.0
-    if hangover_ms > 0:
-        tau = hangover_ms / 1000.0
-        L = max(1, int(round(tau * SR * 4)))
-        h = np.exp(-np.arange(L) / (tau * SR)).astype(np.float32)
-        h /= h.sum()
-        env = np.convolve(env, h, mode="same").astype(np.float32)
-        env = np.clip(env, 0.0, None)
 
-    if max_duration_s is not None:
-        env = env[: max(1, int(round(max_duration_s * SR)))]
-    n = env.shape[0]
-    carrier = _carrier(tone_hz, n, rng)
-    clean = (carrier * env).astype(np.float32)
+def generate_sample(
+    rng: np.random.Generator,
+    difficulty: float = 0.5,
+    *,
+    min_duration_s: float = 1.0,
+    max_duration_s: float = 10.0,
+    tail_s: float = 0.25,
+    fist: str = "auto",
+    fade_depth: Optional[float] = None,
+    noise_kind: Optional[str] = None,
+    hangover_ms: Optional[float] = None,
+    qrm_prob: float = 0.6,
+    hum_prob: float = 0.5,
+    squelch_prob: float = 0.5,
+    reverb_prob: float = 0.35,
+    bandpass: bool = True,
+    return_info: bool = False,
+):
+    """Generate one training clip whose text is BUILT to fit ``max_duration_s``.
 
-    # reference power measured on the key-down region of the *clean* tone.
-    active = env > 0.5
-    ref_power = float(np.mean(clean[active] ** 2)) if np.any(active) else 1e-12
-    ref_power = max(ref_power, 1e-12)
+    Characters are appended until the next whole character would overflow the
+    budget (plus a drift/hangover margin), so the Morse envelope is never
+    truncated mid-character and the returned ``text`` label matches the audio
+    exactly.  Returns ``(pcm, text)`` or ``(pcm, text, info)``.
+    """
+    k = _pick_keying(rng, difficulty)
+    if fade_depth is None:
+        fade_depth = float(rng.uniform(0.1, 1.0))
+    drift_margin = max_duration_s * 0.08 + 0.1  # WPM drift + hangover tail margin
+    budget_s = max(0.3, max_duration_s - tail_s - drift_margin)
+    text, segs = fit_message(
+        rng, difficulty, wpm=k["wpm"], ratio=k["ratio"], fist=fist, budget_s=budget_s
+    )
+    kw = dict(
+        tone_hz=k["tone_hz"],
+        rise_s=k["rise_ms"] / 1000.0,
+        snr_db=k["snr_db"],
+        fade_depth=fade_depth,
+        noise_kind=noise_kind,
+        hangover_ms=hangover_ms,
+        qrm_prob=qrm_prob,
+        hum_prob=hum_prob,
+        squelch_prob=squelch_prob,
+        reverb_prob=reverb_prob,
+        bandpass=bandpass,
+        min_duration_s=min_duration_s,
+        tail_s=tail_s,
+        rng=rng,
+    )
+    if return_info:
+        pcm, info = _render(segs, return_info=True, **kw)
+        info["text"] = text
+        info["wpm"] = k["wpm"]
+        info["tone_hz"] = k["tone_hz"]
+        return pcm, text, info
+    return _render(segs, **kw), text
 
-    sig = clean
-    if rng.random() < qrm_prob:
-        sig = sig + _qrm(rng, n, tone_hz)
-    if rng.random() < hum_prob:
-        sig = sig + _hum(rng, n)
-    sig = sig * float(rng.uniform(0.01, 1.0))     # random gain
-    sig = _qsb(sig, rng, fade_depth)               # slow fading
-    if bandpass:
-        sig = _bandpass(sig, rng)                  # receiver filtering
 
-    # noise at target SNR relative to the clean tone power (2.5 kHz reference).
-    noise = _noise(n, rng, noise_kind)
-    p_noise = float(np.mean(noise.astype(np.float64) ** 2)) + 1e-12
-    target_noise_power = ref_power / (10.0 ** (snr_db / 10.0))
-    sig = sig + noise * np.sqrt(target_noise_power / p_noise).astype(np.float32)
+def ctc_feasible(pcm: np.ndarray, text: str) -> bool:
+    """True iff CTC can align ``text`` given the clip's model output length.
 
-    if rng.random() < squelch_prob:
-        sig = sig + _qrn(rng, n)
-    sig = _soft_clip_agc(sig, rng)
-    if rng.random() < reverb_prob:
-        sig = _reverb(sig, rng)
-
-    # pad to min duration / add squelch tail.
-    tail = int(round(tail_s * SR))
-    sig = np.concatenate([sig, np.zeros(tail, dtype=np.float32)])
-    min_n = int(round(min_duration_s * SR))
-    if sig.shape[0] < min_n:
-        sig = np.concatenate([sig, np.zeros(min_n - sig.shape[0], dtype=np.float32)])
-    # keep DC out and avoid clipping catastrophically.
-    sig = sig - float(np.mean(sig))
-    peak = float(np.abs(sig).max()) + 1e-9
-    sig = (sig / peak * 0.95).astype(np.float32)
-    return sig
+    CTC requires output_frames >= len(target) + (adjacent identical chars) + 2
+    (one extra frame per repeat so a collapse boundary can be emitted).
+    """
+    idxs = spec.text_to_indices(text)
+    if not idxs:
+        return False
+    n_adj = sum(1 for a, b in zip(idxs, idxs[1:]) if a == b)
+    out_frames = spec.pcm_to_feat_out_len(len(pcm))
+    return out_frames >= len(idxs) + n_adj + 2
 
 
 # --------------------------------------------------------------------------- #
@@ -550,7 +757,7 @@ class SynthDataset(torch.utils.data.Dataset):
         seed: Optional[int] = None,
         difficulty: tuple[float, float] = (0.0, 1.0),
         min_duration_s: float = 1.0,
-        max_duration_s: float = 8.0,
+        max_duration_s: float = 10.0,
     ):
         super().__init__()
         self.length = length
@@ -568,12 +775,11 @@ class SynthDataset(torch.utils.data.Dataset):
         else:
             rng = np.random.default_rng(self.seed * 100003 + idx)
         diff = float(rng.uniform(*self.difficulty))
-        text = random_message(rng, diff)
-        pcm = generate(
-            text,
-            rng=rng,
-            difficulty=diff,
+        pcm, text = generate_sample(
+            rng,
+            diff,
             min_duration_s=self.min_duration_s,
             max_duration_s=self.max_duration_s,
         )
+        assert ctc_feasible(pcm, text), f"CTC infeasible sample (idx={idx})"
         return pcm.astype(np.float32), text
