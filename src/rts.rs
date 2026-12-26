@@ -1,4 +1,4 @@
-use crate::debug;
+use crate::prelude::debug;
 use anyhow::Context;
 use serialport::SerialPort;
 use std::time::Duration;
