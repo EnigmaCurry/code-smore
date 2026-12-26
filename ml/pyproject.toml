@@ -1,0 +1,32 @@
+[project]
+name = "code-smore-ml"
+version = "0.1.0"
+description = "CRNN-CTC Morse (CW) decoder: synthesis, training, evaluation, export"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = [
+    "torch>=2.5",
+    "numpy>=1.26",
+    "scipy>=1.12",
+    "soundfile>=0.12",
+]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+# Flat layout: the project root (ml/) *is* the `ml` package.  Running from the
+# repository root as `python -m ml.train` works with no install; `cd ml &&
+# uv sync` installs it editable so `python -m ml.train` works from anywhere.
+[tool.setuptools]
+packages = ["ml"]
+
+[tool.setuptools.package-dir]
+ml = "."
+
+[tool.uv]
+# CPU / aarch64: the default PyPI wheel is used.
+# NVIDIA GPU (Blackwell sm_120 and newer): install torch from the cu128 index,
+#   uv pip install torch --index-url https://download.pytorch.org/whl/cu128
+# then `uv pip install -e .`.

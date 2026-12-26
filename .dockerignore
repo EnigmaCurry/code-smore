@@ -1,0 +1,21 @@
+# Docker build context exclusions — keep `docker build -f ml/Dockerfile .`
+# from shipping the local venv (GBs), training artifacts, or git history.
+.git
+.mj
+target
+.venv
+ml/.venv
+ml/runs
+**/__pycache__
+*.pyc
+*.pt
+*.ckpt
+*.bin
+*.npz
+*.egg-info
+build
+dist
+# ... but the tracked deterministic parity fixtures are part of the project:
+!ml/fixtures/*.bin
+!ml/fixtures/*.npz
+!ml/fixtures/*.json
