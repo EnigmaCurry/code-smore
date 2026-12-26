@@ -117,14 +117,20 @@ def compute_spectrogram(pcm: np.ndarray) -> np.ndarray:
     2. unnormalised magnitude of the real FFT: mag = |rfft(frame * w)|
     3. slice bins [F_BIN_START, F_BIN_END) == 72 bins, 300.0..1187.5 Hz
     4. noise_q85_log1p normalisation over the *whole* (T, 72) window:
-          q85 = quantile(mag, 0.85); floor = max(q85, 1e-5); feat = log1p(mag/floor)
+          q85   = np.quantile(mag, 0.85)          # method="linear", in f64
+          floor = max(q85, 1e-5)
+          feat  = np.log1p(mag / floor)           # -> f32
+
+    The linear quantile is defined exactly as (mag flattened to N = T*72,
+    sorted ascending s[0..N-1]):  pos = 0.85*(N-1), lo = floor(pos),
+    hi = ceil(pos), q85 = s[lo] + (pos - lo) * (s[hi] - s[lo]).
     """
     frames = frames_from_pcm(pcm)               # (T, N_FFT) float32
     w = hann(N_FFT)
     windowed = frames * w                        # (T, N_FFT) float32
     mag = np.abs(np.fft.rfft(windowed, axis=-1))  # (T, N_FFT//2 + 1) float32
     mag = mag[:, F_BIN_START:F_BIN_END]          # (T, 72) float32
-    q85 = float(np.quantile(mag, 0.85))
+    q85 = float(np.quantile(mag, 0.85))          # np default: method="linear", f64
     floor = max(q85, 1e-5)
     feat = np.log1p(mag / floor).astype(np.float32)
     return feat
