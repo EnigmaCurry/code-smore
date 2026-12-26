@@ -4,3 +4,21 @@ licenses.json
 /_test
 /*.profraw
 /*.profdata
+
+# --- ML pipeline ---
+ml/.venv/
+ml/runs/
+ml/__pycache__/
+__pycache__/
+*.pyc
+*.pt
+*.ckpt
+*.bin
+*.npz
+*.egg-info/
+build/
+dist/
+# ... but the deterministic parity fixtures are tracked on purpose:
+!ml/fixtures/*.bin
+!ml/fixtures/*.npz
+!ml/fixtures/*.json
