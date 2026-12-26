@@ -116,7 +116,11 @@ Given mono `float32` PCM at `sr = 3200`:
   1. Flatten `mag` to `N = T * 72` values, sort ascending → `s[0..N-1]`.
   2. `pos = 0.85 * (N - 1)`, `lo = floor(pos)`, `hi = ceil(pos)`.
   3. `q85 = s[lo] + (pos - lo) * (s[hi] - s[lo])`  — i.e. NumPy's
-     `np.quantile(mag, 0.85)` default `method="linear"`, computed in `f64`.
+     `np.quantile(mag, 0.85)` default `method="linear"`.  The interpolation is
+     performed in the input dtype (`f32`); a `f64` interpolation of the same
+     values differs by at most ~1 ULP (~6e-8 relative), far below the
+     `< 1e-4` parity budget, so the Rust engine may compute `q85` in either
+     `f32` or `f64`.
   4. `floor = max(q85, 1e-5)`.
   5. `feat = log1p(mag / floor)`, cast to `f32`.
 
