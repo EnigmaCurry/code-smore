@@ -74,7 +74,8 @@ def fold_batchnorm(model: CwCrnnCtc) -> CwCrnnCtcFolded:
         new_bias_c   = (conv.bias_c - mean_c) * gamma_c/sqrt(var_c+eps) + beta_c
     """
     model = model.eval()
-    folded = CwCrnnCtcFolded()
+    device = next(model.parameters()).device
+    folded = CwCrnnCtcFolded().to(device)
     folded.backend.load_state_dict(model.backend.state_dict())
     with torch.no_grad():
         for c_name, bn_name in (("conv1", "bn1"), ("conv2", "bn2"), ("conv3", "bn3")):
@@ -88,14 +89,33 @@ def fold_batchnorm(model: CwCrnnCtc) -> CwCrnnCtcFolded:
 
 
 def verify_fold(model: CwCrnnCtc, folded: CwCrnnCtcFolded, T: int = 200) -> float:
-    """Max |folded - unfolded| on a random input; must be < 1e-5."""
+    """Max |folded - unfolded| on a random input; must be < 1e-5.
+
+    Runs the probe on the model's device and disables TF32 (cuDNN/matmul) so
+    the check is true mathematical parity: TF32 rounding on Blackwell GPUs can
+    otherwise push the difference above 1e-5 for purely numerical reasons.
+    """
     model = model.eval()
     folded = folded.eval()
-    x = torch.randn(2, 1, T, spec.N_FBIN)
-    with torch.no_grad():
-        a = model(x)
-        b = folded(x)
-    return float((a - b).abs().max().item())
+    device = next(model.parameters()).device
+    folded = folded.to(device)
+    x = torch.randn(2, 1, T, spec.N_FBIN, device=device)
+
+    prev_cudnn = torch.backends.cudnn.allow_tf32
+    matmul_backend = getattr(torch.backends.cuda, "matmul", None)
+    prev_matmul = matmul_backend.allow_tf32 if matmul_backend is not None else None
+    try:
+        torch.backends.cudnn.allow_tf32 = False
+        if matmul_backend is not None:
+            matmul_backend.allow_tf32 = False
+        with torch.no_grad():
+            a = model(x)
+            b = folded(x)
+        return float((a - b).abs().max().item())
+    finally:
+        torch.backends.cudnn.allow_tf32 = prev_cudnn
+        if matmul_backend is not None and prev_matmul is not None:
+            matmul_backend.allow_tf32 = prev_matmul
 
 
 # --------------------------------------------------------------------------- #

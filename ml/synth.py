@@ -7,6 +7,13 @@ Everything is numpy/scipy so DataLoader workers can keep a GPU saturated.
 The synthesis is intentionally *not* bit-reproducible across numpy versions;
 use ``seed=`` (or pass an ``rng``) only when you need a repeatable clip, e.g.
 for the parity fixture or the fixed validation buckets.
+
+The training distribution is deliberately broad (see ``_sample_condition``):
+~15% ultra-clean crystal-locked clips (+30..+60 dB), ~45% good-to-moderate
+(+8..+30 dB), ~40% challenging (-5..+8 dB with QSB / FM hiss / QRM / QRN /
+reverb / hangover).  This mirrors the real IC-7300 / IC-705 recordings from
+40 dB down to noisy pickups, so the model is not over-fit to clean synthetic
+audio.
 """
 
 from __future__ import annotations
@@ -38,14 +45,52 @@ QSO_WORDS = [
     "TX", "RX", "RPT", "AGN", "PSE", "TNX", "QSL", "QSO", "CALL", "GRID",
 ]
 
-WORDS = [
-    "GOOD", "EVENING", "MORNING", "AFTERNOON", "STATION", "SIGNAL", "REPORT",
-    "ANTENNA", "POWER", "WEATHER", "SUNNY", "CLOUDY", "RAIN", "SNOW", "WIND",
-    "RADIO", "TRANSCEIVER", "COIL", "BATTERY", "SOLAR", "PORTABLE", "MOBILE",
-    "HOME", "FIELD", "CAMP", "MOUNTAIN", "RIVER", "LAKE", "CITY", "TOWN",
-    "FIVE", "NINE", "FOUR", "SEVEN", "THREE", "EIGHT", "LOUD", "CLEAR",
-    "COPY", "HEAR", "BAND", "VHF", "FM", "SIMPLEX", "REPEATER", "OFFSET",
-]
+# ~450 common everyday English words (articles, prepositions, pronouns, verbs,
+# nouns, adjectives, adverbs, conjunctions).  Deliberately generic prose — no
+# Winnie-the-Pooh or any other copyrighted source text.
+_WORDS_TEXT = """
+THE A AN THIS THAT THESE THOSE I YOU HE SHE IT WE THEY MY YOUR HIS HER ITS
+OUR THEIR ME HIM US THEM WHO WHOM WHOSE WHICH WHAT ALL ANY SOME FEW MANY MUCH
+EACH EVERY BOTH EITHER NEITHER NO NONE ONE OTHER ANOTHER SUCH OF IN TO FOR
+WITH ON AT FROM BY ABOUT INTO THROUGH DURING BEFORE AFTER ABOVE BELOW BETWEEN
+UNDER OVER AGAIN AGAINST WITHOUT WITHIN NEAR OFF UP DOWN OUT AROUND BEHIND
+BESIDE ALONG ACROSS TOWARD AND BUT OR NOR SO YET IF BECAUSE ALTHOUGH THOUGH
+WHILE UNLESS SINCE UNTIL WHEN WHERE WHETHER THAN BE IS ARE WAS WERE BEEN HAVE
+HAS HAD DO DOES DID WILL WOULD CAN COULD SHALL SHOULD MAY MIGHT MUST SAY SAID
+GO WENT GONE COME CAME GET GOT MAKE MADE KNOW KNEW KNOWN THINK THOUGHT SEE SAW
+SEEN TAKE TOOK TAKEN GIVE GAVE GIVEN USE USED FIND FOUND WANT WANTED NEED
+NEEDED LIKE LIKED LOOK LOOKED HEAR HEARD LISTEN WORK WORKED CALL CALLED ASK
+ASKED ANSWER TELL TOLD SHOW SHOWED BRING BROUGHT BUY BOUGHT SELL SOLD SEND
+SENT RECEIVE RECEIVED READ WRITE WROTE RUN RAN WALK WALKED TALK TALKED SPEAK
+SPOKE SIT SAT STAND STOOD PUT LET HELP HELPED TRY TRIED KEEP KEPT HOLD HELD
+TURN TURNED OPEN OPENED CLOSE CLOSED START STARTED STOP STOPPED FINISH
+FINISHED BUILD BUILT LIVE LIVED DIE DIED GROW GREW EAT ATE DRINK DRANK SLEEP
+SLEPT FEEL FELT LEAVE LEFT RETURN RETURNED MOVE MOVED CHANGE CHANGED WATCH
+WATCHED WAIT WAITED REMEMBER FORGET FORGOT UNDERSTAND BELIEVE HOPE HOPED WISH
+WISHED MEAN MEANT CARRY CARRIED PAY PAID COST PLAN PLANNED TIME DAY NIGHT
+MORNING EVENING AFTERNOON WEEK MONTH YEAR HOUR MINUTE MOMENT TODAY TOMORROW
+YESTERDAY PEOPLE PERSON MAN WOMAN CHILD CHILDREN FAMILY FRIEND HOUSE HOME ROOM
+DOOR WINDOW ROAD STREET CITY TOWN COUNTRY WORLD PLACE AREA POINT END PART SIDE
+TOP BOTTOM FRONT BACK LEFT RIGHT WAY LIFE WORK JOB NAME WORD NUMBER GROUP KIND
+TYPE THING NOTHING SOMETHING EVERYTHING HAND EYE HEAD FACE VOICE EAR HEART
+MIND BODY FOOD WATER AIR FIRE LIGHT SOUND MUSIC RADIO SIGNAL STATION ANTENNA
+POWER BATTERY WEATHER RAIN SNOW WIND SUN SKY CLOUD MOUNTAIN RIVER LAKE SEA
+OCEAN FOREST TREE FIELD CAMP GROUND EARTH MOON STAR BIRD DOG CAT CAR TRUCK
+TRAIN BOAT SHIP PLANE BRIDGE SCHOOL STORE SHOP OFFICE BANK PARK BEACH ISLAND
+DESERT HILL VALLEY SPRING SUMMER AUTUMN WINTER NORTH SOUTH EAST WEST QUESTION
+ANSWER PROBLEM IDEA STORY BOOK PAGE LETTER PAPER PEN TABLE CHAIR BED WALL
+FLOOR ROOF GARDEN FARM VILLAGE MARKET MONEY PRICE SIZE SHAPE COLOR WHITE BLACK
+RED BLUE GREEN YELLOW BROWN GREY GOOD BAD BIG SMALL LARGE LITTLE LONG SHORT
+TALL HIGH LOW OLD NEW YOUNG HOT COLD WARM COOL FAST SLOW EASY HARD HAPPY SAD
+CLEAR LOUD QUIET STRONG WEAK FULL EMPTY RIGHT WRONG TRUE FALSE SAME DIFFERENT
+BEST WORST BETTER FIRST LAST NEXT ONLY OWN SURE SAFE DARK BRIGHT HEAVY WIDE
+NARROW DEEP SHALLOW CLEAN DIRTY DRY WET EARLY LATE FREE BUSY READY SICK WELL
+FINE GREAT NICE KIND FAIR CALM WILD HERE THERE NOW THEN SOON LATER ALWAYS
+NEVER OFTEN SOMETIMES USUALLY TOO VERY MORE MOST LESS LEAST ALSO JUST STILL
+EVEN QUITE RATHER REALLY ALMOST ENOUGH ONE TWO THREE FOUR FIVE SIX SEVEN EIGHT
+NINE TEN
+"""
+WORDS = list(dict.fromkeys(_WORDS_TEXT.split()))
 
 _FREQS = [
     "144.200", "146.520", "145.500", "144.390", "146.940", "147.120",
@@ -95,30 +140,87 @@ def _freq(rng: np.random.Generator) -> str:
     return rng.choice(_FREQS)
 
 
-def _random_token(rng: np.random.Generator, difficulty: float = 0.5) -> str:
-    """One random message token (callsign / grid / freq / word / group / etc.)."""
-    # Occasional operator error-correction run (five dits).
-    if rng.random() < 0.06:
-        return "EEEEE"
-    group_w = 0.10 + 0.35 * float(np.clip(difficulty, 0.0, 1.0))
-    qso_w = max(0.02, 0.30 - 0.30 * float(np.clip(difficulty, 0.0, 1.0)))
-    raw = np.array([0.24, 0.24, 0.08, 0.08, 0.12, group_w, 0.06, qso_w], dtype=float)
-    p = raw / raw.sum()
-    cats = ["call", "call", "grid", "freq", "word", "group", "prosign", "qso"]
-    k = rng.choice(cats, p=p)
-    if k == "call":
+# --------------------------------------------------------------------------- #
+# Token generators (the balanced ham + natural-English + punctuation corpus)
+# --------------------------------------------------------------------------- #
+def _prose_token(rng: np.random.Generator) -> str:
+    """One natural-English prose token: a common word, with punctuation (, . ?)
+    or a hyphenated compound attached naturally, as in real prose."""
+    w = rng.choice(WORDS)
+    r = rng.random()
+    if r < 0.08:
+        return w + ","
+    if r < 0.13:
+        return w + "."
+    if r < 0.16:
+        return w + "?"
+    if r < 0.22:
+        return w + "-" + rng.choice(WORDS)
+    return w
+
+
+def _qso_token(rng: np.random.Generator) -> str:
+    """One realistic ham QSO element (CQ / DE / callsign / RST 599 / QTH /
+    NAME / RIG / ANT / 73 / TU / K / KN / BK / prosigns / grid / 2m freq)."""
+    r = rng.random()
+    if r < 0.18:
+        return "CQ"
+    if r < 0.28:
+        return "DE"
+    if r < 0.40:
         return _callsign(rng)
-    if k == "grid":
+    if r < 0.52:
+        return "RST"
+    if r < 0.60:
+        return "599"
+    if r < 0.68:
+        return rng.choice(["QTH", "NAME", "RIG", "ANT", "PWR", "WX", "OP", "UR"])
+    if r < 0.78:
+        return rng.choice(["73", "73", "TU", "K", "KN", "BK", "SK"])
+    if r < 0.86:
         return _grid(rng)
-    if k == "freq":
+    if r < 0.92:
         return _freq(rng)
-    if k == "word":
-        return _word(rng)
-    if k == "group":
-        return _group(rng)
-    if k == "prosign":
-        return rng.choice(["=", "+", "=", "KN", "BK", "?"])
-    return rng.choice(QSO_WORDS)
+    return rng.choice(["=", "+", "=", "KN", "BK", "?"])
+
+
+def _callsign_or_group(rng: np.random.Generator) -> str:
+    if rng.random() < 0.6:
+        return _callsign(rng)
+    return _group(rng)
+
+
+def _random_seq_token(rng: np.random.Generator) -> str:
+    """A random character / digit / punctuation / prosign sequence (incl. EEEEE)."""
+    if rng.random() < 0.15:
+        return "EEEEE"
+    n = int(rng.integers(1, 6))
+    chars = _LETTERS + _DIGITS + list(".,?/-=+")
+    return "".join(rng.choice(chars) for _ in range(n))
+
+
+def _random_token(
+    rng: np.random.Generator, difficulty: float = 0.5, corpus: Optional[str] = None
+) -> str:
+    """One message token drawn from the balanced corpus mix.
+
+    Default mix: 45% prose, 30% QSO, 15% callsigns/groups, 10% random.  The
+    ``corpus`` hint narrows it (e.g. ``"english_qso"`` for prose + QSO only).
+    ``difficulty`` is accepted for API compatibility but no longer skews the
+    mix (the SNR / impairment distribution handles difficulty separately).
+    """
+    if corpus == "english_qso":
+        if rng.random() < 0.5:
+            return _prose_token(rng)
+        return _qso_token(rng)
+    r = rng.random()
+    if r < 0.45:
+        return _prose_token(rng)
+    if r < 0.75:
+        return _qso_token(rng)
+    if r < 0.90:
+        return _callsign_or_group(rng)
+    return _random_seq_token(rng)
 
 
 # --------------------------------------------------------------------------- #
@@ -135,12 +237,22 @@ def _slow_signal(rng: np.random.Generator, n: int, amp: float) -> np.ndarray:
     return (y / m * amp).astype(np.float32)
 
 
-def _carrier(tone_hz: float, n: int, rng: np.random.Generator) -> np.ndarray:
-    """Tone with slow frequency drift and a gentle linear chirp."""
+def _carrier(
+    tone_hz: float, n: int, rng: np.random.Generator,
+    drift_hz: float = 0.0, chirp_hz_s: float = 0.0,
+) -> np.ndarray:
+    """Tone with optional slow frequency drift and a gentle linear chirp.
+
+    ``drift_hz == 0`` and ``chirp_hz_s == 0`` gives a crystal-locked steady
+    carrier (used for ultra-clean clips).  Realistic drift is 1-10 Hz with a
+    ±0..1.5 Hz/s chirp (never the old ±6 Hz/s which produced 60 Hz/clip).
+    """
     t = np.arange(n, dtype=np.float64) / SR
-    drift = _slow_signal(rng, n, float(rng.uniform(1.0, 12.0)))
-    chirp = float(rng.uniform(-6.0, 6.0))  # Hz per second
-    freq = tone_hz + drift.astype(np.float64) + chirp * t
+    if drift_hz > 0.0:
+        drift = _slow_signal(rng, n, drift_hz).astype(np.float64)
+    else:
+        drift = 0.0
+    freq = tone_hz + drift + chirp_hz_s * t
     phase = 2.0 * np.pi * np.cumsum(freq) / SR
     return np.cos(phase).astype(np.float32)
 
@@ -149,25 +261,32 @@ def _jitter(rng: np.random.Generator, sigma: float) -> float:
     return float(np.clip(1.0 + rng.normal(0.0, sigma), 0.6, 1.5))
 
 
-_FIST_JITTER = {"straight": 2.0, "bug": 1.2, "paddle": 0.6}
+# Realistic fist jitter scales (element/timing sigma), not the old 0.40+.
+_FIST_JITTER = {"straight": 0.22, "bug": 0.12, "paddle": 0.05}
 
 
-def _char_gap_seconds(unit0: float, farn: float, rng: np.random.Generator, js: float) -> float:
-    """Character gap (nominal 3 units) with imperfect-human-fist variation:
-    occasionally tight (1.5-2.2 dots) or stretched (4-5 dots)."""
-    r = rng.random()
-    if r < 0.15:
-        return float(rng.uniform(1.5, 2.2)) * unit0        # tight / rushed
-    if r < 0.30:
-        return float(rng.uniform(4.0, 5.0)) * unit0        # stretched / hesitant
-    return CHAR_GAP_UNITS * unit0 * farn * _jitter(rng, 0.2 * js)
+def _char_gap_seconds(
+    unit0: float, farn: float, rng: np.random.Generator, fist: str
+) -> float:
+    """Character gap (nominal 3 units): normal jitter 2.3..3.8 units, with a
+    rare rushed 1.8..2.3 units on ~8% of straight-key clips."""
+    if fist == "straight" and rng.random() < 0.08:
+        return float(rng.uniform(1.8, 2.3)) * unit0 * farn
+    base = float(np.clip(rng.normal(3.0, 0.3), 2.3, 3.8))
+    return base * unit0 * farn
 
 
-def _word_gap_seconds(unit0: float, farn: float, rng: np.random.Generator, js: float) -> float:
-    """Word gap (nominal 7 units), occasionally short (5-6 dots)."""
-    if rng.random() < 0.25:
-        return float(rng.uniform(5.0, 6.0)) * unit0        # short word gap
-    return WORD_GAP_UNITS * unit0 * farn * _jitter(rng, 0.15 * js)
+def _word_gap_seconds(
+    unit0: float, farn: float, rng: np.random.Generator, fist: str
+) -> float:
+    """Word gap (nominal 7 units): normal jitter 5.5..9.0 units, with a rare
+    short 4.8..5.5 units on ~10% of straight-key clips.  Always clearly longer
+    than any character gap (char gap max 3.8 < word gap min 4.8, and both are
+    scaled together by ``farn`` within a clip)."""
+    if fist == "straight" and rng.random() < 0.10:
+        return float(rng.uniform(4.8, 5.5)) * unit0 * farn
+    base = float(np.clip(rng.normal(7.0, 0.7), 5.5, 9.0))
+    return base * unit0 * farn
 
 
 def _text_to_segments(
@@ -177,33 +296,33 @@ def _text_to_segments(
 
     Standard PARIS timing: dit = 1.2/wpm s, dah = ratio*dit, intra-char gap =
     1 unit, char gap = 3 units, word gap = 7 units.  ``ratio`` is the dit/dah
-    length ratio in [2.2, 4.2].  Occasional Farnsworth spacing scales char/word
-    gaps up for a slow-code feel at the same element speed.  ``fist`` scales the
-    timing jitter: straight-key (sloppiest) > bug > paddle (cleanest), and the
-    char/word gaps include realistic human variation (tight/stretched/short).
+    length ratio (iambic 2.8-3.2, straight/bug 2.2-4.0).  Occasional Farnsworth
+    spacing (15%, 1.2-1.8x) scales char/word gaps together for a slow-code feel
+    at the same element speed.  ``fist`` scales the timing jitter: straight-key
+    (sloppiest) > bug > paddle (cleanest).
     """
     if fist == "auto":
         fist = rng.choice(["straight", "bug", "paddle"])
     js = _FIST_JITTER[fist]
     unit0 = 1.2 / wpm
-    farnsworth = rng.random() < 0.3
-    farn = float(rng.uniform(1.3, 2.6)) if farnsworth else 1.0
+    farnsworth = rng.random() < 0.15
+    farn = float(rng.uniform(1.2, 1.8)) if farnsworth else 1.0
     segs: list[tuple[bool, float, str]] = []
     words = text.split()
     for wi, word in enumerate(words):
         if wi > 0:
-            segs.append((False, _word_gap_seconds(unit0, farn, rng, js), "word"))
+            segs.append((False, _word_gap_seconds(unit0, farn, rng, fist), "word"))
         for ci, ch in enumerate(word):
             code = MORSE.get(ch.upper())
             if not code:
                 continue
             if ci > 0:
-                segs.append((False, _char_gap_seconds(unit0, farn, rng, js), "char"))
+                segs.append((False, _char_gap_seconds(unit0, farn, rng, fist), "char"))
             for ei, sym in enumerate(code):
                 if ei > 0:
-                    segs.append((False, INTRA_GAP_UNITS * unit0 * _jitter(rng, 0.2 * js), "intra"))
+                    segs.append((False, INTRA_GAP_UNITS * unit0 * _jitter(rng, js), "intra"))
                 dur = unit0 if sym == "." else ratio * unit0
-                dur *= _jitter(rng, 0.12 * js)
+                dur *= _jitter(rng, js)
                 segs.append((True, max(dur, 0.5 * unit0), "dit" if sym == "." else "dah"))
     return segs
 
@@ -219,11 +338,11 @@ def _render_char_segs(
     dur = 0.0
     for ei, sym in enumerate(code):
         if ei > 0:
-            g = INTRA_GAP_UNITS * unit0 * _jitter(rng, 0.2 * js)
+            g = INTRA_GAP_UNITS * unit0 * _jitter(rng, js)
             segs.append((False, g, "intra"))
             dur += g
         d = unit0 if sym == "." else ratio * unit0
-        d *= _jitter(rng, 0.12 * js)
+        d *= _jitter(rng, js)
         d = max(d, 0.5 * unit0)
         segs.append((True, d, "dit" if sym == "." else "dah"))
         dur += d
@@ -238,27 +357,39 @@ def fit_message(
     ratio: float,
     fist: str = "auto",
     budget_s: float,
-    lead_s: float = 0.05,
+    lead_s: float = 0.3,
+    corpus: Optional[str] = None,
+    internal_pause_prob: float = 0.08,
 ) -> tuple[str, list[tuple[bool, float, str]]]:
     """Build a message whose Morse rendering fits inside ``budget_s`` seconds.
 
-    Characters are appended one at a time; a character (and its preceding gap)
-    is committed only when its *entire* Morse code fits in the remaining budget,
-    so the envelope is NEVER truncated mid-character and the returned text label
-    matches the audio exactly.  Returns ``(text, segs)``.
+    Characters are appended one at a time (up to 20 tokens); a character (and
+    its preceding gap) is committed only when its *entire* Morse code fits in
+    the remaining budget, so the envelope is NEVER truncated mid-character and
+    the returned text label matches the audio exactly.  The leading silence
+    (``lead_s``) is emitted as a real segment, an occasional internal 1-2 s
+    pause is folded into a word gap (~8% of clips), and trailing silence is
+    added by the caller.  Returns ``(text, segs)``.
     """
     unit0 = 1.2 / wpm
     if fist == "auto":
         fist = rng.choice(["straight", "bug", "paddle"])
     js = _FIST_JITTER[fist]
-    farnsworth = rng.random() < 0.3
-    farn = float(rng.uniform(1.3, 2.6)) if farnsworth else 1.0
+    farnsworth = rng.random() < 0.15
+    farn = float(rng.uniform(1.2, 1.8)) if farnsworth else 1.0
+
+    # A single optional internal pause (1-2 s), applied to the first word gap.
+    pause_s: Optional[float] = None
+    if rng.random() < internal_pause_prob:
+        pause_s = float(rng.uniform(1.0, 2.0))
 
     text = ""
     segs: list[tuple[bool, float, str]] = []
+    if lead_s > 0:
+        segs.append((False, lead_s, "lead"))
     dur = lead_s
-    for _ in range(int(rng.integers(2, 6))):
-        token = _random_token(rng, difficulty).upper()
+    for _ in range(int(rng.integers(1, 21))):
+        token = _random_token(rng, difficulty, corpus).upper()
         for ci, ch in enumerate(token):
             if ch not in MORSE:
                 continue
@@ -267,10 +398,13 @@ def fit_message(
             gap_kind = "char"
             if text:
                 if ci == 0:
-                    gap = _word_gap_seconds(unit0, farn, rng, js)
+                    gap = _word_gap_seconds(unit0, farn, rng, fist)
+                    if pause_s is not None:
+                        gap += pause_s
+                        pause_s = None
                     gap_kind = "word"
                 else:
-                    gap = _char_gap_seconds(unit0, farn, rng, js)
+                    gap = _char_gap_seconds(unit0, farn, rng, fist)
             if text and dur + gap + char_dur > budget_s:
                 # this whole character (plus its gap) would overflow -> stop.
                 # (The very first character is always committed so the message
@@ -412,7 +546,10 @@ def _hum(rng: np.random.Generator, n: int) -> np.ndarray:
 
 
 def _qrn(rng: np.random.Generator, n: int) -> np.ndarray:
-    """QRN static impulse crashes + FM squelch open/close noise bursts."""
+    """QRN static impulse crashes + FM squelch open/close noise bursts.
+
+    Returned unscaled so the caller can scale them relative to ``target_rms``.
+    """
     out = np.zeros(n, dtype=np.float32)
     for _ in range(int(rng.integers(0, 4))):
         pos = int(rng.integers(0, max(1, n - 1)))
@@ -457,13 +594,71 @@ def _reverb(sig: np.ndarray, rng: np.random.Generator) -> np.ndarray:
 # --------------------------------------------------------------------------- #
 # Top-level generator
 # --------------------------------------------------------------------------- #
-def _pick_keying(rng: np.random.Generator, difficulty: float) -> dict:
+def _pick_keying(rng: np.random.Generator) -> dict:
+    """Sample keying parameters.  Iambic/electronic timing (2.8-3.2 ratio) on
+    ~60% of clips; straight-key/bug timing (2.2-4.0 ratio) on ~40%."""
+    wpm = float(np.exp(rng.uniform(np.log(6.0), np.log(45.0))))
+    tone_hz = float(rng.uniform(360.0, 1080.0))
+    rise_ms = float(rng.uniform(1.0, 12.0))
+    r = rng.random()
+    if r < 0.60:
+        fist = "paddle"
+        ratio = float(rng.uniform(2.8, 3.2))
+    elif r < 0.80:
+        fist = "bug"
+        ratio = float(rng.uniform(2.2, 4.0))
+    else:
+        fist = "straight"
+        ratio = float(rng.uniform(2.2, 4.0))
+    return dict(wpm=wpm, tone_hz=tone_hz, ratio=ratio, rise_ms=rise_ms, fist=fist)
+
+
+def _sample_condition(rng: np.random.Generator) -> dict:
+    """Sample one clip's SNR + impairment condition (the sim-to-real split).
+
+    ~15% ultra-clean (+30..+60 dB, crystal-locked, zero impairments), ~45%
+    good-to-moderate (+8..+30 dB), ~40% challenging (-5..+8 dB with QSB, colored
+    FM hiss, QRM, QRN, reverb/hangover).  The hangover tail (10-55 ms) is only
+    applied on ~20% of non-ultra-clean clips.
+    """
+    r = rng.random()
+    if r < 0.15:
+        return dict(
+            snr_db=float(rng.uniform(30.0, 60.0)),
+            fade_depth=0.0,
+            noise_kind="white",
+            hangover_ms=0.0,
+            qrm_prob=0.0,
+            hum_prob=0.0,
+            squelch_prob=0.0,
+            reverb_prob=0.0,
+            bandpass=False,
+            steady=True,
+        )
+    if r < 0.60:
+        return dict(
+            snr_db=float(rng.uniform(8.0, 30.0)),
+            fade_depth=float(rng.uniform(0.0, 0.5)),
+            noise_kind=rng.choice(["white", "white", "highpass"]),
+            hangover_ms=float(rng.uniform(10.0, 55.0)) if rng.random() < 0.20 else 0.0,
+            qrm_prob=float(rng.uniform(0.0, 0.3)),
+            hum_prob=float(rng.uniform(0.0, 0.3)),
+            squelch_prob=float(rng.uniform(0.0, 0.2)),
+            reverb_prob=float(rng.uniform(0.0, 0.2)),
+            bandpass=True,
+            steady=rng.random() < 0.5,
+        )
     return dict(
-        wpm=float(np.exp(rng.uniform(np.log(6.0), np.log(45.0)))),
-        tone_hz=float(rng.uniform(360.0, 1080.0)),
-        ratio=float(rng.uniform(2.2, 4.2)),
-        rise_ms=float(rng.uniform(1.0, 12.0)),
-        snr_db=25.0 - 31.0 * float(np.clip(difficulty, 0.0, 1.0)),
+        snr_db=float(rng.uniform(-5.0, 8.0)),
+        fade_depth=float(rng.uniform(0.3, 1.0)),
+        noise_kind=rng.choice(["white", "highpass", "bandpass", "tilt"]),
+        hangover_ms=float(rng.uniform(10.0, 55.0)) if rng.random() < 0.35 else 0.0,
+        qrm_prob=float(rng.uniform(0.1, 0.6)),
+        hum_prob=float(rng.uniform(0.0, 0.4)),
+        squelch_prob=float(rng.uniform(0.1, 0.5)),
+        reverb_prob=float(rng.uniform(0.1, 0.5)),
+        bandpass=True,
+        steady=rng.random() < 0.5,
     )
 
 
@@ -483,16 +678,20 @@ def _render(
     bandpass: bool,
     min_duration_s: float,
     tail_s: float,
+    drift_hz: float = 0.0,
+    chirp_hz_s: float = 0.0,
     rng: np.random.Generator,
     return_info: bool = False,
 ):
     env = _envelope(segs, rise_s, rng)
 
-    # Key-up acoustic / reverb hangover tail (10-60 ms), as observed in real
+    # Key-up acoustic / reverb hangover tail (10-55 ms), as observed in real
     # recordings: convolve the keying envelope with a short exponential room IR
-    # so dits ring on and gaps close up.
+    # so dits ring on and gaps close up.  Only ~20% of non-ultra-clean clips
+    # (the caller decides; this is the fallback default) so the model masters
+    # both crisp direct rigs AND reverberant acoustic/indirect pickup.
     if hangover_ms is None:
-        hangover_ms = float(rng.uniform(10.0, 60.0)) if rng.random() < 0.5 else 0.0
+        hangover_ms = float(rng.uniform(10.0, 55.0)) if rng.random() < 0.20 else 0.0
     if hangover_ms > 0:
         tau = hangover_ms / 1000.0
         L = max(1, int(round(tau * SR * 4)))
@@ -502,7 +701,7 @@ def _render(
         env = np.clip(env, 0.0, None)
 
     n = env.shape[0]
-    carrier = _carrier(tone_hz, n, rng)
+    carrier = _carrier(tone_hz, n, rng, drift_hz, chirp_hz_s)
     clean = (carrier * env).astype(np.float32)
 
     # Target tone through the channel (fading + bandpass), so the SNR reference
@@ -529,7 +728,9 @@ def _render(
     sig = sig + noise
 
     if rng.random() < squelch_prob:
-        sig = sig + _qrn(rng, n)
+        # QRN impulses/bursts scaled relative to the target RMS (not raw
+        # unscaled 0.2-1.2 amplitudes, which drowned ultra-clean clips).
+        sig = sig + _qrn(rng, n) * (target_rms * float(rng.uniform(0.3, 1.2)))
     sig = _soft_clip(sig, rng)
     if rng.random() < reverb_prob:
         sig = _reverb(sig, rng)
@@ -538,7 +739,7 @@ def _render(
     gain = float(rng.uniform(0.01, 1.0))
     sig = sig * gain
 
-    # squelch tail + pad to min duration (never truncates the rendered Morse).
+    # trailing silence + pad to min duration (never truncates the rendered Morse).
     tail = int(round(tail_s * SR))
     sig = np.concatenate([sig, np.zeros(tail, dtype=np.float32)])
     min_n = int(round(min_duration_s * SR))
@@ -585,10 +786,13 @@ def generate(
     squelch_prob: float = 0.5,
     reverb_prob: float = 0.35,
     bandpass: bool = True,
+    drift_hz: float = 0.0,
+    chirp_hz_s: float = 0.0,
 ) -> np.ndarray:
     """Synthesize one CW clip for an EXPLICIT ``text`` (rendered in full, never
     truncated).  ``difficulty`` maps SNR from +25 dB (0) to -6 dB (1) when
-    ``snr_db`` is not given explicitly.
+    ``snr_db`` is not given explicitly.  By default the carrier is steady
+    (``drift_hz=0``, ``chirp_hz_s=0``); pass non-zero values for drift/chirp.
     """
     if rng is None:
         rng = np.random.default_rng(seed)
@@ -622,6 +826,8 @@ def generate(
         bandpass=bandpass,
         min_duration_s=min_duration_s,
         tail_s=tail_s,
+        drift_hz=drift_hz,
+        chirp_hz_s=chirp_hz_s,
         rng=rng,
     )
 
@@ -632,16 +838,21 @@ def generate_sample(
     *,
     min_duration_s: float = 1.0,
     max_duration_s: float = 10.0,
-    tail_s: float = 0.25,
+    tail_s: Optional[float] = None,
     fist: str = "auto",
+    snr_db: Optional[float] = None,
     fade_depth: Optional[float] = None,
     noise_kind: Optional[str] = None,
     hangover_ms: Optional[float] = None,
-    qrm_prob: float = 0.6,
-    hum_prob: float = 0.5,
-    squelch_prob: float = 0.5,
-    reverb_prob: float = 0.35,
-    bandpass: bool = True,
+    qrm_prob: Optional[float] = None,
+    hum_prob: Optional[float] = None,
+    squelch_prob: Optional[float] = None,
+    reverb_prob: Optional[float] = None,
+    bandpass: Optional[bool] = None,
+    steady: Optional[bool] = None,
+    drift_hz: Optional[float] = None,
+    chirp_hz_s: Optional[float] = None,
+    corpus: Optional[str] = None,
     return_info: bool = False,
 ):
     """Generate one training clip whose text is BUILT to fit ``max_duration_s``.
@@ -649,30 +860,75 @@ def generate_sample(
     Characters are appended until the next whole character would overflow the
     budget (plus a drift/hangover margin), so the Morse envelope is never
     truncated mid-character and the returned ``text`` label matches the audio
-    exactly.  Returns ``(pcm, text)`` or ``(pcm, text, info)``.
+    exactly.  SNR / impairments come from the broad sim-to-real distribution
+    (``_sample_condition``); any explicit ``snr_db`` / ``fade_depth`` /
+    ``noise_kind`` / ``hangover_ms`` / ``qrm_prob`` / ``hum_prob`` /
+    ``squelch_prob`` / ``reverb_prob`` / ``bandpass`` / ``steady`` / ``drift_hz``
+    / ``chirp_hz_s`` argument overrides the sampled value (used by the fixed
+    validation buckets).  Returns ``(pcm, text)`` or ``(pcm, text, info)``.
     """
-    k = _pick_keying(rng, difficulty)
-    if fade_depth is None:
-        fade_depth = float(rng.uniform(0.1, 1.0))
+    k = _pick_keying(rng)
+    if fist != "auto":
+        k["fist"] = fist
+
+    cond = _sample_condition(rng)
+    if snr_db is not None:
+        cond["snr_db"] = float(snr_db)
+    if fade_depth is not None:
+        cond["fade_depth"] = float(fade_depth)
+    if noise_kind is not None:
+        cond["noise_kind"] = noise_kind
+    if hangover_ms is not None:
+        cond["hangover_ms"] = float(hangover_ms)
+    if qrm_prob is not None:
+        cond["qrm_prob"] = float(qrm_prob)
+    if hum_prob is not None:
+        cond["hum_prob"] = float(hum_prob)
+    if squelch_prob is not None:
+        cond["squelch_prob"] = float(squelch_prob)
+    if reverb_prob is not None:
+        cond["reverb_prob"] = float(reverb_prob)
+    if bandpass is not None:
+        cond["bandpass"] = bool(bandpass)
+    if steady is not None:
+        cond["steady"] = bool(steady)
+
+    # Carrier drift / chirp: steady (crystal-locked) or modest drift + chirp.
+    if drift_hz is not None:
+        d = float(drift_hz)
+        c = float(chirp_hz_s or 0.0)
+    elif cond["steady"]:
+        d, c = 0.0, 0.0
+    else:
+        d = float(rng.uniform(1.0, 10.0))
+        c = float(rng.uniform(0.0, 1.5)) * float(rng.choice([-1.0, 1.0]))
+
+    # Random leading (0.05..0.5 s) and trailing (0.15..0.5 s) silence.
+    lead_s = float(rng.uniform(0.05, 0.5))
+    trail_s = float(rng.uniform(0.15, 0.5)) if tail_s is None else float(tail_s)
+
     drift_margin = max_duration_s * 0.08 + 0.1  # WPM drift + hangover tail margin
-    budget_s = max(0.3, max_duration_s - tail_s - drift_margin)
+    budget_s = max(0.3, max_duration_s - trail_s - drift_margin)
     text, segs = fit_message(
-        rng, difficulty, wpm=k["wpm"], ratio=k["ratio"], fist=fist, budget_s=budget_s
+        rng, difficulty, wpm=k["wpm"], ratio=k["ratio"], fist=k["fist"],
+        budget_s=budget_s, lead_s=lead_s, corpus=corpus,
     )
     kw = dict(
         tone_hz=k["tone_hz"],
         rise_s=k["rise_ms"] / 1000.0,
-        snr_db=k["snr_db"],
-        fade_depth=fade_depth,
-        noise_kind=noise_kind,
-        hangover_ms=hangover_ms,
-        qrm_prob=qrm_prob,
-        hum_prob=hum_prob,
-        squelch_prob=squelch_prob,
-        reverb_prob=reverb_prob,
-        bandpass=bandpass,
+        snr_db=cond["snr_db"],
+        fade_depth=cond["fade_depth"],
+        noise_kind=cond["noise_kind"],
+        hangover_ms=cond["hangover_ms"],
+        qrm_prob=cond["qrm_prob"],
+        hum_prob=cond["hum_prob"],
+        squelch_prob=cond["squelch_prob"],
+        reverb_prob=cond["reverb_prob"],
+        bandpass=cond["bandpass"],
         min_duration_s=min_duration_s,
-        tail_s=tail_s,
+        tail_s=trail_s,
+        drift_hz=d,
+        chirp_hz_s=c,
         rng=rng,
     )
     if return_info:
@@ -680,6 +936,10 @@ def generate_sample(
         info["text"] = text
         info["wpm"] = k["wpm"]
         info["tone_hz"] = k["tone_hz"]
+        info["fist"] = k["fist"]
+        info["steady"] = cond["steady"]
+        info["drift_hz"] = d
+        info["chirp_hz_s"] = c
         return pcm, text, info
     return _render(segs, **kw), text
 
