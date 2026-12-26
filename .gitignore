@@ -22,3 +22,5 @@ dist/
 !ml/fixtures/*.bin
 !ml/fixtures/*.npz
 !ml/fixtures/*.json
+# ... and the embedded ML decoder weights ship in the repo:
+!models/smore_cw_v1.bin
