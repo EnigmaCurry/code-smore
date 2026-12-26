@@ -41,6 +41,7 @@ anyhow = "1.0.98"
 hound = "3.5.1"
 rustfft = "6.3.0"
 num-complex = "0.4.6"
+symphonia = { version = "0.5.5", default-features = false, features = ["flac"] }
 
 [features]
 audio = ["dep:rodio"]

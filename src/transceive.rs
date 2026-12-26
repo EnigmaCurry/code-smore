@@ -1,4 +1,4 @@
-use crate::{alsa::listen_with_alsa, morse::MorsePlayer};
+use crate::{alsa::listen_with_alsa, ml_decoder::CwModel, morse::MorsePlayer};
 use chrono::Local;
 use crossterm::{
     cursor::{Hide, MoveTo},
@@ -44,6 +44,7 @@ pub fn run_transceiver(
     cw_rts_port: Option<&str>,
     rigctl_port: Option<&str>,
     rigctl_model: Option<&str>,
+    model: Option<Arc<CwModel>>,
 ) {
     // ─── 1) Enter Alternate Screen & Raw Mode ─────────────────────────────────
     let mut stdout = stdout();
@@ -57,6 +58,7 @@ pub fn run_transceiver(
     let (tx, rx) = mpsc::channel::<String>();
     let dev = sound_device.to_string();
     let in_tx_clone = Arc::clone(&in_transmit);
+    let model_for_listener = model.clone();
     thread::spawn(move || {
         // `listen_with_alsa` loops internally and checks `in_transmit` itself:
         // while we are keying it drains ALSA frames but skips detection, so we
@@ -73,6 +75,7 @@ pub fn run_transceiver(
                 false,
                 Some(tx.clone()),
                 Some(Arc::clone(&in_tx_clone)),
+                model_for_listener.clone(),
             ) {
                 // Capture device errored (e.g. busy): back off and retry.
                 thread::sleep(Duration::from_millis(10));

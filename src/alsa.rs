@@ -1,4 +1,7 @@
-use crate::{fft::compute_fft_magnitude, fft::hann_window, message::Message, morse::text_to_morse};
+use crate::{
+    fft::compute_fft_magnitude, fft::hann_window, message::Message, ml_decoder::CwModel,
+    ml_decoder::StreamingCwDecoder, morse::text_to_morse,
+};
 use alsa::pcm::{Access, Format, HwParams, State};
 use alsa::{Direction, PCM};
 use morse_codec::decoder::Decoder;
@@ -7,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::thread;
+use std::time::{Duration, Instant};
 
 const DEBOUNCE_MS: u32 = 15;
 
@@ -23,20 +27,169 @@ pub fn listen_with_alsa(
     output_morse: bool,
     tx: Option<Sender<String>>,
     in_transmit: Option<Arc<AtomicBool>>,
+    model: Option<Arc<CwModel>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let pcm = PCM::new(device_name, Direction::Capture, false)?;
 
-    {
+    let negotiated_rate = {
         let hwp = HwParams::any(&pcm)?;
         hwp.set_channels(1)?;
         hwp.set_rate(44100, alsa::ValueOr::Nearest)?;
         hwp.set_format(Format::s16())?;
         hwp.set_access(Access::RWInterleaved)?;
         pcm.hw_params(&hwp)?;
+        // Use the *actual* negotiated ALSA sample rate, not a hardcoded 44100.
+        hwp.get_rate()?
+    };
+
+    if let Some(model) = &model {
+        return listen_ml(
+            &pcm,
+            model,
+            negotiated_rate,
+            dot_duration,
+            output_morse,
+            &tx,
+            &in_transmit,
+        );
     }
 
+    listen_legacy(
+        &pcm,
+        negotiated_rate,
+        tone_freq,
+        threshold,
+        dot_duration,
+        output_morse,
+        &tx,
+        &in_transmit,
+    )
+}
+
+/// Emit a finalised message (either to the TUI channel or stdout for CLI mode).
+fn emit_final(
+    pending: &mut String,
+    last_preview: &mut String,
+    output_morse: bool,
+    tx: &Option<Sender<String>>,
+) {
+    let msg = pending.trim().to_string();
+    if msg.is_empty() {
+        return;
+    }
+    let content = if output_morse {
+        text_to_morse(&msg)
+    } else {
+        msg
+    };
+    if let Some(tx) = tx {
+        let _ = tx.send(content);
+    } else {
+        println!("{}", content);
+    }
+    pending.clear();
+    last_preview.clear();
+}
+
+/// ML decoder capture loop: resample (internally) to 3200 Hz and stream through
+/// `StreamingCwDecoder`, forwarding `:typing:` previews and finalised messages.
+fn listen_ml(
+    pcm: &PCM,
+    model: &Arc<CwModel>,
+    sample_rate: u32,
+    dot_duration: u32,
+    output_morse: bool,
+    tx: &Option<Sender<String>>,
+    in_transmit: &Option<Arc<AtomicBool>>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let io = pcm.io_i16()?;
-    let sample_rate = 44100.0;
+    let window_size = 1024;
+    let mut read_buffer = vec![0i16; window_size];
+
+    let mut decoder = StreamingCwDecoder::new(Arc::clone(model), sample_rate as f32)?;
+    let mut pending = String::new();
+    let mut last_preview = String::new();
+    let mut last_new_text = Option::<Instant>::None;
+    let mut was_transmitting = false;
+
+    loop {
+        // Half-duplex: while keying (TX), drain ALSA frames but skip decoding.
+        let transmitting = in_transmit
+            .as_ref()
+            .map(|flag| flag.load(Ordering::SeqCst))
+            .unwrap_or(false);
+
+        if !transmitting && was_transmitting {
+            // TX → RX return: reset the decoder so we start from a clean slate.
+            decoder.reset();
+            pending.clear();
+            last_preview.clear();
+            last_new_text = None;
+        }
+        was_transmitting = transmitting;
+
+        match io.readi(&mut read_buffer) {
+            Ok(read) => {
+                if transmitting {
+                    continue;
+                }
+
+                let f32_samples: Vec<f32> = read_buffer[..read]
+                    .iter()
+                    .map(|&s| s as f32 / 32768.0)
+                    .collect();
+                let update = decoder.push_audio(&f32_samples);
+
+                if !update.committed.is_empty() {
+                    pending.push_str(&update.committed);
+                    last_new_text = Some(Instant::now());
+                }
+
+                if !update.preview.is_empty() && update.preview != last_preview {
+                    last_preview = update.preview.clone();
+                    if let Some(tx) = tx {
+                        let _ = tx.send(format!(":typing:{}", update.preview));
+                    }
+                }
+
+                // Finalise the pending message after an idle gap (like the
+                // legacy 20*dot_duration message-end timeout).
+                if !pending.trim().is_empty() {
+                    if let Some(t0) = last_new_text {
+                        if t0.elapsed() >= Duration::from_millis(20 * dot_duration as u64) {
+                            emit_final(&mut pending, &mut last_preview, output_morse, tx);
+                            last_new_text = None;
+                        }
+                    }
+                }
+            }
+            Err(_err) if pcm.state() == State::XRun => {
+                if tx.is_none() {
+                    log::warn!("Overrun detected");
+                }
+                pcm.prepare()?;
+            }
+            Err(err) => return Err(Box::new(err)),
+        }
+
+        thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// Legacy FFT threshold decoder (kept for `--legacy-decoder` and no-model
+/// fallback).
+fn listen_legacy(
+    pcm: &PCM,
+    sample_rate: u32,
+    tone_freq: f32,
+    threshold: f32,
+    dot_duration: u32,
+    output_morse: bool,
+    tx: &Option<Sender<String>>,
+    in_transmit: &Option<Arc<AtomicBool>>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let io = pcm.io_i16()?;
+    let sample_rate = sample_rate as f32;
     let window_size = 1024;
     let mut buffer = Vec::with_capacity(window_size);
     let fft_window = hann_window(window_size);
@@ -55,10 +208,6 @@ pub fn listen_with_alsa(
     let mut was_transmitting = false;
 
     loop {
-        // Half-duplex: while we are keying (TX), still drain ALSA frames so the
-        // capture buffer cannot overrun/XRun, but skip detection entirely so we
-        // never decode our own sidetone. On TX → RX return, reset the partial
-        // detector state to start decoding from a clean slate.
         let transmitting = in_transmit
             .as_ref()
             .map(|flag| flag.load(Ordering::SeqCst))
@@ -77,7 +226,6 @@ pub fn listen_with_alsa(
         match io.readi(&mut read_buffer) {
             Ok(read) => {
                 if transmitting {
-                    // Drain only: discard the captured frames.
                     continue;
                 }
 
@@ -105,7 +253,7 @@ pub fn listen_with_alsa(
                             let mut msg = decoder.message.as_str().to_string();
                             msg = whitespace_regex.replace_all(&msg, " ").to_string();
 
-                            if let Some(tx) = &tx {
+                            if let Some(tx) = tx {
                                 if !msg.trim().is_empty() {
                                     let _ = tx.send(format!(":typing:{}", msg));
                                 }
@@ -136,16 +284,13 @@ pub fn listen_with_alsa(
                                     },
                                 };
 
-                                match &tx {
+                                match tx {
                                     Some(tx) => {
                                         if !m.content.trim().is_empty() {
                                             let _ = tx.send(m.content.clone());
                                         }
                                     }
                                     None => {
-                                        // CLI `receive` mode only: print to stdout.
-                                        // In `transceive` TUI mode we must not write
-                                        // to stdout or it corrupts the alternate screen.
                                         println!("[{}] > {}", m.timestamp, m.content);
                                     }
                                 }
@@ -160,9 +305,6 @@ pub fn listen_with_alsa(
                 }
             }
             Err(_err) if pcm.state() == State::XRun => {
-                // Never write directly to stderr in `transceive` TUI mode
-                // (`tx.is_some()`): that would corrupt the alternate screen.
-                // Route through the logger instead, and only in CLI mode.
                 if tx.is_none() {
                     log::warn!("Overrun detected");
                 }

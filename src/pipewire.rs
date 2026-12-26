@@ -3,7 +3,11 @@ use crate::filter::*;
 #[allow(unused_imports)]
 use crate::message::Message;
 #[allow(unused_imports)]
+use crate::ml_decoder::{CwModel, StreamingCwDecoder};
+#[allow(unused_imports)]
 use crate::morse::text_to_morse;
+#[allow(unused_imports)]
+use crate::resampler::downmix_to_mono;
 #[cfg(target_os = "linux")]
 #[cfg(feature = "pipewire")]
 use crate::pipewire::spa::pod::Pod;
@@ -26,6 +30,8 @@ use pw::{context::Context, main_loop::MainLoop, spa};
 use regex::Regex;
 #[allow(unused_imports)]
 use std::process::Command;
+#[allow(unused_imports)]
+use std::sync::Arc;
 #[allow(unused_imports)]
 use std::time::Instant;
 
@@ -86,6 +92,7 @@ pub fn listen(
     _threshold: f32,
     _dot_duration: u32,
     _output_morse: bool,
+    _model: Option<Arc<CwModel>>,
 ) -> Result<(), std::io::Error> {
     error!("listen feature not implemented on windows");
     return Ok(());
@@ -99,6 +106,7 @@ pub fn listen(
     _threshold: f32,
     _dot_duration: u32,
     _output_morse: bool,
+    _model: Option<Arc<CwModel>>,
 ) -> Result<(), std::io::Error> {
     error!("'pipewire' feature is disabled in the Cargo build. Program cannot receive audio.");
     return Ok(());
@@ -112,7 +120,10 @@ pub fn listen(
     threshold: f32,
     dot_duration: u32,
     output_morse: bool,
+    model: Option<Arc<CwModel>>,
 ) -> Result<(), pipewire::Error> {
+    use std::sync::mpsc;
+
     pw::init();
     let mainloop = MainLoop::new(None)?;
     let context = Context::new(&mainloop)?;
@@ -139,6 +150,9 @@ pub fn listen(
     let mut last_signal_change = Instant::now();
     let mut last_signal_state = false;
     let whitespace_regex = Regex::new(r"\s+").unwrap();
+
+    let use_ml = model.is_some();
+    let (tx, rx) = mpsc::channel::<PipeAudio>();
 
     let _listener = stream
         .add_local_listener_with_user_data(data)
@@ -172,6 +186,16 @@ pub fn listen(
                 let n_channels = user_data.format.channels();
                 if let Some(samples) = data.data() {
                     let float_samples: &mut [f32] = bytemuck::cast_slice_mut(samples);
+
+                    if use_ml {
+                        // ML path: downmix in the RT callback and hand the raw
+                        // mono f32 chunk to a non-RT decoder thread.  Never run
+                        // neural-net inference or large allocations here.
+                        let mono = downmix_to_mono(float_samples, n_channels as usize);
+                        let rate = user_data.format.rate();
+                        let _ = tx.send(PipeAudio { rate, mono });
+                        return;
+                    }
 
                     for c in 0..n_channels {
                         let mut max: f32 = 0.0;
@@ -247,6 +271,46 @@ pub fn listen(
         })
         .register()?;
 
+    // Spawn the non-RT ML decoder thread.
+    if let Some(model) = model {
+        let model = Arc::clone(&model);
+        std::thread::spawn(move || {
+            let mut dec: Option<StreamingCwDecoder> = None;
+            let mut rate = 0u32;
+            while let Ok(msg) = rx.recv() {
+                if dec.is_none() || rate != msg.rate {
+                    match StreamingCwDecoder::new(Arc::clone(&model), msg.rate as f32) {
+                        Ok(d) => {
+                            rate = msg.rate;
+                            dec = Some(d);
+                        }
+                        Err(e) => {
+                            error!("failed to create ML decoder at {} Hz: {e}", msg.rate);
+                            continue;
+                        }
+                    }
+                }
+                if let Some(d) = dec.as_mut() {
+                    let update = d.push_audio(&msg.mono);
+                    if !update.committed.trim().is_empty() {
+                        print!("{}", update.committed);
+                        use std::io::Write;
+                        let _ = std::io::stdout().flush();
+                    }
+                }
+            }
+            if let Some(mut d) = dec {
+                let tail = d.flush();
+                if !tail.trim().is_empty() {
+                    print!("{}", tail);
+                    use std::io::Write;
+                    let _ = std::io::stdout().flush();
+                }
+                println!();
+            }
+        });
+    }
+
     let mut audio_info = spa::param::audio::AudioInfoRaw::new();
     audio_info.set_format(spa::param::audio::AudioFormat::F32LE);
     let obj = pw::spa::pod::Object {
@@ -275,4 +339,12 @@ pub fn listen(
 
     mainloop.run();
     Ok(())
+}
+
+/// RT callback → non-RT decoder thread message: one mono chunk plus its rate.
+#[cfg(target_os = "linux")]
+#[cfg(feature = "pipewire")]
+struct PipeAudio {
+    rate: u32,
+    mono: Vec<f32>,
 }

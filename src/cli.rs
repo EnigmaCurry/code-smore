@@ -123,6 +123,28 @@ pub fn app() -> Command {
                 ),
         )
         .arg(
+            Arg::new("model")
+                .long("model")
+                .global(true)
+                .num_args(1)
+                .value_name("PATH")
+                .help(
+                    "Path to a smore_cw_v1.bin CRNN model for ML decoding \
+                     (also respects the CODE_SMORE_MODEL env var, then \
+                     ./models/smore_cw_v1.bin and \
+                     ~/.local/share/code-smore/smore_cw_v1.bin)",
+                ),
+        )
+        .arg(
+            Arg::new("legacy-decoder")
+                .long("legacy-decoder")
+                .global(true)
+                .action(clap::ArgAction::SetTrue)
+                .help(
+                    "Force the legacy FFT threshold decoder instead of the ML decoder",
+                ),
+        )
+        .arg(
             Arg::new("verbose")
                 .short('v')
                 .global(true)

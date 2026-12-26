@@ -1,30 +1,18 @@
 use clap_complete::shells::Shell;
 
-mod alsa;
-mod cli;
-mod credits;
-mod fecr_quiz;
-mod fft;
-mod file;
-mod filter;
-mod gpio;
-mod message;
-mod morse;
-mod pipewire;
-mod prelude;
-mod rts;
-mod transceive;
-
 use is_terminal::IsTerminal;
-use prelude::*;
+use code_smore::prelude::*;
 use rodio::cpal::traits::HostTrait;
 use rodio::DeviceTrait;
 use std::io::BufRead;
+use std::sync::Arc;
 
-use crate::pipewire::ensure_pipewire;
+use code_smore::pipewire::ensure_pipewire;
 
-use crate::rts::ensure_rts_deasserted;
-use crate::{credits::print_credits, morse::text_to_morse};
+use code_smore::ml_decoder::CwModel;
+use code_smore::rts::ensure_rts_deasserted;
+use code_smore::{alsa, cli, fecr_quiz, file, gpio, morse, pipewire, transceive};
+use code_smore::{credits::print_credits, morse::text_to_morse};
 fn main() {
     let mut cmd = cli::app();
     let matches = cmd.clone().get_matches();
@@ -89,6 +77,17 @@ fn main() {
         (Some(&dot), None) => dot,
         (None, Some(&wpm)) => morse::wpm_to_dot_length(wpm),
         (None, None) => 60, // Default dot duration @ 20WPM
+    };
+
+    // Resolve the ML model (--model / CODE_SMORE_MODEL / default paths).
+    let model_path = matches.get_one::<String>("model").map(|s| s.as_str());
+    let legacy_decoder = matches.get_flag("legacy-decoder");
+    let model: Option<Arc<CwModel>> = match load_model(model_path, legacy_decoder) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("Error: {e:#}");
+            std::process::exit(1);
+        }
     };
 
     // Handle the subcommands:
@@ -320,8 +319,15 @@ fn main() {
                 }
                 if cfg!(target_os = "linux") {
                     ensure_pipewire();
-                    pipewire::listen(tone_freq, bandwidth, threshold, dot_duration, *morse)
-                        .expect("pipewire::listen() failed");
+                    pipewire::listen(
+                        tone_freq,
+                        bandwidth,
+                        threshold,
+                        dot_duration,
+                        *morse,
+                        model.clone(),
+                    )
+                    .expect("pipewire::listen() failed");
                 } else {
                     error!("Sorry, the listen feature is only supported on Linux right now.");
                     std::process::exit(1);
@@ -338,6 +344,7 @@ fn main() {
                     dot_duration,
                     *morse,
                     None,
+                    model.clone(),
                 )
                 .expect("alsa::listen_with_alsa() failed");
             } else if let Some(device_name) = sub_matches
@@ -355,6 +362,7 @@ fn main() {
                         *morse,
                         None,
                         None,
+                        model.clone(),
                     )
                     .expect("alsa::listen_with_alsa() failed");
                 }
@@ -397,6 +405,7 @@ fn main() {
                 cw_rts_port,
                 rigctl_port,
                 rigctl_model,
+                model.clone(),
             );
             0
         }
@@ -454,4 +463,52 @@ fn generate_completion_script(shell: clap_complete::shells::Shell) {
         env!("CARGO_BIN_NAME"),
         &mut io::stdout(),
     )
+}
+
+/// Resolve and load the ML model.
+///
+/// * `--model PATH` is authoritative and an error if the file is missing
+///   (unless `--legacy-decoder` is given, which disables ML entirely).
+/// * Otherwise `CODE_SMORE_MODEL`, `./models/smore_cw_v1.bin` and
+///   `~/.local/share/code-smore/smore_cw_v1.bin` are searched; if none is found
+///   the legacy decoder is used (returns `Ok(None)`).
+fn load_model(
+    explicit: Option<&str>,
+    legacy_decoder: bool,
+) -> Result<Option<Arc<CwModel>>, anyhow::Error> {
+    if legacy_decoder {
+        if explicit.is_some() {
+            warn!("--legacy-decoder given; ignoring --model");
+        }
+        return Ok(None);
+    }
+
+    if let Some(path) = explicit {
+        if !std::path::Path::new(path).exists() {
+            anyhow::bail!(
+                "model file not found: {path} (use --legacy-decoder to fall back to the FFT decoder)"
+            );
+        }
+        let m = CwModel::from_file(path)
+            .map_err(|e| anyhow::anyhow!("failed to load model {path}: {e:#}"))?;
+        info!("loaded model {path}");
+        return Ok(Some(Arc::new(m)));
+    }
+
+    for path in code_smore::ml_decoder::default_model_paths() {
+        if !path.exists() {
+            continue;
+        }
+        let p = path.display().to_string();
+        match CwModel::from_file(&p) {
+            Ok(m) => {
+                info!("loaded model {p}");
+                return Ok(Some(Arc::new(m)));
+            }
+            Err(e) => warn!("failed to load model {p}: {e:#}"),
+        }
+    }
+
+    info!("no ML model found; using legacy FFT decoder");
+    Ok(None)
 }
