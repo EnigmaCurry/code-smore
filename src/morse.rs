@@ -234,13 +234,20 @@ fn morse_to_tones(morse_code: &str, dot_duration: u32, tone_freq: f32) -> Vec<(f
     let char_gap_duration = dot_duration * 3; // 3 dots between characters
     let word_gap_duration = dot_duration * 7; // 7 dots between words
 
+    // Normalize word separators to a single canonical `/`:
+    //   • a `/`, optionally surrounded by whitespace (" / ", " /", "/ ");
+    //   • a run of three or more consecutive spaces ("   "), matching the
+    //     word-gap convention used by `code_to_text`.
+    // One or two spaces between characters remain inter-character 3-dot gaps.
+    let word_separator = regex::Regex::new(r"\s*/\s*|[ ]{3,}").unwrap();
+    let normalized = word_separator.replace_all(morse_code, "/");
+
     let mut tones = Vec::new();
 
-    // Word gaps are marked with `/` (surrounded by whitespace in the output of
-    // `text_to_morse`). Split words on `/`, then split each word into
-    // characters on any run of whitespace, so arbitrary spacing collapses to a
-    // single character gap with no negative or extra gaps.
-    for (word_index, word) in morse_code.split('/').enumerate() {
+    // Split words on `/`, then split each word into characters on any run of
+    // whitespace, so arbitrary 1–2 character spacing collapses to a single
+    // character gap with no negative or extra gaps.
+    for (word_index, word) in normalized.split('/').enumerate() {
         let characters: Vec<&str> = word.split_whitespace().collect();
         if characters.is_empty() {
             // Leading/trailing or repeated `/` contribute no gap.
@@ -728,16 +735,26 @@ mod tests {
     }
 
     #[test]
-    fn test_morse_to_tones_arbitrary_whitespace() {
-        // Runs of whitespace (including tabs/newlines) collapse to a single
+    fn test_morse_to_tones_char_gap_spacing() {
+        // One or two spaces between characters are inter-character 3-dot gaps.
+        let char_gap = morse_to_tones(&text_to_morse("AB"), 10, 600.0);
+        assert_eq!(morse_to_tones(".- -...", 10, 600.0), char_gap);
+        assert_eq!(morse_to_tones(".-  -...", 10, 600.0), char_gap);
+        // Tabs/newlines (which are not three spaces) also collapse to a single
         // character gap, never producing extra or negative gaps.
-        let expected = morse_to_tones(&text_to_morse("AB"), 10, 600.0);
-        assert_eq!(morse_to_tones(".-   -...", 10, 600.0), expected);
-        assert_eq!(morse_to_tones(".- \t -...", 10, 600.0), expected);
-        assert_eq!(morse_to_tones(".- \n -...", 10, 600.0), expected);
-        // Leading/trailing whitespace and slashes produce no spurious gaps.
-        assert_eq!(morse_to_tones("  .- -...  ", 10, 600.0), expected);
-        assert_eq!(morse_to_tones(".- / -...", 10, 600.0), morse_to_tones(&text_to_morse("A B"), 10, 600.0));
+        assert_eq!(morse_to_tones(".- \t -...", 10, 600.0), char_gap);
+        assert_eq!(morse_to_tones(".- \n -...", 10, 600.0), char_gap);
+        // Leading/trailing whitespace produces no spurious gaps.
+        assert_eq!(morse_to_tones("  .- -...  ", 10, 600.0), char_gap);
+    }
+
+    #[test]
+    fn test_morse_to_tones_three_space_word_separator() {
+        // Three or more consecutive spaces are a word separator (7 dots),
+        // exactly like `/`.
+        let word_gap = morse_to_tones(&text_to_morse("A B"), 10, 600.0);
+        assert_eq!(morse_to_tones(".-   -...", 10, 600.0), word_gap);
+        assert_eq!(morse_to_tones(".-    -...", 10, 600.0), word_gap);
     }
 
     #[test]
@@ -750,7 +767,7 @@ mod tests {
             "unexpected 5 ms ramp length {long}"
         );
         // A 1 ms tone can only fit a ramp of at most half its duration.
-        let one_ms_total = sr * 1 / 1000;
+        let one_ms_total = sr / 1000;
         let short = ramp_samples(1, sr);
         assert!(short >= 1 && short <= one_ms_total / 2);
         // Degenerate zero-duration tone has no ramp.
@@ -785,7 +802,7 @@ mod tests {
         let sr = 44_100;
         let duration = 60u32;
         let total = (sr * duration / 1000) as usize;
-        let mut tone = Tone {
+        let tone = Tone {
             freq: 700.0,
             duration,
             sample_rate: sr,
@@ -794,7 +811,7 @@ mod tests {
         let mut count = 0;
         let mut first: Option<f32> = None;
         let mut last = 0.0_f32;
-        while let Some(sample) = tone.next() {
+        for sample in tone {
             if first.is_none() {
                 first = Some(sample);
             }

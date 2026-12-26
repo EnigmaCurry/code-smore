@@ -168,6 +168,11 @@ pub fn run_transceiver(
                             // ─── Enter transmit mode ─────────────────
                             in_transmit.store(true, Ordering::SeqCst);
 
+                            // Drop any in-progress incoming preview so it cannot
+                            // reappear over the screen once transmission ends.
+                            building = false;
+                            last_preview.clear();
+
                             execute!(
                                 stdout,
                                 MoveTo(0, preview_row as u16),
@@ -190,6 +195,12 @@ pub fn run_transceiver(
 
                             // ─── Exit transmit mode ──────────────────
                             in_transmit.store(false, Ordering::SeqCst);
+
+                            // Discard anything the listener queued while we were
+                            // keying (e.g. a stale `:typing:` preview or a final
+                            // line decoded from our own sidetone) so it cannot be
+                            // drawn after the transmit indicator.
+                            while rx.try_recv().is_ok() {}
 
                             let timestamp = Local::now().format("%y-%m-%d %H:%M:%S %p").to_string();
                             log.push(format!("[{timestamp}] < {message}"));
