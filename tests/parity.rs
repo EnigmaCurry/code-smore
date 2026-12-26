@@ -126,8 +126,10 @@ fn as_f32(npy: &Npy) -> Vec<f32> {
     assert_eq!(npy.dtype_kind, 'f');
     assert_eq!(npy.dtype_size, 4);
     npy.data
-        .chunks_exact(4)
-        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| f32::from_le_bytes(*c))
         .collect()
 }
 
@@ -135,8 +137,10 @@ fn as_i64(npy: &Npy) -> Vec<i64> {
     assert_eq!(npy.dtype_kind, 'i');
     assert_eq!(npy.dtype_size, 8);
     npy.data
-        .chunks_exact(8)
-        .map(|c| i64::from_le_bytes(c.try_into().unwrap()))
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|c| i64::from_le_bytes(*c))
         .collect()
 }
 
@@ -145,12 +149,11 @@ fn load_npz() -> Vec<(String, Vec<u8>)> {
     read_stored_zip(&bytes)
 }
 
-fn json_field<'a>(json: &'a str, key: &str) -> String {
+fn json_field(json: &str, key: &str) -> String {
     let needle = format!("\"{key}\": ");
     let i = json.find(&needle).unwrap() + needle.len();
     let rest = &json[i..];
-    if rest.starts_with('"') {
-        let v = &rest[1..];
+    if let Some(v) = rest.strip_prefix('"') {
         let j = v.find('"').unwrap();
         v[..j].to_string()
     } else {
@@ -262,7 +265,7 @@ fn release_inference_latency_6s_window() {
         "6 s spectrogram window forward pass: {:.2} ms ({} frames, {} output steps)",
         per_window.as_secs_f64() * 1000.0,
         feat.len() / 72,
-        (feat.len() / 72 + 1) / 2,
+        (feat.len() / 72).div_ceil(2),
     );
     assert!(per_window.as_secs_f64() < 5.0, "forward pass unexpectedly slow");
 }

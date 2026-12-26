@@ -109,7 +109,7 @@ pub fn listen(
     _model: Option<Arc<CwModel>>,
 ) -> Result<(), std::io::Error> {
     error!("'pipewire' feature is disabled in the Cargo build. Program cannot receive audio.");
-    return Ok(());
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
@@ -175,7 +175,7 @@ pub fn listen(
             );
         })
         .process(move |stream, user_data| match stream.dequeue_buffer() {
-            None => println!("Out of buffers"),
+            None => {}
             Some(mut buffer) => {
                 let datas = buffer.datas_mut();
                 if datas.is_empty() {

@@ -260,7 +260,7 @@ pub fn app() -> Command {
                                     if (0.0..=1000.0).contains(&val) {
                                         Ok(val)
                                     } else {
-                                        Err(String::from("Threshold must be between 0.0Hz and 1000.0Hz"))
+                                        Err(String::from("Bandwidth must be between 0.0Hz and 1000.0Hz"))
                                     }
                                 })
                         })
