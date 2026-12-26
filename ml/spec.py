@@ -118,8 +118,16 @@ def compute_spectrogram(pcm: np.ndarray) -> np.ndarray:
     3. slice bins [F_BIN_START, F_BIN_END) == 72 bins, 300.0..1187.5 Hz
     4. noise_q85_log1p normalisation over the *whole* (T, 72) window:
           q85   = np.quantile(mag, 0.85)          # method="linear", on f32
-          floor = max(q85, 1e-5)
+          peak  = mag.max()                        # peak-relative floor
+          floor = max(q85, peak * 1e-3, 1e-5)
           feat  = np.log1p(mag / floor)           # -> f32
+
+    The peak-relative term (``peak * 1e-3``) keeps ultra-clean recordings
+    (40..60 dB SNR) bounded.  On such a clip ``q85`` can sink to ~1e-5 of the
+    carrier peak, so a plain ``max(q85, 1e-5)`` floor would push the feature
+    peak up to ``log1p(1e5) ~= 11.5`` (~3x out of distribution) and blow up the
+    Hann sidelobes.  Capping the floor at ``peak * 1e-3`` pins the feature peak
+    to ``<= log1p(1e3) ~= 6.91`` and keeps the sidelobes cleanly suppressed.
 
     The linear quantile is defined exactly as (mag flattened to N = T*72,
     sorted ascending s[0..N-1]):  pos = 0.85*(N-1), lo = floor(pos),
@@ -136,7 +144,8 @@ def compute_spectrogram(pcm: np.ndarray) -> np.ndarray:
     mag = np.abs(np.fft.rfft(windowed, axis=-1))  # (T, N_FFT//2 + 1) float32
     mag = mag[:, F_BIN_START:F_BIN_END]          # (T, 72) float32
     q85 = float(np.quantile(mag, 0.85))          # method="linear", interpolated in f32
-    floor = max(q85, 1e-5)
+    peak = float(mag.max()) if mag.size else 0.0
+    floor = max(q85, peak * 1e-3, 1e-5)
     feat = np.log1p(mag / floor).astype(np.float32)
     return feat
 
@@ -155,6 +164,21 @@ def pcm_to_feat_out_len(n_samples: int) -> int:
     n = max(n_samples, N_FFT)
     T = (n - N_FFT) // HOP + 1
     return feat_out_len(T)
+
+
+def pcm_to_out_idx(n_samples: int) -> int:
+    """Map a sample count (from a window's start) to a model output index.
+
+    The model downsamples time by ``OUT_HOP`` samples per output step (conv1
+    stride 2 over HOP-sampled frames).  The constant ``N_FFT/2`` receptive-field
+    centre is folded into the guard and cancels out in differences, so the linear
+    ``n_samples / OUT_HOP`` map stitches consecutive windows with zero drift.
+    Returns 0 for non-positive input (so a committed region that begins exactly
+    at the window start uses ``t0 = 0``).
+    """
+    if n_samples <= 0:
+        return 0
+    return int(round(n_samples / OUT_HOP))
 
 
 # --------------------------------------------------------------------------- #
@@ -207,18 +231,31 @@ def streaming_decode(
     window_s: float = 6.0,
     guard_s: float = 1.2,
 ) -> np.ndarray:
-    """Streaming decode of a long clip with a sliding window + right guard.
+    """Streaming decode of a long clip with exact non-overlapping committed intervals.
 
     For a *bidirectional* model the logits at time `t` depend on both past and
     future frames.  We therefore process overlapping windows that each carry:
 
-      * `guard_s` seconds of *left* context (so the forward pass is warmed up),
-      * a `committed` region in the middle whose posteriors we keep,
-      * `guard_s` seconds of *right* guard (so the backward pass has future
-        context).  This right guard is exactly the "1.2 s guard margin".
+      * up to ``guard_s`` seconds of *left* context (0 on the first window, so
+        the very first audio is NOT dropped),
+      * a committed region ``[pos, commit_end)`` whose posteriors we keep,
+      * up to ``guard_s`` seconds of *right* context (0 on the last window).
 
-    The window advances by `committed = window_s - 2*guard_s` seconds each step;
-    the kept posteriors of consecutive windows are simply concatenated.
+    The committed intervals tile the clip exactly (no gap, no overlap):
+
+      * ``step = window_s - 2 * guard_s`` (3.6 s for the defaults).
+      * For each window starting at ``pos`` (initially 0):
+        - ``s = max(0, pos - guard_s)``  (the actual left context is ``pos - s``)
+        - if ``pos + step + guard_s >= N``: ``commit_end = N``, ``e = N`` (the
+          last window commits through the end);
+        - else ``commit_end = pos + step``, ``e = commit_end + guard_s``.
+        - keep output steps ``[t0:t1)`` with ``t0 = pcm_to_out_idx(pos - s)``
+          (exactly 0 on the first window) and ``t1 = logp.shape[0]`` on the last
+          window else ``pcm_to_out_idx(commit_end - s)``.
+        - advance ``pos = commit_end``.
+
+    ``t1 - t0`` is exactly ``step / OUT_HOP`` on every interior window, so the
+    kept pieces concatenate with zero drift.
 
     `logits_fn(feats[T, 72] float32) -> log_probs[T', 45] float32` is the model.
     Returns the stitched log-probabilities (N_out, 45) for the whole clip.
@@ -228,30 +265,34 @@ def streaming_decode(
 
     ws = int(round(window_s * SR))
     gs = int(round(guard_s * SR))
-    cs = ws - 2 * gs                      # committed samples per window
-    if cs <= 0:
+    step = ws - 2 * gs                     # committed samples per window
+    if step <= 0:
         raise ValueError("window_s must exceed 2 * guard_s")
-
-    g_out = int(round(gs / OUT_HOP))      # guard, in output time steps
-    c_out = int(round(cs / OUT_HOP))      # committed, in output time steps
 
     pieces: list[np.ndarray] = []
     pos = 0
     while pos < n:
-        s = max(0, pos - gs)
-        e = min(n, pos + gs + cs + gs)
+        s = max(0, pos - gs)               # actual left context = pos - s
+        if pos + step + gs >= n:
+            commit_end = n                 # last window: commit through the end
+            e = n
+        else:
+            commit_end = pos + step
+            e = commit_end + gs
         win = pcm[s:e]
         feats = compute_spectrogram(win)
         logp = np.asarray(logits_fn(feats), dtype=np.float32)
-        # Window covers [s, e); committed region is [pos, pos + cs).  Output
-        # step t of this window maps to sample s + t*OUT_HOP (plus a fixed
-        # N_FFT/2 offset we fold into the guard), so the committed region is
-        # output steps [g_out, g_out + c_out) — clamped to what exists.
-        t0 = min(g_out, logp.shape[0])
-        t1 = min(g_out + c_out, logp.shape[0])
+        # Output step t of this window maps to sample s + t*OUT_HOP (the fixed
+        # N_FFT/2 receptive-field centre is folded into the guard and cancels in
+        # the differences).  t0 is exactly 0 when the committed region begins at
+        # the window start (first window), so the first audio is never dropped.
+        t0 = pcm_to_out_idx(pos - s)
+        t1 = logp.shape[0] if commit_end >= n else pcm_to_out_idx(commit_end - s)
+        t0 = min(t0, logp.shape[0])
+        t1 = min(t1, logp.shape[0])
         if t1 > t0:
             pieces.append(logp[t0:t1])
-        pos += cs
+        pos = commit_end
 
     if not pieces:
         feats = compute_spectrogram(pcm)

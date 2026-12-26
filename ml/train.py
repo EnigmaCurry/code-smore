@@ -36,24 +36,36 @@ def spec_augment(
     rng: np.random.Generator,
     freq_masks: int = 1,
     time_masks: int = 1,
-    freq_width: int = 6,
-    time_width: int = 12,
+    freq_width: int = 2,
+    time_width: int = 6,
+    freq_prob: float = 0.2,
+    time_prob: float = 0.4,
 ) -> torch.Tensor:
-    """Mild frequency / time masking on [B, 1, T, F]."""
+    """Mild time masking + tiny *optional* frequency masking on [B, 1, T, F].
+
+    Frequency masking is limited to at most ``freq_width=2`` bins and applied
+    with ``freq_prob`` probability, so a 2-3 bin CW carrier is never wiped out
+    (the old 6-bin mask on 72 bins erased the whole carrier ~8-10% of the time).
+    Time masking (``time_width=6``) is applied with ``time_prob`` probability.
+    """
     B, _, T, F = x.shape
     y = x
-    for _ in range(freq_masks):
-        w = int(rng.integers(1, freq_width + 1))
-        if F - w <= 0:
-            continue
-        f0 = int(rng.integers(0, F - w))
-        y[:, :, :, f0 : f0 + w] = 0.0
     for _ in range(time_masks):
+        if rng.random() > time_prob:
+            continue
         w = int(rng.integers(1, time_width + 1))
         if T - w <= 0:
             continue
         t0 = int(rng.integers(0, T - w))
         y[:, :, t0 : t0 + w, :] = 0.0
+    for _ in range(freq_masks):
+        if rng.random() > freq_prob:
+            continue
+        w = int(rng.integers(1, freq_width + 1))
+        if F - w <= 0:
+            continue
+        f0 = int(rng.integers(0, F - w))
+        y[:, :, :, f0 : f0 + w] = 0.0
     return y
 
 
@@ -73,26 +85,40 @@ def detect_amp(device: torch.device):
 # --------------------------------------------------------------------------- #
 def make_val_buckets(seed: int = 0, n_per: int = 8, min_duration_s: float = 2.0,
                      max_duration_s: float = 10.0):
-    """Fixed deterministic (name, [pcm, text]) buckets for validation."""
+    """Fixed deterministic (name, [pcm, text]) buckets for validation.
+
+    All buckets are 100% synthetic (no leakage from ``sample/*.flac``) and
+    cover the whole clean-to-harsh range the model must master: ultra-clean,
+    clean, indirect (hangover + hum + drift), straight-key, QSB, FM hiss, QRM,
+    and noisy.
+    """
+    # Clean-ish base: steady crystal-locked carrier, no fading/QRM/QRN/reverb/
+    # hangover, white noise, receiver bandpass.  Each bucket overrides what it
+    # needs.
+    base = dict(
+        fade_depth=0.0, qrm_prob=0.0, hum_prob=0.0, squelch_prob=0.0,
+        reverb_prob=0.0, hangover_ms=0.0, noise_kind="white", bandpass=True,
+        steady=True,
+    )
     buckets = [
-        ("clean", dict(difficulty=0.0, fade_depth=0.0, qrm_prob=0.0, hum_prob=0.0,
-                       squelch_prob=0.0, reverb_prob=0.0, noise_kind="white")),
-        ("noisy", dict(difficulty=0.85)),
-        ("qsb", dict(difficulty=0.3, fade_depth=1.0)),
-        ("straight-key", dict(difficulty=0.3, fist="straight")),
-        ("fm-hiss", dict(difficulty=0.5, noise_kind="highpass")),
-        ("qrm", dict(difficulty=0.4, qrm_prob=1.0)),
+        ("ultra-clean", dict(snr_db=45.0, fist="paddle", corpus="english_qso", bandpass=False)),
+        ("clean", dict(snr_db=25.0)),
+        ("indirect", dict(snr_db=24.0, hangover_ms=45.0, hum_prob=1.0, drift_hz=2.0, reverb_prob=0.5)),
+        ("straight-key", dict(snr_db=20.0, fist="straight")),
+        ("qsb", dict(snr_db=12.0, fade_depth=1.0)),
+        ("fm-hiss", dict(snr_db=8.0, noise_kind="highpass")),
+        ("qrm", dict(snr_db=10.0, qrm_prob=1.0)),
+        ("noisy", dict(snr_db=0.0, noise_kind="white")),
     ]
     out = []
     for bi, (name, kw) in enumerate(buckets):
+        merged = {**base, **kw}
         samples = []
         for i in range(n_per):
             rng = np.random.default_rng(seed * 1009 + bi * 101 + i)
-            diff = kw.get("difficulty", 0.3)
-            kw2 = {k: v for k, v in kw.items() if k != "difficulty"}
             pcm, text = synth.generate_sample(
-                rng, diff, min_duration_s=min_duration_s,
-                max_duration_s=max_duration_s, **kw2
+                rng, 0.5, min_duration_s=min_duration_s,
+                max_duration_s=max_duration_s, **merged
             )
             assert synth.ctc_feasible(pcm, text)
             samples.append((pcm, text))
@@ -184,6 +210,7 @@ def main() -> None:
     start_epoch = 0
     global_step = 0
     best_cer = float("inf")
+    best_manifest_cer = float("inf")
     if args.resume:
         ckpt = torch.load(args.resume, map_location="cpu", weights_only=False)
         model.load_state_dict(ckpt["model"])
@@ -191,6 +218,7 @@ def main() -> None:
         start_epoch = ckpt.get("epoch", 0)
         global_step = ckpt.get("global_step", 0)
         best_cer = ckpt.get("best_cer", float("inf"))
+        best_manifest_cer = ckpt.get("best_manifest_cer", float("inf"))
         print(f"[train] resumed from {args.resume} (epoch {start_epoch}, step {global_step})")
 
     total_steps = args.epochs * args.steps_per_epoch
@@ -214,12 +242,16 @@ def main() -> None:
                 "epoch": epoch,
                 "global_step": global_step,
                 "best_cer": best_cer,
+                "best_manifest_cer": best_manifest_cer,
                 "args": vars(args),
             },
             path,
         )
         if is_best:
+            # Auto-export both the f32 and f16 inference binaries whenever the
+            # synthetic validation CER improves.
             export.export_model(model, os.path.join(args.out, "best_smore_cw_v1.bin"), "f32")
+            export.export_model(model, os.path.join(args.out, "best_smore_cw_v1_f16.bin"), "f16")
 
     aug_rng = np.random.default_rng(args.seed)
     run_manifest = args.samples_manifest is not None
@@ -302,6 +334,11 @@ def main() -> None:
                 agg, _ = eval_mod.evaluate_manifest(folded, manifest, str(device), streaming=True)
             model.train()
             print(f"[manifest] CER={agg['cer']:.4f} WER={agg['wer']:.4f} RTF={agg['rtf']:.2f}")
+            if agg["cer"] < best_manifest_cer:
+                best_manifest_cer = agg["cer"]
+                export.export_model(model, os.path.join(args.out, "manifest_best_smore_cw_v1.bin"), "f32")
+                export.export_model(model, os.path.join(args.out, "manifest_best_smore_cw_v1_f16.bin"), "f16")
+                print(f"[train] new best manifest CER={best_manifest_cer:.4f} -> exported manifest_best_smore_cw_v1*.bin")
 
         if args.max_steps is not None and global_step >= args.max_steps:
             break
@@ -310,6 +347,7 @@ def main() -> None:
     model.eval()
     fold_check = export.verify_fold(model, export.fold_batchnorm(model))
     export.export_model(model, os.path.join(args.out, "smore_cw_v1.bin"), "f32")
+    export.export_model(model, os.path.join(args.out, "smore_cw_v1_f16.bin"), "f16")
     print(f"[train] final export -> {os.path.join(args.out, 'smore_cw_v1.bin')}")
     print(f"[train] BN fold max|diff| = {fold_check:.3e} (must be < 1e-5)")
     print(f"[train] best validation CER = {best_cer:.4f}")

@@ -121,8 +121,14 @@ Given mono `float32` PCM at `sr = 3200`:
      values differs by at most ~1 ULP (~6e-8 relative), far below the
      `< 1e-4` parity budget, so the Rust engine may compute `q85` in either
      `f32` or `f64`.
-  4. `floor = max(q85, 1e-5)`.
-  5. `feat = log1p(mag / floor)`, cast to `f32`.
+  4. `peak = max(mag)` — the maximum magnitude over the whole window.
+  5. `floor = max(q85, peak * 1e-3, 1e-5)` — the peak-relative term caps the
+     feature peak at `<= log1p(1e3) ~= 6.91`.  On an ultra-clean clip
+     (40..60 dB SNR) `q85` can sink to ~1e-5 of the carrier peak, so a plain
+     `max(q85, 1e-5)` floor would blow the feature up to `log1p(1e5) ~= 11.5`
+     and enlarge the Hann sidelobes; the `peak * 1e-3` term keeps the dynamic
+     range bounded and the sidelobes suppressed.
+  6. `feat = log1p(mag / floor)`, cast to `f32`.
 
 `feat` is the model input `[1, 1, T, 72]`.
 
