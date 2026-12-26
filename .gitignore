@@ -1,6 +1,8 @@
 licenses.json
 .Cargo-sha256
 /target
+/result
+/result-*
 /_test
 /*.profraw
 /*.profdata
