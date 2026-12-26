@@ -58,27 +58,24 @@ pub fn run_transceiver(
     let dev = sound_device.to_string();
     let in_tx_clone = Arc::clone(&in_transmit);
     thread::spawn(move || {
+        // `listen_with_alsa` loops internally and checks `in_transmit` itself:
+        // while we are keying it drains ALSA frames but skips detection, so we
+        // never decode our own sidetone. It sends:
+        //   • preview updates as ":typing:partial_text"
+        //   • final text as "COMPLETE_TEXT" (no prefix)
         loop {
-            if !in_tx_clone.load(Ordering::SeqCst) {
-                // Only decode when NOT transmitting
-                // The `listen_with_alsa` is expected to send:
-                //   • preview updates as ":typing:partial_text"
-                //   • final text as "COMPLETE_TEXT" (no prefix)
-                if let Err(_) = listen_with_alsa(
-                    &dev,
-                    tone_freq,
-                    200.0,
-                    threshold,
-                    dot_duration,
-                    false,
-                    Some(tx.clone()),
-                ) {
-                    // If error, sleep briefly and continue
-                    thread::sleep(Duration::from_millis(10));
-                }
-            } else {
-                // Transmitting: skip listening
-                thread::sleep(Duration::from_millis(5));
+            if let Err(_) = listen_with_alsa(
+                &dev,
+                tone_freq,
+                200.0,
+                threshold,
+                dot_duration,
+                false,
+                Some(tx.clone()),
+                Some(Arc::clone(&in_tx_clone)),
+            ) {
+                // Capture device errored (e.g. busy): back off and retry.
+                thread::sleep(Duration::from_millis(10));
             }
         }
     });

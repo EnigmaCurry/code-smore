@@ -3,7 +3,9 @@ use alsa::pcm::{Access, Format, HwParams, State};
 use alsa::{Direction, PCM};
 use morse_codec::decoder::Decoder;
 use regex::Regex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
+use std::sync::Arc;
 use std::thread;
 
 const DEBOUNCE_MS: u32 = 15;
@@ -16,6 +18,7 @@ pub fn listen_with_alsa(
     dot_duration: u32,
     output_morse: bool,
     tx: Option<Sender<String>>,
+    in_transmit: Option<Arc<AtomicBool>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let pcm = PCM::new(device_name, Direction::Capture, false)?;
 
@@ -39,16 +42,41 @@ pub fn listen_with_alsa(
         .with_reference_short_ms(dot_duration as u16)
         .build();
 
-    let whitespace_regex = Regex::new(r"\\s+").unwrap();
+    let whitespace_regex = Regex::new(r"\s+").unwrap();
     let mut last_signal_state = false;
     let mut message_log = Vec::new();
     let mut sample_clock: usize = 0;
     let mut last_signal_change_sample: usize = 0;
     let mut read_buffer = vec![0i16; window_size];
+    let mut was_transmitting = false;
 
     loop {
+        // Half-duplex: while we are keying (TX), still drain ALSA frames so the
+        // capture buffer cannot overrun/XRun, but skip detection entirely so we
+        // never decode our own sidetone. On TX → RX return, reset the partial
+        // detector state to start decoding from a clean slate.
+        let transmitting = in_transmit
+            .as_ref()
+            .map(|flag| flag.load(Ordering::SeqCst))
+            .unwrap_or(false);
+
+        if !transmitting && was_transmitting {
+            decoder = Decoder::<9999>::new()
+                .with_reference_short_ms(dot_duration as u16)
+                .build();
+            buffer.clear();
+            last_signal_state = false;
+            last_signal_change_sample = sample_clock;
+        }
+        was_transmitting = transmitting;
+
         match io.readi(&mut read_buffer) {
             Ok(read) => {
+                if transmitting {
+                    // Drain only: discard the captured frames.
+                    continue;
+                }
+
                 for &sample in &read_buffer[..read] {
                     let s = sample as f32 / i16::MAX as f32;
                     buffer.push(s);
@@ -104,13 +132,20 @@ pub fn listen_with_alsa(
                                     },
                                 };
 
-                                if let Some(ref tx) = tx {
-                                    if !m.content.trim().is_empty() {
-                                        let _ = tx.send(m.content.clone());
+                                match &tx {
+                                    Some(tx) => {
+                                        if !m.content.trim().is_empty() {
+                                            let _ = tx.send(m.content.clone());
+                                        }
+                                    }
+                                    None => {
+                                        // CLI `receive` mode only: print to stdout.
+                                        // In `transceive` TUI mode we must not write
+                                        // to stdout or it corrupts the alternate screen.
+                                        println!("[{}] > {}", m.timestamp, m.content);
                                     }
                                 }
 
-                                println!("[{}] > {}", m.timestamp, m.content);
                                 message_log.push(m.clone());
                                 decoder.message.clear();
                             }

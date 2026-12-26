@@ -28,7 +28,7 @@ pub fn listen_to_file(
         .with_reference_short_ms(dot_duration as u16)
         .build();
 
-    let whitespace_regex = Regex::new(r"\\s+").unwrap();
+    let whitespace_regex = Regex::new(r"\s+").unwrap();
     let mut last_signal_state = false;
     let mut message_log = Vec::new();
 
