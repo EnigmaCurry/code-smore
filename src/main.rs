@@ -20,7 +20,6 @@ use prelude::*;
 use rodio::cpal::traits::HostTrait;
 use rodio::DeviceTrait;
 use std::io::BufRead;
-use std::u8;
 
 use crate::pipewire::ensure_pipewire;
 
@@ -354,6 +353,7 @@ fn main() {
                         threshold,
                         dot_duration,
                         *morse,
+                        None,
                         None,
                     )
                     .expect("alsa::listen_with_alsa() failed");

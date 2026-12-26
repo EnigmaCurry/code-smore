@@ -41,20 +41,55 @@ impl Iterator for Tone {
         let t = self.current_sample as f32 / self.sample_rate as f32;
         let sample = (2.0 * std::f32::consts::PI * self.freq * t).sin();
 
-        // Apply envelope (attack and release)
-        let amplitude = if self.current_sample < (0.001 * self.sample_rate as f32) as u32 {
-            // Attack phase
-            self.current_sample as f32 / (0.001 * self.sample_rate as f32)
-        } else if self.current_sample > total_samples - (0.001 * self.sample_rate as f32) as u32 {
-            // Release phase
-            (total_samples - self.current_sample) as f32 / (0.001 * self.sample_rate as f32)
-        } else {
-            // Sustain phase
-            1.0
-        };
+        // Apply a raised-cosine (Hann) envelope: 5 ms attack and release,
+        // clamped so the ramp never exceeds half the tone's duration.
+        let amplitude = raised_cosine_envelope(
+            self.current_sample,
+            total_samples,
+            ramp_samples(self.duration, self.sample_rate),
+        );
 
         self.current_sample += 1;
         Some(sample * amplitude)
+    }
+}
+
+/// Length of the raised-cosine attack/release ramp, in samples.
+///
+/// Uses a 5 ms Hann ramp, clamped to at most half the tone's total duration so
+/// that very short tones (fast WPM) still have a complete, non-overlapping
+/// attack and release.
+fn ramp_samples(duration: u32, sample_rate: u32) -> u32 {
+    let total_samples = sample_rate * duration / 1000;
+    if total_samples < 2 {
+        // Degenerate zero/one-sample tone: no room for a ramp.
+        return 0;
+    }
+    let ramp = (5.0 / 1000.0 * sample_rate as f32).round() as u32;
+    ramp.clamp(1, total_samples / 2)
+}
+
+/// Raised-cosine (Hann) key-shaping envelope in the range `[0, 1]`.
+///
+/// The attack rises from `0` at `sample_index == 0` to `1` at the end of the
+/// ramp, and the release falls symmetrically back to `0` at the final sample.
+/// `ramp_samples` must already be clamped to `<= total_samples / 2`.
+fn raised_cosine_envelope(sample_index: u32, total_samples: u32, ramp_samples: u32) -> f32 {
+    if ramp_samples == 0 || total_samples == 0 {
+        return 1.0;
+    }
+    if sample_index < ramp_samples {
+        // Attack phase
+        let t = sample_index as f32 / ramp_samples as f32;
+        0.5 * (1.0 - (std::f32::consts::PI * t).cos())
+    } else if sample_index >= total_samples - ramp_samples {
+        // Release phase (symmetric mirror of the attack)
+        let r = total_samples - 1 - sample_index;
+        let t = r as f32 / ramp_samples as f32;
+        0.5 * (1.0 - (std::f32::consts::PI * t).cos())
+    } else {
+        // Sustain phase
+        1.0
     }
 }
 
@@ -195,20 +230,50 @@ fn encode_morse(text: &str, dot_duration: u32, tone_freq: f32) -> Vec<(f32, u32)
 #[allow(dead_code)]
 fn morse_to_tones(morse_code: &str, dot_duration: u32, tone_freq: f32) -> Vec<(f32, u32)> {
     let dash_duration = dot_duration * 3; // Duration of a dash
-    let char_gap_duration = dot_duration * 3; // Gap between characters
-    let word_gap_duration = dot_duration * 7; // Gap between words
+    let intra_char_gap = dot_duration; // 1 dot between the elements of a character
+    let char_gap_duration = dot_duration * 3; // 3 dots between characters
+    let word_gap_duration = dot_duration * 7; // 7 dots between words
 
     let mut tones = Vec::new();
 
-    for symbol in morse_code.chars() {
-        match symbol {
-            '.' => tones.push((tone_freq, dot_duration)),
-            '-' => tones.push((tone_freq, dash_duration)),
-            ' ' => tones.push((0.0, char_gap_duration)),
-            '/' => tones.push((0.0, word_gap_duration)),
-            _ => {}
+    // Word gaps are marked with `/` (surrounded by whitespace in the output of
+    // `text_to_morse`). Split words on `/`, then split each word into
+    // characters on any run of whitespace, so arbitrary spacing collapses to a
+    // single character gap with no negative or extra gaps.
+    for (word_index, word) in morse_code.split('/').enumerate() {
+        let characters: Vec<&str> = word.split_whitespace().collect();
+        if characters.is_empty() {
+            // Leading/trailing or repeated `/` contribute no gap.
+            continue;
         }
-        tones.push((0.0, dot_duration)); // Gap between dots/dashes
+        if word_index > 0 && !tones.is_empty() {
+            // Inter-word gap, only between two non-empty words.
+            tones.push((0.0, word_gap_duration));
+        }
+        for (char_index, character) in characters.iter().enumerate() {
+            if char_index > 0 {
+                // Inter-character gap.
+                tones.push((0.0, char_gap_duration));
+            }
+            let mut first_element = true;
+            for element in character.chars() {
+                match element {
+                    '.' | '-' => {
+                        if !first_element {
+                            // Intra-character gap.
+                            tones.push((0.0, intra_char_gap));
+                        }
+                        first_element = false;
+                        if element == '.' {
+                            tones.push((tone_freq, dot_duration));
+                        } else {
+                            tones.push((tone_freq, dash_duration));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
     }
 
     tones
@@ -579,5 +644,166 @@ mod tests {
             text_to_morse("Hello   World 123. How are you?"),
             ".... . .-.. .-.. --- / .-- --- .-. .-.. -.. / .---- ..--- ...-- .-.-.- / .... --- .-- / .- .-. . / -.-- --- ..- ..--.."
         );
+    }
+
+    #[test]
+    fn test_morse_to_tones_single_letter() {
+        // A = ".-" : dot, 1-dot intra-character gap, dash. No leading/trailing gap.
+        let tones = morse_to_tones(".-", 10, 600.0);
+        assert_eq!(
+            tones,
+            vec![(600.0, 10), (0.0, 10), (600.0, 30)]
+        );
+    }
+
+    #[test]
+    fn test_morse_to_tones_char_gap() {
+        // "AB" -> ".- -..." : exactly 3 dots of silence between A and B.
+        let tones = morse_to_tones(&text_to_morse("AB"), 10, 600.0);
+        assert_eq!(
+            tones,
+            vec![
+                (600.0, 10), // A: dot
+                (0.0, 10),   // intra-character gap
+                (600.0, 30), // A: dash
+                (0.0, 30),   // inter-character gap (3 dots)
+                (600.0, 30), // B: dash
+                (0.0, 10),   // intra-character gap
+                (600.0, 10), // B: dot
+                (0.0, 10),   // intra-character gap
+                (600.0, 10), // B: dot
+                (0.0, 10),   // intra-character gap
+                (600.0, 10), // B: dot
+            ]
+        );
+    }
+
+    #[test]
+    fn test_morse_to_tones_word_gap() {
+        // "A B" -> ".- / -..." : exactly 7 dots of silence between A and B.
+        let tones = morse_to_tones(&text_to_morse("A B"), 10, 600.0);
+        assert_eq!(
+            tones,
+            vec![
+                (600.0, 10), // A: dot
+                (0.0, 10),   // intra-character gap
+                (600.0, 30), // A: dash
+                (0.0, 70),   // inter-word gap (7 dots)
+                (600.0, 30), // B: dash
+                (0.0, 10),   // intra-character gap
+                (600.0, 10), // B: dot
+                (0.0, 10),   // intra-character gap
+                (600.0, 10), // B: dot
+                (0.0, 10),   // intra-character gap
+                (600.0, 10), // B: dot
+            ]
+        );
+    }
+
+    #[test]
+    fn test_morse_to_tones_phrase_ratios() {
+        // "A B C" exercises dot/dash (1:3), intra-char (1), inter-char (3) and
+        // inter-word (7) gaps. Silence must only ever be 1/3/7 dots; tones must
+        // only ever be 1 or 3 dots.
+        let dot = 20;
+        let tones = morse_to_tones(&text_to_morse("A B C"), dot, 700.0);
+        let mut word_gaps = 0;
+        for &(freq, dur) in &tones {
+            if freq == 0.0 {
+                assert!(
+                    dur == dot || dur == 3 * dot || dur == 7 * dot,
+                    "unexpected silence duration {dur} (dot={dot})"
+                );
+                if dur == 7 * dot {
+                    word_gaps += 1;
+                }
+            } else {
+                assert!(
+                    dur == dot || dur == 3 * dot,
+                    "unexpected tone duration {dur} (dot={dot})"
+                );
+            }
+        }
+        assert_eq!(word_gaps, 2, "expected exactly two word gaps for A B C");
+    }
+
+    #[test]
+    fn test_morse_to_tones_arbitrary_whitespace() {
+        // Runs of whitespace (including tabs/newlines) collapse to a single
+        // character gap, never producing extra or negative gaps.
+        let expected = morse_to_tones(&text_to_morse("AB"), 10, 600.0);
+        assert_eq!(morse_to_tones(".-   -...", 10, 600.0), expected);
+        assert_eq!(morse_to_tones(".- \t -...", 10, 600.0), expected);
+        assert_eq!(morse_to_tones(".- \n -...", 10, 600.0), expected);
+        // Leading/trailing whitespace and slashes produce no spurious gaps.
+        assert_eq!(morse_to_tones("  .- -...  ", 10, 600.0), expected);
+        assert_eq!(morse_to_tones(".- / -...", 10, 600.0), morse_to_tones(&text_to_morse("A B"), 10, 600.0));
+    }
+
+    #[test]
+    fn test_ramp_samples_clamping() {
+        let sr = 44_100;
+        // A long tone gets the full 5 ms ramp (~221 samples at 44.1 kHz).
+        let long = ramp_samples(200, sr);
+        assert!(
+            (219..=222).contains(&long),
+            "unexpected 5 ms ramp length {long}"
+        );
+        // A 1 ms tone can only fit a ramp of at most half its duration.
+        let one_ms_total = sr * 1 / 1000;
+        let short = ramp_samples(1, sr);
+        assert!(short >= 1 && short <= one_ms_total / 2);
+        // Degenerate zero-duration tone has no ramp.
+        assert_eq!(ramp_samples(0, sr), 0);
+    }
+
+    #[test]
+    fn test_raised_cosine_envelope_endpoints_and_continuity() {
+        let sr = 44_100;
+        let duration = 60u32;
+        let total = sr * duration / 1000;
+        let ramp = ramp_samples(duration, sr);
+        assert!(ramp > 0 && ramp <= total / 2);
+
+        // Envelope is exactly zero at both ends (no click).
+        assert!(raised_cosine_envelope(0, total, ramp).abs() < 1e-6);
+        assert!(raised_cosine_envelope(total - 1, total, ramp).abs() < 1e-6);
+
+        // Attack reaches ~1 at its end; sustain holds exactly 1.
+        let attack_end = raised_cosine_envelope(ramp - 1, total, ramp);
+        assert!((attack_end - 1.0).abs() < 1e-3);
+        assert_eq!(raised_cosine_envelope(ramp, total, ramp), 1.0);
+        assert_eq!(raised_cosine_envelope(total - ramp - 1, total, ramp), 1.0);
+
+        // Release begins at ~1 (continuous with sustain).
+        let release_start = raised_cosine_envelope(total - ramp, total, ramp);
+        assert!((release_start - 1.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn test_tone_sample_count_and_zero_endpoints() {
+        let sr = 44_100;
+        let duration = 60u32;
+        let total = (sr * duration / 1000) as usize;
+        let mut tone = Tone {
+            freq: 700.0,
+            duration,
+            sample_rate: sr,
+            current_sample: 0,
+        };
+        let mut count = 0;
+        let mut first: Option<f32> = None;
+        let mut last = 0.0_f32;
+        while let Some(sample) = tone.next() {
+            if first.is_none() {
+                first = Some(sample);
+            }
+            last = sample;
+            count += 1;
+        }
+        assert_eq!(count, total);
+        // The raised-cosine envelope is zero at both ends.
+        assert_eq!(first.unwrap(), 0.0);
+        assert_eq!(last, 0.0);
     }
 }
