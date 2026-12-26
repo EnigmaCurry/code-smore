@@ -55,6 +55,10 @@ pub const VOCAB: [&str; N_CLASSES] = [
     "7", "8", "9", ".", ",", "?", "/", "-", "=", "+",
 ];
 
+/// The trained `smore_cw_v1.bin` model (f16 weights) compiled into the binary,
+/// so `receive` / `transceive` work out of the box with no external files.
+pub const EMBEDDED_MODEL_BYTES: &[u8] = include_bytes!("../models/smore_cw_v1.bin");
+
 /// Default model search paths (after `--model` and the `CODE_SMORE_MODEL`
 /// environment variable).
 pub fn default_model_paths() -> Vec<std::path::PathBuf> {
@@ -361,6 +365,11 @@ impl CwModel {
         let data = std::fs::read(path)
             .with_context(|| format!("failed to read model file {path:?}"))?;
         Self::from_bytes(&data)
+    }
+
+    /// Load the compiled-in embedded model.
+    pub fn embedded() -> Result<Self> {
+        Self::from_bytes(EMBEDDED_MODEL_BYTES)
     }
 
     // ----------------------------------------------------------------------- //

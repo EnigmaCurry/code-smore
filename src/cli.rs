@@ -129,10 +129,11 @@ pub fn app() -> Command {
                 .num_args(1)
                 .value_name("PATH")
                 .help(
-                    "Path to a smore_cw_v1.bin CRNN model for ML decoding \
-                     (also respects the CODE_SMORE_MODEL env var, then \
-                     ./models/smore_cw_v1.bin and \
-                     ~/.local/share/code-smore/smore_cw_v1.bin)",
+                    "Override the built-in ML CW decoder with an explicit \
+                     smore_cw_v1.bin CRNN-CTC model. Also respects the \
+                     CODE_SMORE_MODEL env var, then ./models/smore_cw_v1.bin \
+                     and ~/.local/share/code-smore/smore_cw_v1.bin; the \
+                     built-in decoder is used when none is given",
                 ),
         )
         .arg(
@@ -141,7 +142,7 @@ pub fn app() -> Command {
                 .global(true)
                 .action(clap::ArgAction::SetTrue)
                 .help(
-                    "Force the legacy FFT threshold decoder instead of the ML decoder",
+                    "Use the legacy FFT threshold decoder instead of the built-in ML CW decoder",
                 ),
         )
         .arg(

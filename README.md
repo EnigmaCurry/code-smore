@@ -187,34 +187,36 @@ code-smore send --gpio 4 --wpm 15
 
 ## Receive morse code from sound
 
-> **Note:** Decoding from sound is supported on Linux pipewire enabled
-> systems only. It is an optional compile time feature and it is
-> enabled by default (for Linux builds only).
-
-code-smore can receive morse code from any sound program playing on
-your computer and it will decode morse code from them. (This is a work
-in progress and may only works with ideal conditions.)
+code-smore ships with a built-in pure-Rust ML CW decoder (a CRNN-CTC
+model trained on Blackwell GPUs and embedded directly in the binary).
+It decodes CW **out of the box with no external model files or flags**:
+auto-WPM, auto tone detection across 300–1187.5 Hz, and auto
+signal-to-noise handling, from a FLAC/WAV file or live audio:
 
 ```
-code-smore receive --listen --wpm 20
+## Decode a FLAC or WAV recording (no flags needed):
+code-smore receive --file sample/straight-key-sample.flac
+
+## Decode live audio from a specific device (ALSA):
+code-smore receive --device hw:0,0
+
+## Decode live audio from your pipewire monitor:
+code-smore receive --listen
 ```
 
-`code-smore receive --listen` will listen to the monitor of your
-default sound device in pipewire, so it should hear the same thing
-that you hear (You may also manually connect code-smore to any single
-application by using a pipewire patchbay tool like
-[helvum](https://gitlab.freedesktop.org/pipewire/helvum)). Use the
-`--wpm` argument to specify the expected (ballpark) rate of
-transmission.
+`--model PATH` or the `CODE_SMORE_MODEL` env var overrides the built-in
+model with a custom `smore_cw_v1.bin` (see [ml/README.md](ml/README.md)
+for training your own), and `--legacy-decoder` opts into the old FFT
+threshold decoder.
 
-You can test the decoder by running `code-smore send` in
-another terminal and watch it copy you. [Try playing this
-video](https://youtube.com/watch?v=FxRN2nP_9dA). (try various `--wpm` 25 to 45.)
+> **Note:** `receive --listen` is supported on Linux pipewire-enabled
+> systems only (an optional compile-time feature enabled by default for
+> Linux builds). `receive --device` uses ALSA on Linux, and
+> `receive --file` works on every platform.
 
-Please note that the the signal must be communication grade with no
-interference. If you have any other sound playing in the background,
-it will negatively affect the signal copy. Filtering signals has not
-been implemented yet.
+You can test the decoder by running `code-smore send` in another
+terminal and watch it copy you, or by decoding one of the included
+[sample recordings](sample/).
 
 ## Send and receive morse code via radio
 
@@ -233,6 +235,10 @@ code-smore transceive \
   --ptt-rts /dev/ttyACM0 \
   --cw-rts /dev/ttyACM1
 ```
+
+`transceive` decodes received audio with the same built-in ML CW decoder
+used by `receive` (no flags required); `--model` / `CODE_SMORE_MODEL`
+override it and `--legacy-decoder` opts into the FFT threshold decoder.
 
 The `transceive` command requires the following information:
 

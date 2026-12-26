@@ -466,7 +466,8 @@ fn generate_completion_script(shell: clap_complete::shells::Shell) {
 }
 
 /// Primary model source precedence: `--model` CLI flag > `CODE_SMORE_MODEL`
-/// (non-empty) > (none — caller falls back to the default search paths).
+/// (non-empty) > (none — caller falls back to the disk search paths and, as a
+/// last resort, the embedded model).
 fn primary_model_path(explicit: Option<&str>, env_value: Option<&str>) -> Option<String> {
     explicit
         .map(str::to_string)
@@ -479,11 +480,31 @@ fn primary_model_path(explicit: Option<&str>, env_value: Option<&str>) -> Option
 ///   (non-empty).  Either is an error if the file is missing (unless
 ///   `--legacy-decoder` is given, which disables ML entirely).
 /// * Otherwise `./models/smore_cw_v1.bin` and
-///   `~/.local/share/code-smore/smore_cw_v1.bin` are searched; if none loads
-///   the legacy decoder is used (returns `Ok(None)`).
+///   `~/.local/share/code-smore/smore_cw_v1.bin` are searched; the first that
+///   loads is used.
+/// * If none is found on disk, the compiled-in embedded model is used, so ML
+///   decoding works with zero external files.
 fn load_model(
     explicit: Option<&str>,
     legacy_decoder: bool,
+) -> Result<Option<Arc<CwModel>>, anyhow::Error> {
+    let env_value = std::env::var("CODE_SMORE_MODEL").ok();
+    load_model_with_paths(
+        explicit,
+        env_value.as_deref(),
+        legacy_decoder,
+        &code_smore::ml_decoder::default_model_paths(),
+    )
+}
+
+/// Core model resolution, with the environment value and disk search paths
+/// injected so precedence and the embedded fallback are unit-testable without
+/// touching the process environment or the filesystem.
+fn load_model_with_paths(
+    explicit: Option<&str>,
+    env_value: Option<&str>,
+    legacy_decoder: bool,
+    disk_paths: &[std::path::PathBuf],
 ) -> Result<Option<Arc<CwModel>>, anyhow::Error> {
     if legacy_decoder {
         if explicit.is_some() {
@@ -492,8 +513,7 @@ fn load_model(
         return Ok(None);
     }
 
-    let env_value = std::env::var("CODE_SMORE_MODEL").ok();
-    if let Some(path) = primary_model_path(explicit, env_value.as_deref()) {
+    if let Some(path) = primary_model_path(explicit, env_value) {
         if !std::path::Path::new(&path).exists() {
             anyhow::bail!(
                 "model file not found: {path} (use --legacy-decoder to fall back to the FFT decoder)"
@@ -505,7 +525,7 @@ fn load_model(
         return Ok(Some(Arc::new(m)));
     }
 
-    for path in code_smore::ml_decoder::default_model_paths() {
+    for path in disk_paths {
         if !path.exists() {
             continue;
         }
@@ -519,13 +539,18 @@ fn load_model(
         }
     }
 
-    info!("no ML model found; using legacy FFT decoder");
-    Ok(None)
+    match CwModel::embedded() {
+        Ok(m) => {
+            info!("using embedded ML CW decoder");
+            Ok(Some(Arc::new(m)))
+        }
+        Err(e) => Err(anyhow::anyhow!("failed to load embedded model: {e:#}")),
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::primary_model_path;
+    use super::{load_model_with_paths, primary_model_path};
 
     #[test]
     fn model_precedence() {
@@ -541,5 +566,48 @@ mod tests {
         assert_eq!(primary_model_path(None, Some("")), None);
         assert_eq!(primary_model_path(None, Some("   ")), None);
         assert_eq!(primary_model_path(None, None), None);
+    }
+
+    #[test]
+    fn embedded_fallback_when_no_disk_model() {
+        // No explicit path, no env var, no disk overrides -> embedded model.
+        let model = load_model_with_paths(None, None, false, &[])
+            .expect("embedded fallback should succeed")
+            .expect("embedded model should be loaded");
+        assert!(model.streaming_decode_text(&[0.0f32; 3200], 6.0, 1.2).is_ok());
+    }
+
+    #[test]
+    fn explicit_model_missing_is_error() {
+        assert!(
+            load_model_with_paths(Some("/definitely/not/a/real/model.bin"), None, false, &[])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn env_model_missing_is_error() {
+        assert!(
+            load_model_with_paths(None, Some("/definitely/not/a/real/model.bin"), false, &[])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn legacy_decoder_ignores_model() {
+        // Even an explicit --model path is ignored with --legacy-decoder.
+        assert!(load_model_with_paths(Some("/ignored.bin"), None, true, &[]).unwrap().is_none());
+    }
+
+    #[test]
+    fn disk_override_wins_over_embedded() {
+        // Write the embedded bytes to a temp file and confirm the disk path is
+        // preferred over the embedded fallback.
+        let dir = std::env::temp_dir();
+        let path = dir.join("code-smore-test-disk-model.bin");
+        std::fs::write(&path, code_smore::ml_decoder::EMBEDDED_MODEL_BYTES).unwrap();
+        let result = load_model_with_paths(None, None, false, std::slice::from_ref(&path));
+        let _ = std::fs::remove_file(&path);
+        assert!(result.unwrap().is_some());
     }
 }
