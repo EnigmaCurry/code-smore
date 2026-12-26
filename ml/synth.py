@@ -97,6 +97,9 @@ def _freq(rng: np.random.Generator) -> str:
 
 def _random_token(rng: np.random.Generator, difficulty: float = 0.5) -> str:
     """One random message token (callsign / grid / freq / word / group / etc.)."""
+    # Occasional operator error-correction run (five dits).
+    if rng.random() < 0.06:
+        return "EEEEE"
     group_w = 0.10 + 0.35 * float(np.clip(difficulty, 0.0, 1.0))
     qso_w = max(0.02, 0.30 - 0.30 * float(np.clip(difficulty, 0.0, 1.0)))
     raw = np.array([0.24, 0.24, 0.08, 0.08, 0.12, group_w, 0.06, qso_w], dtype=float)
@@ -116,17 +119,6 @@ def _random_token(rng: np.random.Generator, difficulty: float = 0.5) -> str:
     if k == "prosign":
         return rng.choice(["=", "+", "=", "KN", "BK", "?"])
     return rng.choice(QSO_WORDS)
-
-
-def random_message(rng: np.random.Generator, difficulty: float = 0.5) -> str:
-    """One realistic QSO-style message.  ``difficulty`` biases content toward
-    random alphanumeric groups at high difficulty (fewer hallucinated words)."""
-    parts = [_random_token(rng, difficulty) for _ in range(int(rng.integers(2, 6)))]
-    msg = " ".join(parts)
-    # Occasional operator error-correction run (five dits).
-    if rng.random() < 0.06:
-        msg = (msg + " EEEEE") if msg else "EEEEE"
-    return msg
 
 
 # --------------------------------------------------------------------------- #
@@ -287,6 +279,9 @@ def fit_message(
             if gap > 0:
                 segs.append((False, gap, gap_kind))
                 dur += gap
+                if gap_kind == "word":
+                    # the space token must match the word gap rendered in audio
+                    text += " "
             segs.extend(char_segs)
             dur += char_dur
             text += ch

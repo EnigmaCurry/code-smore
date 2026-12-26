@@ -15,3 +15,7 @@ ml/runs
 *.egg-info
 build
 dist
+# ... but the tracked deterministic parity fixtures are part of the project:
+!ml/fixtures/*.bin
+!ml/fixtures/*.npz
+!ml/fixtures/*.json

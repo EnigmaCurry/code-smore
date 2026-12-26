@@ -117,20 +117,25 @@ def compute_spectrogram(pcm: np.ndarray) -> np.ndarray:
     2. unnormalised magnitude of the real FFT: mag = |rfft(frame * w)|
     3. slice bins [F_BIN_START, F_BIN_END) == 72 bins, 300.0..1187.5 Hz
     4. noise_q85_log1p normalisation over the *whole* (T, 72) window:
-          q85   = np.quantile(mag, 0.85)          # method="linear", in f64
+          q85   = np.quantile(mag, 0.85)          # method="linear", on f32
           floor = max(q85, 1e-5)
           feat  = np.log1p(mag / floor)           # -> f32
 
     The linear quantile is defined exactly as (mag flattened to N = T*72,
     sorted ascending s[0..N-1]):  pos = 0.85*(N-1), lo = floor(pos),
     hi = ceil(pos), q85 = s[lo] + (pos - lo) * (s[hi] - s[lo]).
+
+    Note: np.quantile performs the linear interpolation in the input dtype
+    (f32).  A f64 interpolation of the same values differs by at most ~1 ULP
+    (~6e-8 relative), which is far below the < 1e-4 parity budget, so a Rust
+    engine may compute q85 in either f32 or f64.
     """
     frames = frames_from_pcm(pcm)               # (T, N_FFT) float32
     w = hann(N_FFT)
     windowed = frames * w                        # (T, N_FFT) float32
     mag = np.abs(np.fft.rfft(windowed, axis=-1))  # (T, N_FFT//2 + 1) float32
     mag = mag[:, F_BIN_START:F_BIN_END]          # (T, 72) float32
-    q85 = float(np.quantile(mag, 0.85))          # np default: method="linear", f64
+    q85 = float(np.quantile(mag, 0.85))          # method="linear", interpolated in f32
     floor = max(q85, 1e-5)
     feat = np.log1p(mag / floor).astype(np.float32)
     return feat
