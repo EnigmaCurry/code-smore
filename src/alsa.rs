@@ -10,6 +10,10 @@ use std::thread;
 
 const DEBOUNCE_MS: u32 = 15;
 
+/// Capture listener. The many scalar parameters are kept flat for now because
+/// they are all configuration of one ALSA capture session; splitting them into
+/// a config struct is a larger refactor left for a follow-up.
+#[allow(clippy::too_many_arguments)]
 pub fn listen_with_alsa(
     device_name: &str,
     tone_freq: f32,
@@ -156,7 +160,12 @@ pub fn listen_with_alsa(
                 }
             }
             Err(_err) if pcm.state() == State::XRun => {
-                eprintln!("Overrun detected");
+                // Never write directly to stderr in `transceive` TUI mode
+                // (`tx.is_some()`): that would corrupt the alternate screen.
+                // Route through the logger instead, and only in CLI mode.
+                if tx.is_none() {
+                    log::warn!("Overrun detected");
+                }
                 pcm.prepare()?;
             }
             Err(err) => return Err(Box::new(err)),
