@@ -112,11 +112,7 @@ fn read_with_symphonia(path: &str) -> Result<AudioData> {
 
     let mut mono: Vec<f32> = Vec::new();
     let mut sample_buf: Option<SampleBuffer<f32>> = None;
-    loop {
-        let packet = match format.next_packet() {
-            Ok(p) => p,
-            Err(_) => break,
-        };
+    while let Ok(packet) = format.next_packet() {
         if packet.track_id() != track_id {
             continue;
         }
@@ -180,6 +176,7 @@ fn decode_file_with_model(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn listen_to_file(
     file_name: &str,
     tone_freq: f32,
@@ -244,10 +241,10 @@ pub fn listen_to_file(
                 let mut msg = decoder.message.as_str().to_string();
                 msg = whitespace_regex.replace_all(&msg, " ").to_string();
 
-                if let Some(tx) = &tx {
-                    if !msg.trim().is_empty() {
-                        let _ = tx.send(format!(":typing:{}", msg));
-                    }
+                if let Some(tx) = &tx
+                    && !msg.trim().is_empty()
+                {
+                    let _ = tx.send(format!(":typing:{}", msg));
                 }
 
                 last_signal_state = tone_detected;
@@ -272,10 +269,10 @@ pub fn listen_to_file(
                         },
                     };
 
-                    if let Some(ref tx) = tx {
-                        if !m.content.trim().is_empty() {
-                            let _ = tx.send(m.content.clone());
-                        }
+                    if let Some(tx) = tx.as_ref()
+                        && !m.content.trim().is_empty()
+                    {
+                        let _ = tx.send(m.content.clone());
                     }
 
                     println!("[{}] > {}", m.timestamp, m.content);

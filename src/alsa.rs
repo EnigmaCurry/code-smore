@@ -131,6 +131,9 @@ fn listen_ml(
         match io.readi(&mut read_buffer) {
             Ok(read) => {
                 if transmitting {
+                    // Drain only: discard the captured frames, but keep a short
+                    // sleep so we don't busy-spin the ALSA read loop.
+                    thread::sleep(std::time::Duration::from_millis(10));
                     continue;
                 }
 
@@ -154,13 +157,12 @@ fn listen_ml(
 
                 // Finalise the pending message after an idle gap (like the
                 // legacy 20*dot_duration message-end timeout).
-                if !pending.trim().is_empty() {
-                    if let Some(t0) = last_new_text {
-                        if t0.elapsed() >= Duration::from_millis(20 * dot_duration as u64) {
-                            emit_final(&mut pending, &mut last_preview, output_morse, tx);
-                            last_new_text = None;
-                        }
-                    }
+                if let Some(t0) = last_new_text
+                    && !pending.trim().is_empty()
+                    && t0.elapsed() >= Duration::from_millis(20 * dot_duration as u64)
+                {
+                    emit_final(&mut pending, &mut last_preview, output_morse, tx);
+                    last_new_text = None;
                 }
             }
             Err(_err) if pcm.state() == State::XRun => {
@@ -178,6 +180,7 @@ fn listen_ml(
 
 /// Legacy FFT threshold decoder (kept for `--legacy-decoder` and no-model
 /// fallback).
+#[allow(clippy::too_many_arguments)]
 fn listen_legacy(
     pcm: &PCM,
     sample_rate: u32,
@@ -253,10 +256,10 @@ fn listen_legacy(
                             let mut msg = decoder.message.as_str().to_string();
                             msg = whitespace_regex.replace_all(&msg, " ").to_string();
 
-                            if let Some(tx) = tx {
-                                if !msg.trim().is_empty() {
-                                    let _ = tx.send(format!(":typing:{}", msg));
-                                }
+                            if let Some(tx) = tx
+                                && !msg.trim().is_empty()
+                            {
+                                let _ = tx.send(format!(":typing:{}", msg));
                             }
 
                             last_signal_state = tone_detected;

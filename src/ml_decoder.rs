@@ -261,13 +261,13 @@ impl CwModel {
         if vocab_count as usize != N_CLASSES {
             bail!("vocab_count={vocab_count}, expected {N_CLASSES}");
         }
-        for i in 0..vocab_count as usize {
+        for (i, &expected) in VOCAB.iter().enumerate() {
             let len = r.u32()? as usize;
             let text = r.take(len)?;
             let text = std::str::from_utf8(text)
                 .with_context(|| format!("vocab[{i}] is not valid UTF-8"))?;
-            if text != VOCAB[i] {
-                bail!("vocab[{i}] = {text:?}, expected {:?}", VOCAB[i]);
+            if text != expected {
+                bail!("vocab[{i}] = {text:?}, expected {expected:?}");
             }
         }
 
@@ -277,7 +277,7 @@ impl CwModel {
         }
 
         let mut tensors = Vec::with_capacity(tensor_count);
-        for i in 0..tensor_count {
+        for (i, (exp_name, exp_shape)) in EXPECTED_TENSORS.iter().enumerate() {
             let name_len = r.u32()? as usize;
             let name = std::str::from_utf8(r.take(name_len)?)
                 .with_context(|| format!("tensor[{i}] name is not valid UTF-8"))?
@@ -303,11 +303,10 @@ impl CwModel {
             let data_nbytes = r.u64()?;
 
             // Validate against the canonical table.
-            let (exp_name, exp_shape) = EXPECTED_TENSORS[i];
-            if name != exp_name {
+            if name != *exp_name {
                 bail!("tensor[{i}] name {name:?}, expected {exp_name:?}");
             }
-            if shape != exp_shape {
+            if shape != *exp_shape {
                 bail!("tensor[{i}] {name:?}: shape {shape:?}, expected {exp_shape:?}");
             }
             let expect_nbytes = nelem
@@ -333,12 +332,12 @@ impl CwModel {
             let mut fdata = Vec::with_capacity(nelem);
             match dtype {
                 DTYPE_F32 => {
-                    for c in raw.chunks_exact(4) {
+                    for c in raw.as_chunks::<4>().0 {
                         fdata.push(f32::from_le_bytes([c[0], c[1], c[2], c[3]]));
                     }
                 }
                 DTYPE_F16 => {
-                    for c in raw.chunks_exact(2) {
+                    for c in raw.as_chunks::<2>().0 {
                         fdata.push(f16_to_f32(u16::from_le_bytes([c[0], c[1]])));
                     }
                 }
@@ -381,7 +380,7 @@ impl CwModel {
     /// Run the model on a precomputed spectrogram `feat` of shape `(T, 72)`.
     /// Returns `(T', log_probs)` where `log_probs` is `(T', 45)` flattened.
     pub fn forward_spectrogram(&self, feat: &[f32]) -> Result<(usize, Vec<f32>)> {
-        if feat.is_empty() || feat.len() % N_FBIN != 0 {
+        if feat.is_empty() || !feat.len().is_multiple_of(N_FBIN) {
             bail!("invalid spectrogram length {} (not a multiple of {N_FBIN})", feat.len());
         }
         let t = feat.len() / N_FBIN;
@@ -396,7 +395,7 @@ impl CwModel {
     }
 
     /// Run the full streaming-window decode over a whole (3200 Hz) clip,
-    /// mirroring `spec.streaming_decode` exactly.  Returns the stitched
+    /// mirroring `spec.streaming_decode` (v2) exactly.  Returns the stitched
     /// log-probabilities flattened as `(N_out, 45)`.
     pub fn streaming_log_probs(
         &self,
@@ -406,29 +405,34 @@ impl CwModel {
     ) -> Result<(usize, Vec<f32>)> {
         let ws = (window_s * SR as f32).round() as usize;
         let gs = (guard_s * SR as f32).round() as usize;
-        let cs = ws.checked_sub(2 * gs).ok_or_else(|| {
-            anyhow!("window_s must exceed 2 * guard_s (window {window_s}s, guard {guard_s}s)")
-        })?;
-        if cs == 0 {
-            bail!("window_s must exceed 2 * guard_s");
-        }
-        let g_out = (gs as f32 / OUT_HOP as f32).round() as usize;
-        let c_out = (cs as f32 / OUT_HOP as f32).round() as usize;
+        let step = ws
+            .checked_sub(2 * gs)
+            .filter(|&s| s > 0)
+            .ok_or_else(|| anyhow!("window_s ({window_s}s) must exceed 2 * guard_s ({guard_s}s)"))?;
 
         let n = pcm.len();
         let mut pieces: Vec<f32> = Vec::new();
         let mut pos = 0usize;
         while pos < n {
             let s = pos.saturating_sub(gs);
-            let e = (pos + gs + cs + gs).min(n);
+            let (commit_end, e) = if pos + step + gs >= n {
+                (n, n)
+            } else {
+                (pos + step, pos + step + gs)
+            };
             let (_t, feat) = self.compute_spectrogram(&pcm[s..e]);
             let (tp, logp) = self.forward_spectrogram(&feat)?;
-            let t0 = g_out.min(tp);
-            let t1 = (g_out + c_out).min(tp);
+            let t0 = pcm_to_out_idx(pos.saturating_sub(s)).min(tp);
+            let t1 = if commit_end >= n {
+                tp
+            } else {
+                pcm_to_out_idx(commit_end - s)
+            }
+            .min(tp);
             if t1 > t0 {
                 pieces.extend_from_slice(&logp[t0 * N_CLASSES..t1 * N_CLASSES]);
             }
-            pos += cs;
+            pos = commit_end;
         }
 
         if pieces.is_empty() {
@@ -481,7 +485,9 @@ fn compute_spectrogram_impl(pcm: &[f32], fft: &dyn Fft<f32>, hann: &[f32]) -> (u
     let hi = pos.ceil() as usize;
     let frac = (pos - lo as f64) as f32;
     let q85 = sorted[lo] + frac * (sorted[hi] - sorted[lo]);
-    let floor = q85.max(1e-5);
+    // v2 spec: peak-relative floor bounds ultra-clean clips.
+    let peak = mag.iter().cloned().fold(0.0f32, f32::max);
+    let floor = q85.max(peak * 1e-3).max(1e-5);
 
     for m in &mut mag {
         *m = (*m / floor).ln_1p();
@@ -636,7 +642,7 @@ fn forward_impl(feat: &[f32], t: usize, tensors: &[Tensor]) -> Result<Vec<f32>> 
     for v in h1.iter_mut() {
         *v = silu(*v);
     }
-    let h1_t = (t + 1) / 2;
+    let h1_t = t.div_ceil(2);
     let h1_f = 36;
 
     // ---- conv2 (24->48, k=3, s=(1,2), p=1) + SiLU ----
@@ -852,6 +858,46 @@ pub fn ctc_greedy_decode_text(log_probs: &[f32]) -> String {
         .collect()
 }
 
+/// Map a sample count (from a window's start) to a model output index,
+/// mirroring `spec.pcm_to_out_idx`.  Returns 0 for a count of zero.
+#[inline]
+fn pcm_to_out_idx(n_samples: usize) -> usize {
+    if n_samples == 0 {
+        0
+    } else {
+        (n_samples as f32 / OUT_HOP as f32).round() as usize
+    }
+}
+
+/// Greedy CTC decode of `log_probs` starting from `prev` (the last token index
+/// already seen).  Returns the newly emitted token indices and advances `prev`.
+///
+/// This is the O(1)-memory incremental collapse used by `StreamingCwDecoder`:
+/// greedy CTC is a left-to-right state machine whose only state is `prev`, so
+/// decoding a region starting from the carried `prev` is bit-identical to
+/// decoding the concatenated sequence.
+#[inline]
+fn ctc_greedy_advance(prev: &mut usize, log_probs: &[f32]) -> Vec<usize> {
+    let t = log_probs.len() / N_CLASSES;
+    let mut out = Vec::new();
+    for i in 0..t {
+        let row = &log_probs[i * N_CLASSES..(i + 1) * N_CLASSES];
+        let mut best = 0usize;
+        let mut best_v = f32::NEG_INFINITY;
+        for (j, &v) in row.iter().enumerate() {
+            if v > best_v {
+                best_v = v;
+                best = j;
+            }
+        }
+        if best != *prev && best != 0 {
+            out.push(best);
+        }
+        *prev = best;
+    }
+    out
+}
+
 // --------------------------------------------------------------------------- //
 // Streaming decoder
 // --------------------------------------------------------------------------- //
@@ -870,9 +916,14 @@ pub struct StreamUpdate {
 ///
 /// Audio is pushed at its native sample rate (any rate; multi-channel input is
 /// downmixed by the caller).  Internally it is anti-alias resampled to 3200 Hz,
-/// buffered, and decoded in non-overlapping `window_s - 2*guard_s` committed
-/// regions using a `guard_s` left + right context window — matching
-/// `spec.streaming_decode`.
+/// buffered, and decoded in exact non-overlapping committed intervals
+/// `[pos, commit_end)` using a `guard_s` left + right context window, matching
+/// `spec.streaming_decode` (v2).
+///
+/// Greedy CTC collapse is incremental and O(1)-memory: only the previous token
+/// (`last_token`) is carried across committed regions, and old log-probabilities
+/// are dropped after committing, so long-running sessions use constant memory
+/// and CPU per audio chunk.
 pub struct StreamingCwDecoder {
     model: Arc<CwModel>,
     resampler: Resampler,
@@ -884,15 +935,15 @@ pub struct StreamingCwDecoder {
     stream_len: usize,
     /// Minimum seconds of new audio between preview refreshes (CPU throttle).
     step_s: f32,
+    /// Right/left guard in samples (3200 Hz).
     gs: usize,
-    cs: usize,
-    g_out: usize,
-    c_out: usize,
+    /// Committed samples per interior window.
+    step: usize,
     /// Absolute 3200 Hz sample index committed so far.
     committed_sample: usize,
-    /// Accumulated committed log-probabilities (flattened `[N, 45]`).
-    committed_log_probs: Vec<f32>,
-    /// Full committed text (greedy decode of `committed_log_probs`).
+    /// Last CTC argmax token index (O(1) collapse state across regions).
+    last_token: usize,
+    /// Full committed text.
     committed_text: String,
     /// Last preview string (kept for cheap no-op returns).
     preview_text: String,
@@ -917,12 +968,10 @@ impl StreamingCwDecoder {
     ) -> Result<Self> {
         let ws = (window_s * SR as f32).round() as usize;
         let gs = (guard_s * SR as f32).round() as usize;
-        let cs = ws
+        let step = ws
             .checked_sub(2 * gs)
             .filter(|&c| c > 0)
             .ok_or_else(|| anyhow!("window_s ({window_s}s) must exceed 2 * guard_s ({guard_s}s)"))?;
-        let g_out = (gs as f32 / OUT_HOP as f32).round() as usize;
-        let c_out = (cs as f32 / OUT_HOP as f32).round() as usize;
         Ok(Self {
             model,
             resampler: Resampler::new(input_rate, TARGET_RATE),
@@ -931,11 +980,9 @@ impl StreamingCwDecoder {
             stream_len: 0,
             step_s: step_s.max(0.0),
             gs,
-            cs,
-            g_out,
-            c_out,
+            step,
             committed_sample: 0,
-            committed_log_probs: Vec::new(),
+            last_token: 0, // blank
             committed_text: String::new(),
             preview_text: String::new(),
             last_preview_sample: 0,
@@ -945,15 +992,6 @@ impl StreamingCwDecoder {
     fn append_resampled(&mut self, samples: Vec<f32>) {
         self.stream_len += samples.len();
         self.buf.extend_from_slice(&samples);
-    }
-
-    /// Append a committed region's log-probabilities and update `committed_text`.
-    /// Returns the newly-finalised text suffix (greedy CTC is prefix-stable).
-    fn commit_region(&mut self, region: &[f32]) -> String {
-        let old_len = self.committed_text.len();
-        self.committed_log_probs.extend_from_slice(region);
-        self.committed_text = ctc_greedy_decode_text(&self.committed_log_probs);
-        self.committed_text[old_len..].to_string()
     }
 
     /// Decode the log-probabilities for the window `[s, e)` (absolute 3200 Hz
@@ -970,30 +1008,44 @@ impl StreamingCwDecoder {
         self.model.forward_pcm(&win)
     }
 
-    /// Commit every full sliding-window region that is now available, appending
-    /// new text to `committed_text`.  Returns the newly committed text.
+    /// Commit one region's log-probabilities via incremental CTC collapse.
+    /// Returns the newly-finalised text.
+    fn commit_region(&mut self, region: &[f32]) -> String {
+        let toks = ctc_greedy_advance(&mut self.last_token, region);
+        let mut s = String::new();
+        for t in toks {
+            let ch = VOCAB.get(t).copied().unwrap_or("");
+            s.push_str(ch);
+            self.committed_text.push_str(ch);
+        }
+        s
+    }
+
+    /// Commit every full interior window that is now available, appending new
+    /// text to `committed_text`.  Returns the newly committed text.
     fn commit_available(&mut self) -> String {
         let mut new_text = String::new();
         loop {
-            let k = self.committed_sample / self.cs;
-            let region_end = (k + 1) * self.cs;
-            // spec.py: e = min(n, pos + gs + cs + gs) → pos + cs + 2*gs.
-            let window_end = region_end + 2 * self.gs;
-            if self.stream_len < window_end {
+            let pos = self.committed_sample;
+            // Interior windows need a full right guard; use `>` so an exact
+            // `stream_len == pos + step + gs` boundary defers to `flush` (the
+            // v2 "last window" case).
+            if self.stream_len <= pos + self.step + self.gs {
                 break;
             }
-            let s = (k * self.cs).saturating_sub(self.gs);
-            if let Ok((tp, logp)) = self.run_window(s, window_end) {
-                let t0 = self.g_out.min(tp);
-                let t1 = (self.g_out + self.c_out).min(tp);
+            let s = pos.saturating_sub(self.gs);
+            let e = pos + self.step + self.gs;
+            if let Ok((tp, logp)) = self.run_window(s, e) {
+                let t0 = pcm_to_out_idx(pos.saturating_sub(s)).min(tp);
+                let t1 = pcm_to_out_idx(pos + self.step - s).min(tp);
                 if t1 > t0 {
                     new_text.push_str(&self.commit_region(&logp[t0 * N_CLASSES..t1 * N_CLASSES]));
                 }
             }
-            self.committed_sample = region_end;
+            self.committed_sample = pos + self.step;
 
             // Trim the front: keep only the left guard needed for future windows.
-            let drop_until = region_end.saturating_sub(self.gs);
+            let drop_until = self.committed_sample.saturating_sub(self.gs);
             if drop_until > self.base {
                 let n = (drop_until - self.base).min(self.buf.len());
                 self.buf.drain(..n);
@@ -1003,7 +1055,8 @@ impl StreamingCwDecoder {
         new_text
     }
 
-    /// Refresh the preview (greedy decode of committed text + in-progress tail).
+    /// Refresh the preview (committed text + greedy decode of the uncommitted
+    /// tail, continuing from `last_token` without mutating it).
     fn refresh_preview(&mut self) {
         if self.stream_len <= self.committed_sample {
             self.preview_text = self.committed_text.clone();
@@ -1013,17 +1066,16 @@ impl StreamingCwDecoder {
         let s = self.committed_sample.saturating_sub(self.gs);
         let e = self.stream_len;
         if let Ok((tp, logp)) = self.run_window(s, e) {
-            let t0 = self.g_out.min(tp);
-            // Committed region of this in-progress window spans the tail.
-            let avail_steps = (e.saturating_sub(self.committed_sample)) / OUT_HOP;
-            let t1 = (self.g_out + avail_steps).min(tp);
-            if t1 > t0 {
-                let mut combined = self.committed_log_probs.clone();
-                combined.extend_from_slice(&logp[t0 * N_CLASSES..t1 * N_CLASSES]);
-                self.preview_text = ctc_greedy_decode_text(&combined);
-            } else {
-                self.preview_text = self.committed_text.clone();
+            let t0 = pcm_to_out_idx(self.committed_sample.saturating_sub(s)).min(tp);
+            let mut prev = self.last_token;
+            let mut text = self.committed_text.clone();
+            if tp > t0 {
+                let toks = ctc_greedy_advance(&mut prev, &logp[t0 * N_CLASSES..tp * N_CLASSES]);
+                for t in toks {
+                    text.push_str(VOCAB.get(t).copied().unwrap_or(""));
+                }
             }
+            self.preview_text = text;
         }
         self.last_preview_sample = self.stream_len;
     }
@@ -1057,21 +1109,19 @@ impl StreamingCwDecoder {
 
         let mut new_text = self.commit_available();
 
-        // Process every remaining (clamped) region, mirroring `spec.py`'s
-        // `while pos < n` loop for the tail that never accumulated a full
-        // right guard: s = pos - gs, e = min(n, pos + cs + 2*gs).
-        while self.committed_sample < self.stream_len {
+        // Single "last window" (v2 spec): commit through the end with no right
+        // guard, t0 = pcm_to_out_idx(pos - s), t1 = full output.
+        if self.committed_sample < self.stream_len {
             let pos = self.committed_sample;
             let s = pos.saturating_sub(self.gs);
-            let e = (pos + self.cs + 2 * self.gs).min(self.stream_len);
+            let e = self.stream_len;
             if let Ok((tp, logp)) = self.run_window(s, e) {
-                let t0 = self.g_out.min(tp);
-                let t1 = (self.g_out + self.c_out).min(tp);
-                if t1 > t0 {
-                    new_text.push_str(&self.commit_region(&logp[t0 * N_CLASSES..t1 * N_CLASSES]));
+                let t0 = pcm_to_out_idx(pos.saturating_sub(s)).min(tp);
+                if tp > t0 {
+                    new_text.push_str(&self.commit_region(&logp[t0 * N_CLASSES..tp * N_CLASSES]));
                 }
             }
-            self.committed_sample = (pos + self.cs).min(self.stream_len);
+            self.committed_sample = e;
         }
 
         self.preview_text = self.committed_text.clone();
@@ -1092,7 +1142,7 @@ impl StreamingCwDecoder {
         self.base = 0;
         self.stream_len = 0;
         self.committed_sample = 0;
-        self.committed_log_probs.clear();
+        self.last_token = 0;
         self.committed_text.clear();
         self.preview_text.clear();
         self.last_preview_sample = 0;
@@ -1135,11 +1185,8 @@ mod tests {
         assert!(f16_to_f32(0x7E00).is_nan());
     }
 
-    /// The incremental `StreamingCwDecoder` must stitch windows identically to
-    /// the batch `streaming_decode_text` (i.e. `spec.streaming_decode`).
-    #[test]
-    fn streaming_decoder_matches_batch() {
-        let model = Arc::new(
+    fn parity_model() -> Arc<CwModel> {
+        Arc::new(
             CwModel::from_file(
                 std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                     .join("ml/fixtures/parity_v1.bin")
@@ -1147,30 +1194,56 @@ mod tests {
                     .unwrap(),
             )
             .unwrap(),
-        );
+        )
+    }
 
-        // 8.0 s of 3200 Hz audio (two full committed regions + a tail).
-        let n = (8.0 * SR as f32) as usize;
-        let pcm: Vec<f32> = (0..n)
+    fn tone_pcm(secs: f32) -> Vec<f32> {
+        let n = (secs * SR as f32) as usize;
+        (0..n)
             .map(|i| {
                 0.2 * (2.0 * std::f32::consts::PI * 600.0 * i as f32 / SR as f32).sin()
                     + 0.1 * (2.0 * std::f32::consts::PI * 900.0 * i as f32 / SR as f32).sin()
             })
-            .collect();
+            .collect()
+    }
 
-        let batch_text = model.streaming_decode_text(&pcm, 6.0, 1.2).unwrap();
+    /// (a) The first audio must NOT be dropped: for a clip shorter than a full
+    /// window, streaming decode is a single window with `t0 = 0`, so it is
+    /// bit-identical to a straight forward pass over the whole clip.
+    #[test]
+    fn streaming_no_head_drop() {
+        let model = parity_model();
+        let pcm = tone_pcm(1.5); // 4800 samples < step + guard (15360)
+        let (_tp_full, full) = model.forward_pcm(&pcm).unwrap();
+        let (n_out, stream) = model.streaming_log_probs(&pcm, 6.0, 1.2).unwrap();
+        assert!(n_out > 0);
+        assert_eq!(stream, full, "first window dropped the head of the clip");
+    }
 
-        let mut dec = StreamingCwDecoder::new(Arc::clone(&model), SR as f32).unwrap();
-        // Feed in 0.4 s chunks to exercise the incremental commit path.
-        let chunk = (0.4 * SR as f32) as usize;
-        for c in pcm.chunks(chunk) {
-            dec.push_audio(c);
+    /// (b)/(c) Incremental output must match batch `streaming_decode` exactly,
+    /// across clip lengths that straddle the 3.6 s / 4.8 s / 7.2 s boundaries,
+    /// and must be invariant to the chunk size fed to `push_audio`.
+    #[test]
+    fn streaming_decoder_matches_batch() {
+        let model = parity_model();
+
+        for secs in [4.0f32, 5.0, 7.2, 7.5, 8.0, 12.0] {
+            let pcm = tone_pcm(secs);
+            let batch_text = model.streaming_decode_text(&pcm, 6.0, 1.2).unwrap();
+
+            for chunk_s in [0.3f32, 0.4, 0.7] {
+                let mut dec = StreamingCwDecoder::new(Arc::clone(&model), SR as f32).unwrap();
+                let chunk = (chunk_s * SR as f32) as usize;
+                for c in pcm.chunks(chunk) {
+                    dec.push_audio(c);
+                }
+                dec.flush();
+                assert_eq!(
+                    dec.committed_text(),
+                    batch_text,
+                    "incremental != batch at {secs}s clip, {chunk_s}s chunks"
+                );
+            }
         }
-        dec.flush();
-        let stream_text = dec.committed_text().to_string();
-
-        eprintln!("batch streaming text: {batch_text:?}");
-        eprintln!("incremental streaming text: {stream_text:?}");
-        assert_eq!(stream_text, batch_text);
     }
 }

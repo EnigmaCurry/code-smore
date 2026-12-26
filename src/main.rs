@@ -465,12 +465,21 @@ fn generate_completion_script(shell: clap_complete::shells::Shell) {
     )
 }
 
+/// Primary model source precedence: `--model` CLI flag > `CODE_SMORE_MODEL`
+/// (non-empty) > (none — caller falls back to the default search paths).
+fn primary_model_path(explicit: Option<&str>, env_value: Option<&str>) -> Option<String> {
+    explicit
+        .map(str::to_string)
+        .or_else(|| env_value.filter(|s| !s.trim().is_empty()).map(str::to_string))
+}
+
 /// Resolve and load the ML model.
 ///
-/// * `--model PATH` is authoritative and an error if the file is missing
-///   (unless `--legacy-decoder` is given, which disables ML entirely).
-/// * Otherwise `CODE_SMORE_MODEL`, `./models/smore_cw_v1.bin` and
-///   `~/.local/share/code-smore/smore_cw_v1.bin` are searched; if none is found
+/// * `--model PATH` is authoritative, then the `CODE_SMORE_MODEL` env var
+///   (non-empty).  Either is an error if the file is missing (unless
+///   `--legacy-decoder` is given, which disables ML entirely).
+/// * Otherwise `./models/smore_cw_v1.bin` and
+///   `~/.local/share/code-smore/smore_cw_v1.bin` are searched; if none loads
 ///   the legacy decoder is used (returns `Ok(None)`).
 fn load_model(
     explicit: Option<&str>,
@@ -483,13 +492,14 @@ fn load_model(
         return Ok(None);
     }
 
-    if let Some(path) = explicit {
-        if !std::path::Path::new(path).exists() {
+    let env_value = std::env::var("CODE_SMORE_MODEL").ok();
+    if let Some(path) = primary_model_path(explicit, env_value.as_deref()) {
+        if !std::path::Path::new(&path).exists() {
             anyhow::bail!(
                 "model file not found: {path} (use --legacy-decoder to fall back to the FFT decoder)"
             );
         }
-        let m = CwModel::from_file(path)
+        let m = CwModel::from_file(&path)
             .map_err(|e| anyhow::anyhow!("failed to load model {path}: {e:#}"))?;
         info!("loaded model {path}");
         return Ok(Some(Arc::new(m)));
@@ -511,4 +521,25 @@ fn load_model(
 
     info!("no ML model found; using legacy FFT decoder");
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::primary_model_path;
+
+    #[test]
+    fn model_precedence() {
+        assert_eq!(
+            primary_model_path(Some("/a.bin"), Some("/b.bin")),
+            Some("/a.bin".to_string())
+        );
+        assert_eq!(
+            primary_model_path(None, Some("/b.bin")),
+            Some("/b.bin".to_string())
+        );
+        // Empty / whitespace-only env vars are ignored.
+        assert_eq!(primary_model_path(None, Some("")), None);
+        assert_eq!(primary_model_path(None, Some("   ")), None);
+        assert_eq!(primary_model_path(None, None), None);
+    }
 }
