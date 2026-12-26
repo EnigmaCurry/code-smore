@@ -262,14 +262,42 @@ def _jitter(rng: np.random.Generator, sigma: float) -> float:
 
 
 # Realistic fist jitter scales (element/timing sigma), not the old 0.40+.
-_FIST_JITTER = {"straight": 0.22, "bug": 0.12, "paddle": 0.05}
+# ``sideswiper`` is a manual cootie key with compressed gaps: intra-char gaps
+# 0.45..0.85 units (vs ~1.0) and slightly rushed char/word gaps, but with a
+# soft 6-12 ms key edge.
+_FIST_JITTER = {"straight": 0.22, "bug": 0.12, "paddle": 0.05, "sideswiper": 0.18}
+
+
+def _pick_fist(rng: np.random.Generator) -> str:
+    """Sample a keying style: paddle 40%, bug 20%, straight 20%, sideswiper 20%."""
+    r = rng.random()
+    if r < 0.40:
+        return "paddle"
+    if r < 0.60:
+        return "bug"
+    if r < 0.80:
+        return "straight"
+    return "sideswiper"
+
+
+def _intra_gap_seconds(
+    unit0: float, rng: np.random.Generator, fist: str, js: float
+) -> float:
+    """Intra-character gap (nominal 1 unit): sideswipers run compressed
+    0.45..0.85 units; everyone else jitters around 1 unit."""
+    if fist == "sideswiper":
+        return float(rng.uniform(0.45, 0.85)) * unit0
+    return INTRA_GAP_UNITS * unit0 * _jitter(rng, js)
 
 
 def _char_gap_seconds(
     unit0: float, farn: float, rng: np.random.Generator, fist: str
 ) -> float:
     """Character gap (nominal 3 units): normal jitter 2.3..3.8 units, with a
-    rare rushed 1.8..2.3 units on ~8% of straight-key clips."""
+    rare rushed 1.8..2.3 units on ~8% of straight-key clips.  Sideswipers run
+    slightly compressed 2.1..2.9 units (still < the 4.8-unit min word gap)."""
+    if fist == "sideswiper":
+        return float(rng.uniform(2.1, 2.9)) * unit0 * farn
     if fist == "straight" and rng.random() < 0.08:
         return float(rng.uniform(1.8, 2.3)) * unit0 * farn
     base = float(np.clip(rng.normal(3.0, 0.3), 2.3, 3.8))
@@ -280,9 +308,11 @@ def _word_gap_seconds(
     unit0: float, farn: float, rng: np.random.Generator, fist: str
 ) -> float:
     """Word gap (nominal 7 units): normal jitter 5.5..9.0 units, with a rare
-    short 4.8..5.5 units on ~10% of straight-key clips.  Always clearly longer
-    than any character gap (char gap max 3.8 < word gap min 4.8, and both are
-    scaled together by ``farn`` within a clip)."""
+    short 4.8..5.5 units on ~10% of straight-key clips.  Sideswipers run
+    4.8..6.8 units.  Always clearly longer than any character gap (char gap max
+    3.8 < word gap min 4.8, and both are scaled together by ``farn``)."""
+    if fist == "sideswiper":
+        return float(rng.uniform(4.8, 6.8)) * unit0 * farn
     if fist == "straight" and rng.random() < 0.10:
         return float(rng.uniform(4.8, 5.5)) * unit0 * farn
     base = float(np.clip(rng.normal(7.0, 0.7), 5.5, 9.0))
@@ -302,7 +332,7 @@ def _text_to_segments(
     (sloppiest) > bug > paddle (cleanest).
     """
     if fist == "auto":
-        fist = rng.choice(["straight", "bug", "paddle"])
+        fist = _pick_fist(rng)
     js = _FIST_JITTER[fist]
     unit0 = 1.2 / wpm
     farnsworth = rng.random() < 0.15
@@ -320,7 +350,7 @@ def _text_to_segments(
                 segs.append((False, _char_gap_seconds(unit0, farn, rng, fist), "char"))
             for ei, sym in enumerate(code):
                 if ei > 0:
-                    segs.append((False, INTRA_GAP_UNITS * unit0 * _jitter(rng, js), "intra"))
+                    segs.append((False, _intra_gap_seconds(unit0, rng, fist, js), "intra"))
                 dur = unit0 if sym == "." else ratio * unit0
                 dur *= _jitter(rng, js)
                 segs.append((True, max(dur, 0.5 * unit0), "dit" if sym == "." else "dah"))
@@ -328,7 +358,7 @@ def _text_to_segments(
 
 
 def _render_char_segs(
-    ch: str, unit0: float, ratio: float, rng: np.random.Generator, js: float
+    ch: str, unit0: float, ratio: float, rng: np.random.Generator, js: float, fist: str
 ) -> tuple[list[tuple[bool, float, str]], float]:
     """Render one character's elements (no leading gap).  Returns (segs, dur_s)."""
     code = MORSE.get(ch.upper())
@@ -338,7 +368,7 @@ def _render_char_segs(
     dur = 0.0
     for ei, sym in enumerate(code):
         if ei > 0:
-            g = INTRA_GAP_UNITS * unit0 * _jitter(rng, js)
+            g = _intra_gap_seconds(unit0, rng, fist, js)
             segs.append((False, g, "intra"))
             dur += g
         d = unit0 if sym == "." else ratio * unit0
@@ -373,7 +403,7 @@ def fit_message(
     """
     unit0 = 1.2 / wpm
     if fist == "auto":
-        fist = rng.choice(["straight", "bug", "paddle"])
+        fist = _pick_fist(rng)
     js = _FIST_JITTER[fist]
     farnsworth = rng.random() < 0.15
     farn = float(rng.uniform(1.2, 1.8)) if farnsworth else 1.0
@@ -393,7 +423,7 @@ def fit_message(
         for ci, ch in enumerate(token):
             if ch not in MORSE:
                 continue
-            char_segs, char_dur = _render_char_segs(ch, unit0, ratio, rng, js)
+            char_segs, char_dur = _render_char_segs(ch, unit0, ratio, rng, js, fist)
             gap = 0.0
             gap_kind = "char"
             if text:
@@ -484,6 +514,12 @@ def _noise(n: int, rng: np.random.Generator, kind: Optional[str] = None) -> np.n
         kind = rng.choice(["white", "highpass", "bandpass", "tilt"])
     if kind == "highpass":
         sos = sps.butter(4, 900.0, btype="high", fs=SR, output="sos")
+        x = sps.sosfilt(sos, x).astype(np.float32)
+    elif kind == "cw_band":
+        # Narrow 200-1000 / 300-1200 Hz CW receiver filter (2 m / HF CW).
+        lo = float(rng.uniform(200.0, 300.0))
+        hi = float(rng.uniform(1000.0, 1200.0))
+        sos = sps.butter(4, [lo, hi], btype="band", fs=SR, output="sos")
         x = sps.sosfilt(sos, x).astype(np.float32)
     elif kind == "bandpass":
         lo = float(rng.uniform(200.0, 600.0))
@@ -595,20 +631,19 @@ def _reverb(sig: np.ndarray, rng: np.random.Generator) -> np.ndarray:
 # Top-level generator
 # --------------------------------------------------------------------------- #
 def _pick_keying(rng: np.random.Generator) -> dict:
-    """Sample keying parameters.  Iambic/electronic timing (2.8-3.2 ratio) on
-    ~60% of clips; straight-key/bug timing (2.2-4.0 ratio) on ~40%."""
+    """Sample keying parameters.  Paddle (2.8-3.2 ratio) 40%, bug/straight
+    (2.2-4.0) 20%/20%, sideswiper (2.3-3.2, soft 6-12 ms edge, compressed gaps)
+    20%."""
     wpm = float(np.exp(rng.uniform(np.log(6.0), np.log(45.0))))
     tone_hz = float(rng.uniform(360.0, 1080.0))
     rise_ms = float(rng.uniform(1.0, 12.0))
-    r = rng.random()
-    if r < 0.60:
-        fist = "paddle"
+    fist = _pick_fist(rng)
+    if fist == "paddle":
         ratio = float(rng.uniform(2.8, 3.2))
-    elif r < 0.80:
-        fist = "bug"
-        ratio = float(rng.uniform(2.2, 4.0))
+    elif fist == "sideswiper":
+        ratio = float(rng.uniform(2.3, 3.2))
+        rise_ms = float(rng.uniform(6.0, 12.0))
     else:
-        fist = "straight"
         ratio = float(rng.uniform(2.2, 4.0))
     return dict(wpm=wpm, tone_hz=tone_hz, ratio=ratio, rise_ms=rise_ms, fist=fist)
 
@@ -616,10 +651,11 @@ def _pick_keying(rng: np.random.Generator) -> dict:
 def _sample_condition(rng: np.random.Generator) -> dict:
     """Sample one clip's SNR + impairment condition (the sim-to-real split).
 
-    ~15% ultra-clean (+30..+60 dB, crystal-locked, zero impairments), ~45%
-    good-to-moderate (+8..+30 dB), ~40% challenging (-5..+8 dB with QSB, colored
-    FM hiss, QRM, QRN, reverb/hangover).  The hangover tail (10-55 ms) is only
-    applied on ~20% of non-ultra-clean clips.
+    ~15% ultra-clean (+30..+60 dB, crystal-locked, zero impairments), ~13% crisp
+    VHF line-of-sight (narrow CW filter noise +8..+22 dB, tiny fading/hangover,
+    gentle linear VFO drift), ~45% good-to-moderate (+8..+30 dB), ~27%
+    challenging (-5..+8 dB with QSB, colored FM hiss, QRM, QRN, reverb/hangover).
+    The hangover tail (10-55 ms) is only applied on ~20% of non-ultra-clean clips.
     """
     r = rng.random()
     if r < 0.15:
@@ -635,7 +671,24 @@ def _sample_condition(rng: np.random.Generator) -> dict:
             bandpass=False,
             steady=True,
         )
-    if r < 0.60:
+    # ~15% of the remaining (non-ultra-clean) clips: crisp VHF CW/SSB
+    # line-of-sight channel — narrow CW-filter noise, low QSB/hangover, gentle
+    # linear VFO drift, soft key shaping.
+    if r < 0.15 + 0.85 * 0.15:
+        return dict(
+            snr_db=float(rng.uniform(8.0, 22.0)),
+            fade_depth=float(rng.uniform(0.0, 0.1)),
+            noise_kind="cw_band",
+            hangover_ms=float(rng.uniform(0.0, 3.0)),
+            qrm_prob=0.0,
+            hum_prob=0.0,
+            squelch_prob=0.0,
+            reverb_prob=0.0,
+            bandpass=False,
+            steady=True,
+            crisp=True,
+        )
+    if r < 0.15 + 0.85 * 0.15 + 0.45:
         return dict(
             snr_db=float(rng.uniform(8.0, 30.0)),
             fade_depth=float(rng.uniform(0.0, 0.5)),
@@ -764,6 +817,58 @@ def _render(
     return sig
 
 
+def generate_noise_only(
+    rng: np.random.Generator,
+    duration_s: float,
+    *,
+    kind: Optional[str] = None,
+    qrn_prob: float = 0.3,
+    hum_prob: float = 0.25,
+) -> np.ndarray:
+    """Realistic *no-CW* receiver audio (``text == ""``): idle noise, open
+    squelch, or near-digital silence — so the model learns to emit zero phantom
+    characters during pauses.
+
+    ``kind`` selects the base noise regime (``None`` = random):
+
+      * ``"cw_band"`` — band-limited CW receiver noise (200-1000 / 300-1200 Hz)
+      * ``"white"``    — wideband white noise
+      * ``"hiss"``     — FM-discriminator hiss (highpass / tilt colored)
+      * ``"silence"``  — near-digital silence (amplitude 1e-4..1e-2, so the
+        ``floor = max(q85, peak*1e-3, 1e-5)`` feature normalisation is exercised
+        on silence too)
+
+    Optional mains hum and QRN static crashes / squelch bursts are added on top
+    (scaled relative to the noise amplitude).  The clip is NOT peak-normalised,
+    so near-silence stays genuinely quiet.  Returns float32 mono PCM.
+    """
+    n = max(int(round(duration_s * SR)), spec.N_FFT)
+    if kind is None:
+        kind = rng.choice(["cw_band", "white", "hiss", "silence"])
+
+    if kind == "silence":
+        x = rng.standard_normal(n).astype(np.float32)
+        rms = float(np.sqrt(np.mean(x.astype(np.float64) ** 2))) + 1e-9
+        x = (x / rms).astype(np.float32)
+        amp = float(rng.uniform(1e-4, 1e-2))
+        # Keep near-silence genuinely quiet: no hum/QRN, just residual noise.
+        x = x * amp
+    else:
+        if kind == "hiss":
+            x = _noise(n, rng, rng.choice(["highpass", "tilt"]))
+        else:
+            x = _noise(n, rng, kind)  # unit-RMS
+        amp = float(rng.uniform(0.02, 0.6))
+        x = x * amp
+        if rng.random() < hum_prob:
+            x = x + _hum(rng, n) * (amp * float(rng.uniform(0.3, 1.5)))
+        if rng.random() < qrn_prob:
+            x = x + _qrn(rng, n) * (amp * float(rng.uniform(1.0, 4.0)))
+
+    x = x - float(np.mean(x))
+    return x.astype(np.float32)
+
+
 def generate(
     text: str,
     *,
@@ -803,7 +908,10 @@ def generate(
     if tone_hz is None:
         tone_hz = float(rng.uniform(360.0, 1080.0))
     if ratio is None:
-        ratio = float(rng.uniform(2.2, 4.2))
+        if fist == "sideswiper":
+            ratio = float(rng.uniform(2.3, 3.2))
+        else:
+            ratio = float(rng.uniform(2.2, 4.2))
     if rise_ms is None:
         rise_ms = float(rng.uniform(1.0, 12.0))
     if fade_depth is None:
@@ -894,21 +1002,38 @@ def generate_sample(
         cond["steady"] = bool(steady)
 
     # Carrier drift / chirp: steady (crystal-locked) or modest drift + chirp.
+    # The crisp VHF line-of-sight regime (sampled only — never for explicit/
+    # bucket overrides) uses a gentle linear VFO drift instead of random drift.
+    crisp = bool(cond.get("crisp", False)) and snr_db is None
     if drift_hz is not None:
         d = float(drift_hz)
         c = float(chirp_hz_s or 0.0)
+    elif crisp:
+        d = 0.0
+        c = float(rng.uniform(0.05, 0.4)) * float(rng.choice([-1.0, 1.0]))
     elif cond["steady"]:
         d, c = 0.0, 0.0
     else:
         d = float(rng.uniform(1.0, 10.0))
         c = float(rng.uniform(0.0, 1.5)) * float(rng.choice([-1.0, 1.0]))
+    if crisp:
+        # Soft 6-12 ms key shaping for the crisp channel.
+        k["rise_ms"] = float(rng.uniform(6.0, 12.0))
 
     # Random leading (0.05..0.5 s) and trailing (0.15..0.5 s) silence.
     lead_s = float(rng.uniform(0.05, 0.5))
     trail_s = float(rng.uniform(0.15, 0.5)) if tail_s is None else float(tail_s)
 
+    # ~15% of active CW clips get a long quiet noise-only prefix or suffix, so a
+    # streaming window that straddles silence + CW learns to emit zero phantom
+    # characters in the noise half.  The CW budget shrinks to keep the total
+    # inside ``max_duration_s``.
+    noise_pad_s = 0.0
+    if rng.random() < 0.15:
+        noise_pad_s = float(rng.uniform(1.5, 3.5))
+
     drift_margin = max_duration_s * 0.08 + 0.1  # WPM drift + hangover tail margin
-    budget_s = max(0.3, max_duration_s - trail_s - drift_margin)
+    budget_s = max(0.3, max_duration_s - trail_s - noise_pad_s - drift_margin)
     text, segs = fit_message(
         rng, difficulty, wpm=k["wpm"], ratio=k["ratio"], fist=k["fist"],
         budget_s=budget_s, lead_s=lead_s, corpus=corpus,
@@ -933,26 +1058,43 @@ def generate_sample(
     )
     if return_info:
         pcm, info = _render(segs, return_info=True, **kw)
+        if noise_pad_s > 0:
+            pad = generate_noise_only(rng, noise_pad_s)
+            if rng.random() < 0.5:
+                pcm = np.concatenate([pad, pcm])
+            else:
+                pcm = np.concatenate([pcm, pad])
         info["text"] = text
         info["wpm"] = k["wpm"]
         info["tone_hz"] = k["tone_hz"]
         info["fist"] = k["fist"]
         info["steady"] = cond["steady"]
+        info["crisp"] = crisp
+        info["noise_pad_s"] = noise_pad_s
         info["drift_hz"] = d
         info["chirp_hz_s"] = c
         return pcm, text, info
-    return _render(segs, **kw), text
+    pcm = _render(segs, **kw)
+    if noise_pad_s > 0:
+        pad = generate_noise_only(rng, noise_pad_s)
+        if rng.random() < 0.5:
+            pcm = np.concatenate([pad, pcm])
+        else:
+            pcm = np.concatenate([pcm, pad])
+    return pcm, text
 
 
 def ctc_feasible(pcm: np.ndarray, text: str) -> bool:
     """True iff CTC can align ``text`` given the clip's model output length.
 
     CTC requires output_frames >= len(target) + (adjacent identical chars) + 2
-    (one extra frame per repeat so a collapse boundary can be emitted).
+    (one extra frame per repeat so a collapse boundary can be emitted).  An
+    empty target (pure noise / silence) is feasible whenever the clip spans at
+    least one spectrogram frame.
     """
     idxs = spec.text_to_indices(text)
     if not idxs:
-        return False
+        return len(pcm) >= spec.N_FFT
     n_adj = sum(1 for a, b in zip(idxs, idxs[1:]) if a == b)
     out_frames = spec.pcm_to_feat_out_len(len(pcm))
     return out_frames >= len(idxs) + n_adj + 2
@@ -985,7 +1127,7 @@ def collate_cw(batch: list[tuple[np.ndarray, str]]):
     for i, f in enumerate(feats):
         x[i, :, : f.shape[1], :] = f
 
-    Smax = max(y_lens)
+    Smax = max(1, max(y_lens))
     y = torch.zeros(B, Smax, dtype=torch.long)
     for i, t in enumerate(targets):
         y[i, : len(t)] = t
@@ -1029,6 +1171,14 @@ class SynthDataset(torch.utils.data.Dataset):
             rng = np.random.default_rng()
         else:
             rng = np.random.default_rng(self.seed * 100003 + idx)
+        # ~10% pure-noise / silence-only clips (empty target) so the model
+        # learns to emit zero phantom characters during pauses / open squelch.
+        if rng.random() < 0.10:
+            dur = float(rng.uniform(2.0, 8.0))
+            dur = min(dur, self.max_duration_s)
+            pcm = generate_noise_only(rng, dur)
+            assert ctc_feasible(pcm, ""), f"CTC infeasible noise sample (idx={idx})"
+            return pcm.astype(np.float32), ""
         diff = float(rng.uniform(*self.difficulty))
         pcm, text = generate_sample(
             rng,

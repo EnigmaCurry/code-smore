@@ -24,9 +24,8 @@ def normalize_text(s: str) -> str:
     return " ".join(text.split())
 
 
-def levenshtein(a: str, b: str) -> int:
-    if a == b:
-        return 0
+def _levenshtein_seq(a, b) -> int:
+    """Levenshtein distance between two sequences (characters or words)."""
     n, m = len(a), len(b)
     if n == 0:
         return m
@@ -35,26 +34,39 @@ def levenshtein(a: str, b: str) -> int:
     prev = list(range(m + 1))
     for i in range(1, n + 1):
         cur = [i] + [0] * m
+        ai = a[i - 1]
         for j in range(1, m + 1):
-            cost = 0 if a[i - 1] == b[j - 1] else 1
+            cost = 0 if ai == b[j - 1] else 1
             cur[j] = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost)
         prev = cur
     return prev[m]
 
 
+def levenshtein(a: str, b: str) -> int:
+    """Character-level Levenshtein distance."""
+    return _levenshtein_seq(a, b)
+
+
 def cer(ref: str, hyp: str) -> float:
-    """Character error rate over the normalised character strings (0..1)."""
+    """Character error rate over the normalised character strings (0..1).
+
+    An empty reference reports the number of hallucinated characters so a
+    false-positive (pure-noise) decode is measured, not silently mapped to 1.0.
+    """
     r = normalize_text(ref)
     h = normalize_text(hyp)
     if len(r) == 0:
-        return 0.0 if len(h) == 0 else 1.0
+        return 0.0 if len(h) == 0 else float(len(h))
     return levenshtein(r, h) / len(r)
 
 
 def wer(ref: str, hyp: str) -> float:
-    """Word error rate (0..1)."""
+    """Word error rate (0..1): word-level Levenshtein distance over
+    ``ref.split()`` vs ``hyp.split()`` divided by the reference word count.
+
+    An empty reference reports the number of hallucinated words (fp_words)."""
     r = normalize_text(ref).split()
     h = normalize_text(hyp).split()
     if len(r) == 0:
-        return 0.0 if len(h) == 0 else 1.0
-    return levenshtein(" ".join(r), " ".join(h)) / len(r)
+        return 0.0 if len(h) == 0 else float(len(h))
+    return _levenshtein_seq(r, h) / len(r)

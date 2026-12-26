@@ -80,6 +80,52 @@ def detect_amp(device: torch.device):
     return torch.float16, torch.amp.GradScaler("cuda")
 
 
+def ctc_loss_safe(log_probs, y, x_len, y_len, ctc):
+    """CUDA-safe CTC loss for batches that may contain empty targets (y_len==0).
+
+    PyTorch's cuDNN CTCLoss can error or NaN on zero-length targets, so empty
+    items are handled with the exact closed form: the average negative
+    log-probability of the blank symbol over all valid frames, averaged across
+    the empty items.  Non-empty items use ``nn.CTCLoss`` as usual.  Both terms
+    are computed in fp32 (``log_probs.float()``) so bf16/fp16 AMP can never
+    underflow to NaN.  The two parts are combined weighted by their batch
+    fraction (``n_non / B`` and ``n_empty / B``), handling all-empty and
+    all-non-empty batches cleanly.
+
+    Returns ``(total, cw_loss, blank_loss)`` where ``cw_loss`` / ``blank_loss``
+    are the per-item mean component losses (zero when the batch has none of
+    that kind).  ``log_probs`` is ``[B, T, C]`` (log-probabilities).
+    """
+    lp = log_probs.float()                       # [B, T, C] in fp32
+    B = lp.shape[0]
+    non_empty = y_len > 0
+    n_non = int(non_empty.sum().item())
+    n_empty = B - n_non
+
+    loss_cw = lp.new_zeros(())
+    if n_non > 0:
+        idx = non_empty.nonzero(as_tuple=False).view(-1)
+        loss_cw = ctc(lp[idx].permute(1, 0, 2), y[idx], x_len[idx], y_len[idx])
+
+    loss_blank = lp.new_zeros(())
+    if n_empty > 0:
+        idx = (~non_empty).nonzero(as_tuple=False).view(-1)
+        T = lp.shape[1]
+        blank = spec.BLANK
+        xl = x_len[idx]                          # [n_empty]
+        mask = torch.arange(T, device=lp.device).unsqueeze(0) < xl.unsqueeze(1)
+        neg_log_blank = -lp[idx, :, blank]       # [n_empty, T]
+        per_item = (neg_log_blank * mask.to(lp.dtype)).sum(dim=1) / xl.clamp(min=1).to(lp.dtype)
+        loss_blank = per_item.mean()
+
+    total = lp.new_zeros(())
+    if n_non > 0:
+        total = total + loss_cw * (n_non / B)
+    if n_empty > 0:
+        total = total + loss_blank * (n_empty / B)
+    return total, loss_cw, loss_blank
+
+
 # --------------------------------------------------------------------------- #
 # Validation buckets
 # --------------------------------------------------------------------------- #
@@ -94,11 +140,12 @@ def make_val_buckets(seed: int = 0, n_per: int = 8, min_duration_s: float = 2.0,
     """
     # Clean-ish base: steady crystal-locked carrier, no fading/QRM/QRN/reverb/
     # hangover, white noise, receiver bandpass.  Each bucket overrides what it
-    # needs.
+    # needs.  (Explicit zero drift/chirp keeps buckets stable regardless of the
+    # sampled crisp regime in `_sample_condition`.)
     base = dict(
         fade_depth=0.0, qrm_prob=0.0, hum_prob=0.0, squelch_prob=0.0,
         reverb_prob=0.0, hangover_ms=0.0, noise_kind="white", bandpass=True,
-        steady=True,
+        steady=True, drift_hz=0.0, chirp_hz_s=0.0,
     )
     buckets = [
         ("ultra-clean", dict(snr_db=45.0, fist="paddle", corpus="english_qso", bandpass=False)),
@@ -123,6 +170,29 @@ def make_val_buckets(seed: int = 0, n_per: int = 8, min_duration_s: float = 2.0,
             assert synth.ctc_feasible(pcm, text)
             samples.append((pcm, text))
         out.append((name, samples))
+
+    # Pure-noise bucket: 8 deterministic no-CW clips (CW filter noise, FM hiss,
+    # QRN burst, near-silence).  The target text is "" — the model must emit
+    # zero phantom characters.  Reported separately as ``pure-noise-fp`` so the
+    # ``mean`` stays comparable across the 8 CW buckets.
+    noise_specs = [
+        dict(kind="cw_band"),
+        dict(kind="cw_band", qrn_prob=1.0),
+        dict(kind="white"),
+        dict(kind="hiss"),
+        dict(kind="hiss", qrn_prob=1.0),
+        dict(kind="silence"),
+        dict(kind="white", hum_prob=1.0),
+        dict(kind="cw_band", qrn_prob=1.0, hum_prob=1.0),
+    ]
+    noise_samples = []
+    for i, nkw in enumerate(noise_specs):
+        rng = np.random.default_rng(seed * 1009 + 500 + i)
+        dur = float(rng.uniform(4.0, 8.0))
+        pcm = synth.generate_noise_only(rng, dur, **nkw)
+        assert synth.ctc_feasible(pcm, "")
+        noise_samples.append((pcm, ""))
+    out.append(("pure-noise", noise_samples))
     return out
 
 
@@ -132,13 +202,23 @@ def evaluate_buckets(model: nn.Module, buckets, device: str) -> dict:
     folded = export.fold_batchnorm(model) if isinstance(model, CwCrnnCtc) else model
     folded = folded.eval()
     agg = {}
+    cw_names = []
     for name, samples in buckets:
+        if name == "pure-noise":
+            # Total hallucinated characters across all pure-noise clips (target 0).
+            fp = 0
+            for pcm, text in samples:
+                hyp = eval_mod.decode_pcm(folded, pcm, device, streaming=False)
+                fp += len(metrics.normalize_text(hyp).replace(" ", ""))
+            agg["pure-noise-fp"] = float(fp)
+            continue
         cers = []
         for pcm, text in samples:
             hyp = eval_mod.decode_pcm(folded, pcm, device, streaming=False)
             cers.append(metrics.cer(text, hyp))
         agg[name] = float(np.mean(cers)) if cers else 1.0
-    agg["mean"] = float(np.mean(list(agg.values())))
+        cw_names.append(name)
+    agg["mean"] = float(np.mean([agg[n] for n in cw_names]))
     return agg
 
 
@@ -260,7 +340,11 @@ def main() -> None:
         model.train()
         t0 = time.time()
         epoch_loss = 0.0
+        epoch_loss_cw = 0.0
+        epoch_loss_blank = 0.0
         n_batch = 0
+        n_cw_batches = 0
+        n_blank_batches = 0
         for x, x_len, y, y_len in loader:
             x = x.to(device, non_blocking=True)
             y = y.to(device, non_blocking=True)
@@ -274,7 +358,7 @@ def main() -> None:
             if amp_dtype is not None:
                 with torch.amp.autocast(device_type="cuda", dtype=amp_dtype):
                     log_probs = model(x)
-                    loss = ctc(log_probs.permute(1, 0, 2), y, x_len, y_len)
+                    loss, loss_cw, loss_blank = ctc_loss_safe(log_probs, y, x_len, y_len, ctc)
                 if scaler is not None:
                     scaler.scale(loss).backward()
                     scaler.unscale_(opt)
@@ -287,27 +371,40 @@ def main() -> None:
                     opt.step()
             else:
                 log_probs = model(x)
-                loss = ctc(log_probs.permute(1, 0, 2), y, x_len, y_len)
+                loss, loss_cw, loss_blank = ctc_loss_safe(log_probs, y, x_len, y_len, ctc)
                 loss.backward()
                 nn.utils.clip_grad_norm_(model.parameters(), args.grad_clip)
                 opt.step()
 
             sched.step()
             epoch_loss += float(loss.item())
+            if bool((y_len > 0).any().item()):
+                epoch_loss_cw += float(loss_cw.item())
+                n_cw_batches += 1
+            if bool((y_len == 0).any().item()):
+                epoch_loss_blank += float(loss_blank.item())
+                n_blank_batches += 1
             n_batch += 1
             global_step += 1
 
             if global_step % 50 == 0:
                 print(
                     f"[train] epoch {epoch} step {global_step} "
-                    f"loss {epoch_loss / n_batch:.4f} lr {sched.get_last_lr()[0]:.2e}"
+                    f"loss {epoch_loss / n_batch:.4f} "
+                    f"cw {epoch_loss_cw / max(1, n_cw_batches):.4f} "
+                    f"blank {epoch_loss_blank / max(1, n_blank_batches):.4f} "
+                    f"lr {sched.get_last_lr()[0]:.2e}"
                 )
             if args.max_steps is not None and global_step >= args.max_steps:
                 break
 
         epoch_loss /= max(1, n_batch)
         dt = time.time() - t0
-        print(f"[train] epoch {epoch} done loss={epoch_loss:.4f} ({dt:.1f}s)")
+        print(
+            f"[train] epoch {epoch} done loss={epoch_loss:.4f} "
+            f"cw={epoch_loss_cw / max(1, n_cw_batches):.4f} "
+            f"blank={epoch_loss_blank / max(1, n_blank_batches):.4f} ({dt:.1f}s)"
+        )
 
         # ---- validation ----
         if (epoch + 1) % args.val_every == 0 or global_step >= total_steps:
