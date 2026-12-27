@@ -19,6 +19,7 @@ audio.
 from __future__ import annotations
 
 import math
+import os
 from typing import Iterator, Optional
 
 import numpy as np
@@ -161,22 +162,33 @@ def _prose_token(rng: np.random.Generator) -> str:
 
 def _qso_token(rng: np.random.Generator) -> str:
     """One realistic ham QSO element (CQ / DE / callsign / RST 599 / QTH /
-    NAME / RIG / ANT / 73 / TU / K / KN / BK / prosigns / grid / 2m freq)."""
+    NAME / RIG / ANT / 73 / TU / K / KN / BK / prosigns / grid / 2m freq).
+
+    Both plain Roger (``"R"``) and proper Roger (``"R~"`` — dit + long dah +
+    dit) are injected as first-class QSO elements, so natural exchanges like
+    ``"R R~"``, ``"R~ TU"``, ``"R~ DE <CALL>"``, ``"R~ 599"`` and bare ``"R~"``
+    arise from normal token sequencing while ``"RST"`` / ``"RIG"`` / ``"R"``
+    keep the sharp normal-R boundary well represented.
+    """
     r = rng.random()
-    if r < 0.18:
+    if r < 0.14:
         return "CQ"
-    if r < 0.28:
+    if r < 0.22:
         return "DE"
-    if r < 0.40:
+    if r < 0.32:
         return _callsign(rng)
-    if r < 0.52:
+    if r < 0.42:
         return "RST"
-    if r < 0.60:
+    if r < 0.48:
         return "599"
-    if r < 0.68:
+    if r < 0.56:
         return rng.choice(["QTH", "NAME", "RIG", "ANT", "PWR", "WX", "OP", "UR"])
-    if r < 0.78:
+    if r < 0.64:
         return rng.choice(["73", "73", "TU", "K", "KN", "BK", "SK"])
+    if r < 0.72:
+        return "R"
+    if r < 0.80:
+        return "R~"
     if r < 0.86:
         return _grid(rng)
     if r < 0.92:
@@ -319,8 +331,78 @@ def _word_gap_seconds(
     return base * unit0 * farn
 
 
+def _word_symbols(word: str) -> list[str]:
+    """Split a word into atomic render symbols, left-to-right.
+
+    The multi-character proper-Roger token ``"R~"`` is kept as one symbol so it
+    is never split into ``"R"`` + ``"~"`` (the latter is not in the Morse table
+    and would otherwise be silently dropped).
+    """
+    syms: list[str] = []
+    i = 0
+    n = len(word)
+    while i < n:
+        if word[i : i + 2].upper() == "R~":
+            syms.append("R~")
+            i += 2
+            continue
+        syms.append(word[i])
+        i += 1
+    return syms
+
+
+def _render_proper_roger(
+    unit0: float,
+    rng: np.random.Generator,
+    js: float,
+    fist: str,
+    long_dah_s: Optional[float] = None,
+) -> tuple[list[tuple[bool, float, str]], float]:
+    """Render the proper-Roger ``"R~"``: dit (1 unit) -> intra-char gap -> long
+    dah -> intra-char gap -> dit (1 unit).
+
+    The long dah is ``max(8 * unit0, rng.uniform(1.0, 4.0))`` seconds by default
+    (always >= 8 dot units AND >= 1.0 s, up to 4.0 s), so it can never be
+    confused with a slow 6 WPM regular ``R`` dah (~0.6 s) and still fits inside
+    a 6 s streaming window.  ``long_dah_s`` overrides it (used by the fixed
+    ``proper-roger`` validation bucket).
+    """
+    segs: list[tuple[bool, float, str]] = []
+    dur = 0.0
+    if long_dah_s is not None:
+        long_dah = float(long_dah_s)
+    else:
+        long_dah = max(8.0 * unit0, float(rng.uniform(1.0, 4.0)))
+
+    # dit (1 unit)
+    d = unit0 * _jitter(rng, js)
+    segs.append((True, max(d, 0.5 * unit0), "dit"))
+    dur += max(d, 0.5 * unit0)
+    # intra-char gap
+    g = _intra_gap_seconds(unit0, rng, fist, js)
+    segs.append((False, g, "intra"))
+    dur += g
+    # long dah
+    segs.append((True, long_dah, "dah"))
+    dur += long_dah
+    # intra-char gap
+    g = _intra_gap_seconds(unit0, rng, fist, js)
+    segs.append((False, g, "intra"))
+    dur += g
+    # dit (1 unit)
+    d = unit0 * _jitter(rng, js)
+    segs.append((True, max(d, 0.5 * unit0), "dit"))
+    dur += max(d, 0.5 * unit0)
+    return segs, dur
+
+
 def _text_to_segments(
-    text: str, wpm: float, ratio: float, rng: np.random.Generator, fist: str = "auto"
+    text: str,
+    wpm: float,
+    ratio: float,
+    rng: np.random.Generator,
+    fist: str = "auto",
+    long_dah_s: Optional[float] = None,
 ) -> list[tuple[bool, float, str]]:
     """Expand text into (on, duration_seconds, kind) segments with jitter.
 
@@ -330,6 +412,9 @@ def _text_to_segments(
     spacing (15%, 1.2-1.8x) scales char/word gaps together for a slow-code feel
     at the same element speed.  ``fist`` scales the timing jitter: straight-key
     (sloppiest) > bug > paddle (cleanest).
+
+    The multi-character token ``"R~"`` (proper Roger) is rendered atomically
+    (dit + long dah + dit) via ``_render_char_segs``.
     """
     if fist == "auto":
         fist = _pick_fist(rng)
@@ -342,25 +427,32 @@ def _text_to_segments(
     for wi, word in enumerate(words):
         if wi > 0:
             segs.append((False, _word_gap_seconds(unit0, farn, rng, fist), "word"))
-        for ci, ch in enumerate(word):
-            code = MORSE.get(ch.upper())
-            if not code:
+        for ci, sym in enumerate(_word_symbols(word)):
+            char_segs, _ = _render_char_segs(sym, unit0, ratio, rng, js, fist, long_dah_s)
+            if not char_segs:
                 continue
             if ci > 0:
                 segs.append((False, _char_gap_seconds(unit0, farn, rng, fist), "char"))
-            for ei, sym in enumerate(code):
-                if ei > 0:
-                    segs.append((False, _intra_gap_seconds(unit0, rng, fist, js), "intra"))
-                dur = unit0 if sym == "." else ratio * unit0
-                dur *= _jitter(rng, js)
-                segs.append((True, max(dur, 0.5 * unit0), "dit" if sym == "." else "dah"))
+            segs.extend(char_segs)
     return segs
 
 
 def _render_char_segs(
-    ch: str, unit0: float, ratio: float, rng: np.random.Generator, js: float, fist: str
+    ch: str,
+    unit0: float,
+    ratio: float,
+    rng: np.random.Generator,
+    js: float,
+    fist: str,
+    long_dah_s: Optional[float] = None,
 ) -> tuple[list[tuple[bool, float, str]], float]:
-    """Render one character's elements (no leading gap).  Returns (segs, dur_s)."""
+    """Render one symbol's elements (no leading gap).  Returns (segs, dur_s).
+
+    ``"R~"`` (proper Roger) is rendered as dit + long dah + dit (see
+    ``_render_proper_roger``); every other symbol comes from the Morse table.
+    """
+    if ch.upper() == "R~":
+        return _render_proper_roger(unit0, rng, js, fist, long_dah_s)
     code = MORSE.get(ch.upper())
     if not code:
         return [], 0.0
@@ -420,10 +512,10 @@ def fit_message(
     dur = lead_s
     for _ in range(int(rng.integers(1, 21))):
         token = _random_token(rng, difficulty, corpus).upper()
-        for ci, ch in enumerate(token):
-            if ch not in MORSE:
+        for ci, sym in enumerate(_word_symbols(token)):
+            char_segs, char_dur = _render_char_segs(sym, unit0, ratio, rng, js, fist)
+            if not char_segs:
                 continue
-            char_segs, char_dur = _render_char_segs(ch, unit0, ratio, rng, js, fist)
             gap = 0.0
             gap_kind = "char"
             if text:
@@ -448,7 +540,7 @@ def fit_message(
                     text += " "
             segs.extend(char_segs)
             dur += char_dur
-            text += ch
+            text += sym
     return text, segs
 
 
@@ -534,6 +626,48 @@ def _noise(n: int, rng: np.random.Generator, kind: Optional[str] = None) -> np.n
         x = y
     rms = float(np.sqrt(np.mean(x.astype(np.float64) ** 2))) + 1e-9
     return (x / rms).astype(np.float32)
+
+
+def _narrow_cw_band_noise(
+    n: int,
+    rng: np.random.Generator,
+    center_hz: Optional[float] = None,
+    width_hz: Optional[float] = None,
+) -> np.ndarray:
+    """Steep narrow CW-filter band noise (unit RMS) mimicking the IC-705 DSP CW
+    filter hump: a 6th-order Butterworth bandpass of white noise, 150..600 Hz
+    wide, centred anywhere in 400..900 Hz, plus occasional subtle atmospheric
+    clicks/pops inside that passband (added as tiny impulses *before* the filter
+    so the filter rings them into in-band pops)."""
+    center = float(center_hz if center_hz is not None else rng.uniform(400.0, 900.0))
+    width = float(width_hz if width_hz is not None else rng.uniform(150.0, 600.0))
+    lo = max(30.0, center - width / 2.0)
+    hi = min(SR / 2.0 - 30.0, center + width / 2.0)
+    if hi <= lo + 40.0:
+        hi = lo + 40.0
+    x = rng.standard_normal(n).astype(np.float32)
+    if rng.random() < 0.7:
+        for _ in range(int(rng.integers(1, 5))):
+            pos = int(rng.integers(0, max(1, n - 1)))
+            amp = float(rng.uniform(0.15, 0.5) * rng.choice([-1.0, 1.0]))
+            dur = int(rng.integers(1, 4))
+            dur = min(dur, n - pos)
+            x[pos : pos + dur] += amp
+    sos = sps.butter(6, [lo, hi], btype="band", fs=SR, output="sos")
+    x = sps.sosfilt(sos, x).astype(np.float32)
+    rms = float(np.sqrt(np.mean(x.astype(np.float64) ** 2))) + 1e-9
+    return (x / rms).astype(np.float32)
+
+
+def _narrow_cw_filter(sig: np.ndarray, tone_hz: float, rng: np.random.Generator) -> np.ndarray:
+    """Narrow IC-705 CW-filter shaping (250..800 Hz band around ``tone_hz``)."""
+    width = float(rng.uniform(250.0, 800.0))
+    lo = max(30.0, tone_hz - width / 2.0)
+    hi = min(SR / 2.0 - 30.0, tone_hz + width / 2.0)
+    if hi <= lo + 40.0:
+        hi = lo + 40.0
+    sos = sps.butter(6, [lo, hi], btype="band", fs=SR, output="sos")
+    return sps.sosfilt(sos, sig).astype(np.float32)
 
 
 def _qsb(sig: np.ndarray, rng: np.random.Generator, depth: float = 1.0) -> np.ndarray:
@@ -669,6 +803,7 @@ def _sample_condition(rng: np.random.Generator) -> dict:
             squelch_prob=0.0,
             reverb_prob=0.0,
             bandpass=False,
+            narrow_cw=False,
             steady=True,
         )
     # ~15% of the remaining (non-ultra-clean) clips: crisp VHF CW/SSB
@@ -685,6 +820,7 @@ def _sample_condition(rng: np.random.Generator) -> dict:
             squelch_prob=0.0,
             reverb_prob=0.0,
             bandpass=False,
+            narrow_cw=bool(rng.random() < 0.20),
             steady=True,
             crisp=True,
         )
@@ -699,6 +835,7 @@ def _sample_condition(rng: np.random.Generator) -> dict:
             squelch_prob=float(rng.uniform(0.0, 0.2)),
             reverb_prob=float(rng.uniform(0.0, 0.2)),
             bandpass=True,
+            narrow_cw=bool(rng.random() < 0.20),
             steady=rng.random() < 0.5,
         )
     return dict(
@@ -711,6 +848,7 @@ def _sample_condition(rng: np.random.Generator) -> dict:
         squelch_prob=float(rng.uniform(0.1, 0.5)),
         reverb_prob=float(rng.uniform(0.1, 0.5)),
         bandpass=True,
+        narrow_cw=bool(rng.random() < 0.20),
         steady=rng.random() < 0.5,
     )
 
@@ -729,6 +867,7 @@ def _render(
     squelch_prob: float,
     reverb_prob: float,
     bandpass: bool,
+    narrow_cw: bool = False,
     min_duration_s: float,
     tail_s: float,
     drift_hz: float = 0.0,
@@ -762,6 +901,10 @@ def _render(
     target = _qsb(clean, rng, fade_depth)
     if bandpass:
         target = _bandpass(target, rng)
+    if narrow_cw:
+        # Narrow IC-705 CW-filter shaping (250..800 Hz around the carrier) so
+        # the model sees CW signals sitting inside a narrow DSP passband too.
+        target = _narrow_cw_filter(target, tone_hz, rng)
     active = env > 0.5
     ref_power = float(np.mean(target[active] ** 2)) if np.any(active) else 1e-12
     ref_power = max(ref_power, 1e-12)
@@ -824,13 +967,20 @@ def generate_noise_only(
     kind: Optional[str] = None,
     qrn_prob: float = 0.3,
     hum_prob: float = 0.25,
+    center_hz: Optional[float] = None,
+    width_hz: Optional[float] = None,
 ) -> np.ndarray:
     """Realistic *no-CW* receiver audio (``text == ""``): idle noise, open
     squelch, or near-digital silence — so the model learns to emit zero phantom
     characters during pauses.
 
-    ``kind`` selects the base noise regime (``None`` = random):
+    ``kind`` selects the base noise regime (``None`` = random, with
+    ``"narrow_cw_band"`` sampled at >= 40% of synthetic pure-noise clips):
 
+      * ``"narrow_cw_band"`` — steep 6th-order narrow CW-filter band noise
+        (150..600 Hz wide, centred 400..900 Hz) mimicking the IC-705 250/500 Hz
+        DSP CW filter humps that sit +15..25 dB above the outer-bin q85 floor.
+        ``center_hz`` / ``width_hz`` override the sampled centre/width.
       * ``"cw_band"`` — band-limited CW receiver noise (200-1000 / 300-1200 Hz)
       * ``"white"``    — wideband white noise
       * ``"hiss"``     — FM-discriminator hiss (highpass / tilt colored)
@@ -844,7 +994,17 @@ def generate_noise_only(
     """
     n = max(int(round(duration_s * SR)), spec.N_FFT)
     if kind is None:
-        kind = rng.choice(["cw_band", "white", "hiss", "silence"])
+        r = rng.random()
+        if r < 0.40:
+            kind = "narrow_cw_band"
+        elif r < 0.60:
+            kind = "cw_band"
+        elif r < 0.75:
+            kind = "white"
+        elif r < 0.90:
+            kind = "hiss"
+        else:
+            kind = "silence"
 
     if kind == "silence":
         x = rng.standard_normal(n).astype(np.float32)
@@ -856,6 +1016,8 @@ def generate_noise_only(
     else:
         if kind == "hiss":
             x = _noise(n, rng, rng.choice(["highpass", "tilt"]))
+        elif kind == "narrow_cw_band":
+            x = _narrow_cw_band_noise(n, rng, center_hz, width_hz)  # unit-RMS
         else:
             x = _noise(n, rng, kind)  # unit-RMS
         amp = float(rng.uniform(0.02, 0.6))
@@ -891,8 +1053,10 @@ def generate(
     squelch_prob: float = 0.5,
     reverb_prob: float = 0.35,
     bandpass: bool = True,
+    narrow_cw: bool = False,
     drift_hz: float = 0.0,
     chirp_hz_s: float = 0.0,
+    long_dah_s: Optional[float] = None,
 ) -> np.ndarray:
     """Synthesize one CW clip for an EXPLICIT ``text`` (rendered in full, never
     truncated).  ``difficulty`` maps SNR from +25 dB (0) to -6 dB (1) when
@@ -918,7 +1082,7 @@ def generate(
         fade_depth = float(rng.uniform(0.1, 1.0))
     rise_s = rise_ms / 1000.0
 
-    segs = _text_to_segments(text, wpm, ratio, rng, fist)
+    segs = _text_to_segments(text, wpm, ratio, rng, fist, long_dah_s)
     return _render(
         segs,
         tone_hz=tone_hz,
@@ -932,6 +1096,7 @@ def generate(
         squelch_prob=squelch_prob,
         reverb_prob=reverb_prob,
         bandpass=bandpass,
+        narrow_cw=narrow_cw,
         min_duration_s=min_duration_s,
         tail_s=tail_s,
         drift_hz=drift_hz,
@@ -957,6 +1122,7 @@ def generate_sample(
     squelch_prob: Optional[float] = None,
     reverb_prob: Optional[float] = None,
     bandpass: Optional[bool] = None,
+    narrow_cw: Optional[bool] = None,
     steady: Optional[bool] = None,
     drift_hz: Optional[float] = None,
     chirp_hz_s: Optional[float] = None,
@@ -998,6 +1164,8 @@ def generate_sample(
         cond["reverb_prob"] = float(reverb_prob)
     if bandpass is not None:
         cond["bandpass"] = bool(bandpass)
+    if narrow_cw is not None:
+        cond["narrow_cw"] = bool(narrow_cw)
     if steady is not None:
         cond["steady"] = bool(steady)
 
@@ -1050,6 +1218,7 @@ def generate_sample(
         squelch_prob=cond["squelch_prob"],
         reverb_prob=cond["reverb_prob"],
         bandpass=cond["bandpass"],
+        narrow_cw=cond.get("narrow_cw", False),
         min_duration_s=min_duration_s,
         tail_s=trail_s,
         drift_hz=d,
@@ -1069,6 +1238,7 @@ def generate_sample(
         info["tone_hz"] = k["tone_hz"]
         info["fist"] = k["fist"]
         info["steady"] = cond["steady"]
+        info["narrow_cw"] = bool(cond.get("narrow_cw", False))
         info["crisp"] = crisp
         info["noise_pad_s"] = noise_pad_s
         info["drift_hz"] = d
@@ -1146,6 +1316,11 @@ class SynthDataset(torch.utils.data.Dataset):
     ``length`` controls the epoch size; every ``__getitem__`` synthesises a
     fresh clip (deterministic per (seed, idx) when ``seed`` is given, otherwise
     OS-seeded so each epoch differs).
+
+    ``noise_dir`` optionally points at a directory of real receiver-noise
+    ``.wav``/``.flac`` recordings (resampled to 3200 Hz mono f32 on load).  When
+    present, real slices are used for 50% of the pure-noise clips and mixed as
+    background noise under ~20% of active CW clips.
     """
 
     def __init__(
@@ -1155,6 +1330,7 @@ class SynthDataset(torch.utils.data.Dataset):
         difficulty: tuple[float, float] = (0.0, 1.0),
         min_duration_s: float = 1.0,
         max_duration_s: float = 10.0,
+        noise_dir: Optional[str] = None,
     ):
         super().__init__()
         self.length = length
@@ -1162,6 +1338,9 @@ class SynthDataset(torch.utils.data.Dataset):
         self.difficulty = difficulty
         self.min_duration_s = min_duration_s
         self.max_duration_s = max_duration_s
+        self.noise_clips: list[np.ndarray] = []
+        if noise_dir and os.path.isdir(noise_dir):
+            self.noise_clips = _load_noise_dir(noise_dir)
 
     def __len__(self) -> int:
         return self.length
@@ -1171,12 +1350,15 @@ class SynthDataset(torch.utils.data.Dataset):
             rng = np.random.default_rng()
         else:
             rng = np.random.default_rng(self.seed * 100003 + idx)
-        # ~10% pure-noise / silence-only clips (empty target) so the model
+        # ~15% pure-noise / silence-only clips (empty target) so the model
         # learns to emit zero phantom characters during pauses / open squelch.
-        if rng.random() < 0.10:
+        if rng.random() < 0.15:
             dur = float(rng.uniform(2.0, 8.0))
             dur = min(dur, self.max_duration_s)
-            pcm = generate_noise_only(rng, dur)
+            if self.noise_clips and rng.random() < 0.50:
+                pcm = _real_noise_slice(rng, self.noise_clips, dur)
+            else:
+                pcm = generate_noise_only(rng, dur)
             assert ctc_feasible(pcm, ""), f"CTC infeasible noise sample (idx={idx})"
             return pcm.astype(np.float32), ""
         diff = float(rng.uniform(*self.difficulty))
@@ -1186,5 +1368,66 @@ class SynthDataset(torch.utils.data.Dataset):
             min_duration_s=self.min_duration_s,
             max_duration_s=self.max_duration_s,
         )
+        if self.noise_clips and rng.random() < 0.20:
+            # Real receiver noise mixed UNDER the signal as background.
+            noise = _real_noise_slice(rng, self.noise_clips, len(pcm) / SR)
+            p_sig = float(np.mean(pcm.astype(np.float64) ** 2)) + 1e-12
+            p_noise = float(np.mean(noise.astype(np.float64) ** 2)) + 1e-12
+            snr_db = float(rng.uniform(5.0, 20.0))
+            scale = float(np.sqrt(p_sig / (10.0 ** (snr_db / 10.0)) / p_noise))
+            pcm = pcm + noise * scale
+            peak = float(np.abs(pcm).max()) + 1e-9
+            pcm = (pcm / peak * 0.95).astype(np.float32)
         assert ctc_feasible(pcm, text), f"CTC infeasible sample (idx={idx})"
         return pcm.astype(np.float32), text
+
+
+def _load_noise_dir(noise_dir: str) -> list[np.ndarray]:
+    """Load every ``.wav``/``.flac`` in ``noise_dir`` as 3200 Hz mono f32."""
+    import soundfile as sf
+    from scipy.signal import resample_poly
+
+    clips: list[np.ndarray] = []
+    for name in sorted(os.listdir(noise_dir)):
+        if not name.lower().endswith((".wav", ".flac")):
+            continue
+        path = os.path.join(noise_dir, name)
+        try:
+            data, sr = sf.read(path, dtype="float32", always_2d=False)
+        except Exception:
+            continue
+        if data.ndim == 2:
+            data = data.mean(axis=1)
+        data = np.asarray(data, dtype=np.float32)
+        if int(sr) != SR:
+            g = math.gcd(int(sr), SR)
+            up, down = SR // g, int(sr) // g
+            data = resample_poly(data, up, down).astype(np.float32)
+        if data.size >= spec.N_FFT:
+            clips.append(np.ascontiguousarray(data))
+    return clips
+
+
+def _real_noise_slice(
+    rng: np.random.Generator, clips: list[np.ndarray], dur: float
+) -> np.ndarray:
+    """Sample a random ``dur``-second slice from a real noise clip (random
+    gain/polarity), zero-padding only if the clip is shorter than one frame."""
+    clip = clips[int(rng.integers(0, len(clips)))]
+    n = clip.shape[0]
+    want = int(round(dur * SR))
+    if want <= n:
+        start = int(rng.integers(0, n - want + 1))
+        x = clip[start : start + want].copy()
+    else:
+        want = max(want, spec.N_FFT)
+        if n >= spec.N_FFT:
+            x = clip.copy()
+            if x.size < want:
+                x = np.pad(x, (0, want - x.size))
+        else:
+            x = np.pad(clip, (0, spec.N_FFT - n))
+    gain = float(rng.uniform(0.05, 1.0))
+    if rng.random() < 0.5:
+        gain = -gain
+    return (x * gain).astype(np.float32)

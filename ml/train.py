@@ -145,7 +145,7 @@ def make_val_buckets(seed: int = 0, n_per: int = 8, min_duration_s: float = 2.0,
     base = dict(
         fade_depth=0.0, qrm_prob=0.0, hum_prob=0.0, squelch_prob=0.0,
         reverb_prob=0.0, hangover_ms=0.0, noise_kind="white", bandpass=True,
-        steady=True, drift_hz=0.0, chirp_hz_s=0.0,
+        narrow_cw=False, steady=True, drift_hz=0.0, chirp_hz_s=0.0,
     )
     buckets = [
         ("ultra-clean", dict(snr_db=45.0, fist="paddle", corpus="english_qso", bandpass=False)),
@@ -171,10 +171,48 @@ def make_val_buckets(seed: int = 0, n_per: int = 8, min_duration_s: float = 2.0,
             samples.append((pcm, text))
         out.append((name, samples))
 
-    # Pure-noise bucket: 8 deterministic no-CW clips (CW filter noise, FM hiss,
-    # QRN burst, near-silence).  The target text is "" — the model must emit
-    # zero phantom characters.  Reported separately as ``pure-noise-fp`` so the
-    # ``mean`` stays comparable across the 8 CW buckets.
+    # proper-roger bucket: 8 deterministic clips mixing "R R~", "R~", "R~ TU"
+    # and plain "R" across 10-30 WPM and 1.2-3.5 s long dahs, so the model is
+    # scored on the exact long-dah proper-Roger ("R~") vs ordinary-R ("R")
+    # boundary.
+    roger_texts = ["R R~", "R~", "R~ TU", "R"]
+    roger_samples = []
+    for i in range(n_per):
+        rng = np.random.default_rng(seed * 1009 + 900 + i)
+        text = roger_texts[i % len(roger_texts)]
+        wpm = float(rng.uniform(10.0, 30.0))
+        tone_hz = float(rng.uniform(500.0, 900.0))
+        long_dah_s = float(rng.uniform(1.2, 3.5))
+        pcm = synth.generate(
+            text,
+            rng=rng,
+            wpm=wpm,
+            tone_hz=tone_hz,
+            ratio=3.0,
+            rise_ms=5.0,
+            snr_db=18.0,
+            fist="paddle",
+            fade_depth=0.0,
+            noise_kind="white",
+            hangover_ms=0.0,
+            qrm_prob=0.0,
+            hum_prob=0.0,
+            squelch_prob=0.0,
+            reverb_prob=0.0,
+            bandpass=True,
+            min_duration_s=min_duration_s,
+            tail_s=0.25,
+            long_dah_s=long_dah_s,
+        )
+        assert synth.ctc_feasible(pcm, text)
+        roger_samples.append((pcm, text))
+    out.append(("proper-roger", roger_samples))
+
+    # Pure-noise bucket: 12 deterministic no-CW clips (CW filter noise, FM hiss,
+    # QRN burst, near-silence, and 4 harsh narrow IC-705 CW-filter noise humps).
+    # The target text is "" — the model must emit zero phantom characters.
+    # Reported separately as ``pure-noise-fp`` so the ``mean`` stays comparable
+    # across the CW buckets.
     noise_specs = [
         dict(kind="cw_band"),
         dict(kind="cw_band", qrn_prob=1.0),
@@ -184,6 +222,12 @@ def make_val_buckets(seed: int = 0, n_per: int = 8, min_duration_s: float = 2.0,
         dict(kind="silence"),
         dict(kind="white", hum_prob=1.0),
         dict(kind="cw_band", qrn_prob=1.0, hum_prob=1.0),
+        # 4 harsh narrow 250 Hz / 500 Hz IC-705 CW-filter noise hump clips
+        # (with & without static ticks) — the exact -38 dBFS failure mode.
+        dict(kind="narrow_cw_band", width_hz=250.0, center_hz=700.0, qrn_prob=0.0),
+        dict(kind="narrow_cw_band", width_hz=250.0, center_hz=700.0, qrn_prob=1.0),
+        dict(kind="narrow_cw_band", width_hz=500.0, center_hz=650.0, qrn_prob=0.0),
+        dict(kind="narrow_cw_band", width_hz=500.0, center_hz=650.0, qrn_prob=1.0),
     ]
     noise_samples = []
     for i, nkw in enumerate(noise_specs):
@@ -242,6 +286,8 @@ def main() -> None:
     p.add_argument("--val-every", type=int, default=1, help="epochs between validations")
     p.add_argument("--samples-manifest", default=None, help="real FLAC manifest JSON")
     p.add_argument("--manifest-every", type=int, default=5)
+    p.add_argument("--noise-dir", default=None,
+                   help="directory of real receiver-noise .wav/.flac negatives")
     p.add_argument("--device", default="auto")
     p.add_argument("--seed", type=int, default=1234)
     p.add_argument("--resume", default=None, help="checkpoint to resume")
@@ -275,6 +321,7 @@ def main() -> None:
         length=args.steps_per_epoch * args.batch_size,
         min_duration_s=args.min_duration_s,
         max_duration_s=args.max_duration_s,
+        noise_dir=args.noise_dir,
     )
     loader = DataLoader(
         ds,
