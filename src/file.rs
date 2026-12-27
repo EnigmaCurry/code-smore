@@ -182,6 +182,9 @@ where
 struct TextStreamWriter<'a, W: Write> {
     out: &'a mut W,
     started: bool,
+    /// Trailing whitespace held back so it can be dropped at EOF (or flushed
+    /// once a later non-whitespace delta proves it is interior).
+    pending_ws: String,
 }
 
 impl<'a, W: Write> TextStreamWriter<'a, W> {
@@ -189,40 +192,38 @@ impl<'a, W: Write> TextStreamWriter<'a, W> {
         Self {
             out,
             started: false,
+            pending_ws: String::new(),
         }
     }
 
     fn push(&mut self, delta: &str) -> Result<()> {
-        let piece = if self.started {
-            delta
+        if self.started {
+            let body = delta.trim_end();
+            let ws = &delta[body.len()..];
+            if !body.is_empty() {
+                self.out.write_all(self.pending_ws.as_bytes())?;
+                self.pending_ws.clear();
+                self.out.write_all(body.as_bytes())?;
+            }
+            self.pending_ws.push_str(ws);
         } else {
-            let trimmed = delta.trim_start();
-            if trimmed.is_empty() {
+            let body = delta.trim_start();
+            if body.is_empty() {
                 return Ok(());
             }
             self.started = true;
-            trimmed
-        };
-        if !piece.is_empty() {
-            self.out.write_all(piece.as_bytes())?;
+            let trimmed = body.trim_end();
+            let ws = &body[trimmed.len()..];
+            self.out.write_all(trimmed.as_bytes())?;
+            self.pending_ws.push_str(ws);
         }
         self.out.flush()?;
         Ok(())
     }
 
     fn finish_tail(&mut self, tail: &str) -> Result<()> {
-        let piece = if self.started {
-            tail.trim_end()
-        } else {
-            let trimmed = tail.trim();
-            if !trimmed.is_empty() {
-                self.started = true;
-            }
-            trimmed
-        };
-        if !piece.is_empty() {
-            self.out.write_all(piece.as_bytes())?;
-        }
+        self.push(tail)?;
+        self.pending_ws.clear();
         self.out.flush()?;
         Ok(())
     }
@@ -578,5 +579,38 @@ mod tests {
         let streamed = String::from_utf8(buf).unwrap();
 
         assert_eq!(streamed, expected);
+    }
+
+    /// Drive `TextStreamWriter` with a sequence of committed deltas plus the EOF
+    /// tail, then append the caller's trailing newline.
+    fn writer_output(pushes: &[&str], tail: &str) -> String {
+        let mut buf = Vec::new();
+        {
+            let mut writer = TextStreamWriter::new(&mut buf);
+            for delta in pushes {
+                writer.push(delta).unwrap();
+            }
+            writer.finish_tail(tail).unwrap();
+        }
+        buf.push(b'\n');
+        String::from_utf8(buf).unwrap()
+    }
+
+    #[test]
+    fn text_stream_writer_trims_trailing_ws_at_eof() {
+        assert_eq!(writer_output(&["  HELLO "], ""), "HELLO\n");
+    }
+
+    #[test]
+    fn text_stream_writer_preserves_interior_ws() {
+        assert_eq!(
+            writer_output(&["HELLO ", "  WORLD "], "  "),
+            "HELLO   WORLD\n"
+        );
+    }
+
+    #[test]
+    fn text_stream_writer_all_whitespace_is_empty() {
+        assert_eq!(writer_output(&["   "], "  "), "\n");
     }
 }
