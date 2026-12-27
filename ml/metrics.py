@@ -5,23 +5,41 @@ from __future__ import annotations
 
 def normalize_text(s: str) -> str:
     """Uppercase, collapse whitespace runs, strip; drop characters outside the
-    decoder vocabulary (the model never emits them, so they cannot be matched)."""
+    decoder vocabulary (the model never emits them, so they cannot be matched).
+
+    The multi-character proper-Roger token ``"R~"`` is kept intact so it is
+    measured as one atomic symbol instead of ``"R"`` + a dropped ``"~"``.
+    """
     from .spec import VOCAB
 
     keep = {ch for ch in VOCAB if ch != "<blank>"}
-    out = []
-    in_space = False
-    for ch in s.upper():
+    s = s.upper()
+    tokens: list[str] = []
+    i = 0
+    n = len(s)
+    while i < n:
+        if s[i : i + 2] == "R~":
+            tokens.append("R~")
+            i += 2
+            continue
+        ch = s[i]
         if ch.isspace():
+            tokens.append(" ")
+        elif ch in keep:
+            tokens.append(ch)
+        i += 1
+
+    out: list[str] = []
+    in_space = False
+    for tok in tokens:
+        if tok == " ":
             if not in_space and out:
                 out.append(" ")
             in_space = True
-            continue
-        if ch in keep:
-            out.append(ch)
+        else:
+            out.append(tok)
             in_space = False
-    text = "".join(out).strip()
-    return " ".join(text.split())
+    return "".join(out).strip()
 
 
 def _levenshtein_seq(a, b) -> int:

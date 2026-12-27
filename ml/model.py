@@ -19,7 +19,7 @@ Numerical contract (must match the Rust engine to < 1e-4):
   projection         : Linear(576, 128) + LayerNorm(128, eps=1e-5) + SiLU
   recurrent          : nn.GRU(128, 96, num_layers=2, batch_first=True,
                        bidirectional=True, dropout=0.1)  ->  [B, T', 192]
-  head               : Linear(192, 45) -> log_softmax(dim=-1)
+  head               : Linear(192, 46) -> log_softmax(dim=-1)
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ import torch
 from torch import nn
 import torch.nn.functional as F
 
-N_CLASSES = 45
+N_CLASSES = 46
 HIDDEN = 96
 FC_DIM = 64 * 9  # 576
 
@@ -54,7 +54,7 @@ class _Backend(nn.Module):
         # x: [B, T', 576]
         x = F.silu(self.ln(self.fc(x)))          # [B, T', 128]
         x, _ = self.gru(x)                        # [B, T', 192]
-        x = self.head(x)                          # [B, T', 45]
+        x = self.head(x)                          # [B, T', 46]
         return F.log_softmax(x, dim=-1)
 
 

@@ -258,7 +258,7 @@ def generate_fixture(out_dir: str, seed: int = 1234, dtype: str = "f32") -> dict
     Produces, in ``out_dir``:
 
       * ``parity_v1.bin``  -- exported (folded) model, f32
-      * ``parity_v1.npz``  -- pcm [2s], spectrogram [T,72], log_probs [T',45]
+      * ``parity_v1.npz``  -- pcm [2s], spectrogram [T,72], log_probs [T',46]
       * ``parity_v1.json`` -- metadata, vocab, greedy text, checksums
     """
     os.makedirs(out_dir, exist_ok=True)
@@ -304,7 +304,7 @@ def generate_fixture(out_dir: str, seed: int = 1234, dtype: str = "f32") -> dict
     spectrogram = spec.compute_spectrogram(pcm)  # [T, 72]
     x = torch.from_numpy(spectrogram).unsqueeze(0).unsqueeze(0)  # [1,1,T,72]
     with torch.no_grad():
-        log_probs = folded(x)[0]  # [T', 45]
+        log_probs = folded(x)[0]  # [T', 46]
     log_probs_np = log_probs.numpy().astype(np.float32)
     argmax = log_probs_np.argmax(axis=-1)
     greedy_text = spec.ctc_greedy_decode_text(log_probs_np)
