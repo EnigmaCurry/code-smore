@@ -2,7 +2,9 @@ use clap_complete::shells::Shell;
 
 use is_terminal::IsTerminal;
 use code_smore::prelude::*;
+#[cfg(feature = "audio")]
 use rodio::cpal::traits::HostTrait;
+#[cfg(feature = "audio")]
 use rodio::DeviceTrait;
 use std::io::BufRead;
 use std::sync::Arc;
@@ -10,7 +12,9 @@ use std::sync::Arc;
 use code_smore::pipewire::ensure_pipewire;
 
 use code_smore::ml_decoder::CwModel;
-use code_smore::{alsa, cli, fecr_quiz, file, morse, pipewire, receive};
+#[cfg(target_os = "linux")]
+use code_smore::alsa;
+use code_smore::{cli, fecr_quiz, file, morse, pipewire, receive};
 use code_smore::{credits::print_credits, morse::text_to_morse};
 fn main() {
     let mut cmd = cli::app();
@@ -117,11 +121,18 @@ fn main() {
             0
         }
         Some(("list-devices", _sub_matches)) => {
-            let host = rodio::cpal::default_host();
+            #[cfg(feature = "audio")]
+            {
+                let host = rodio::cpal::default_host();
 
-            println!("--- Output Devices ---");
-            for device in host.output_devices().expect("could not get output devices") {
-                println!(" - {}", device.name().expect("no device name"));
+                println!("--- Output Devices ---");
+                for device in host.output_devices().expect("could not get output devices") {
+                    println!(" - {}", device.name().expect("no device name"));
+                }
+            }
+            #[cfg(not(feature = "audio"))]
+            {
+                error!("'audio' feature is disabled in this Cargo build. Cannot list audio devices.");
             }
             0
         }
@@ -265,14 +276,14 @@ fn main() {
                     &opts,
                 )
                 .expect("receive --file failed");
-            } else if let Some(device_name) = sub_matches
+            } else if let Some(_device_name) = sub_matches
                 .get_one::<String>("device")
                 .filter(|s| !s.is_empty())
             {
                 #[cfg(target_os = "linux")]
                 {
                     alsa::listen_with_alsa(
-                        device_name,
+                        _device_name,
                         tone_freq,
                         bandwidth,
                         threshold,

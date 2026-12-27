@@ -4,6 +4,7 @@
 //! (`ml_decoder`), anti-aliased resampler (`resampler`) and audio-file readers
 //! (`file`) are usable from integration tests.
 
+#[cfg(target_os = "linux")]
 pub mod alsa;
 pub mod cli;
 pub mod credits;

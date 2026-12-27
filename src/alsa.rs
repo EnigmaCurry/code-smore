@@ -1,3 +1,5 @@
+#![cfg(target_os = "linux")]
+
 use crate::{
     fft::compute_fft_magnitude, fft::hann_window, message::Message, ml_decoder::CwModel,
     morse::text_to_morse, receive, receive::ReceiveOptions, receive::ReceiveSink,
