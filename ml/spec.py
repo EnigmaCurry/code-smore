@@ -35,21 +35,24 @@ OUT_HOP = HOP * 2            # 96 samples per model output time step
 OUT_FRAME_S = OUT_HOP / SR   # 0.03 s
 
 # --------------------------------------------------------------------------- #
-# Vocabulary  (45 classes; index 0 is the CTC blank)
+# Vocabulary  (46 classes; index 0 is the CTC blank)
 # --------------------------------------------------------------------------- #
 # index 0   "<blank>"
 # index 1   " "
 # 2..27     "A".."Z"
 # 28..37    "0".."9"
 # 38 '.'  39 ','  40 '?'  41 '/'  42 '-'  43 '=' (<BT>)  44 '+' (<AR>)
+# 45 "R~"   (proper Roger: dit + long dah + dit)
 VOCAB: list[str] = (
     ["<blank>", " "]
     + [chr(c) for c in range(ord("A"), ord("Z") + 1)]
     + [str(d) for d in range(10)]
-    + [".", ",", "?", "/", "-", "=", "+"]
+    + [".", ",", "?", "/", "-", "=", "+", "R~"]
 )
 
-assert len(VOCAB) == 45, len(VOCAB)
+VOCAB_SIZE = len(VOCAB)
+
+assert VOCAB_SIZE == 46, VOCAB_SIZE
 
 BLANK = 0
 SPACE = 1
@@ -185,12 +188,24 @@ def pcm_to_out_idx(n_samples: int) -> int:
 # Text <-> token indices
 # --------------------------------------------------------------------------- #
 def text_to_indices(text: str) -> list[int]:
-    """Uppercase and map text to vocabulary indices (unknown chars are dropped)."""
+    """Uppercase and map text to vocabulary indices (unknown chars are dropped).
+
+    Multi-character tokens are matched atomically, left-to-right: the two-char
+    proper-Roger token ``"R~"`` (index 45) is recognised before any single-char
+    lookup, so ``"R~"`` never falls apart into ``"R"`` + ``"~"``.
+    """
     out: list[int] = []
-    for ch in text.upper():
-        i = CHAR_TO_IDX.get(ch)
-        if i is not None:
-            out.append(i)
+    s = text.upper()
+    i = 0
+    while i < len(s):
+        if s[i : i + 2] == "R~":
+            out.append(CHAR_TO_IDX["R~"])
+            i += 2
+            continue
+        idx = CHAR_TO_IDX.get(s[i])
+        if idx is not None:
+            out.append(idx)
+        i += 1
     return out
 
 
@@ -257,8 +272,8 @@ def streaming_decode(
     ``t1 - t0`` is exactly ``step / OUT_HOP`` on every interior window, so the
     kept pieces concatenate with zero drift.
 
-    `logits_fn(feats[T, 72] float32) -> log_probs[T', 45] float32` is the model.
-    Returns the stitched log-probabilities (N_out, 45) for the whole clip.
+    `logits_fn(feats[T, 72] float32) -> log_probs[T', 46] float32` is the model.
+    Returns the stitched log-probabilities (N_out, 46) for the whole clip.
     """
     pcm = np.asarray(pcm, dtype=np.float32).reshape(-1)
     n = pcm.shape[0]
