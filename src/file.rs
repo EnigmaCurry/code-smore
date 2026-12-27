@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::BufReader;
+use std::io::{self, BufReader, Write};
 use std::path::Path;
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
@@ -8,7 +8,7 @@ use crate::{
     fft::compute_fft_magnitude,
     fft::hann_window,
     message::Message,
-    ml_decoder::CwModel,
+    ml_decoder::{CwModel, StreamingCwDecoder},
     morse::text_to_morse,
     resampler::downmix_to_mono,
 };
@@ -140,7 +140,183 @@ fn read_with_symphonia(path: &str) -> Result<AudioData> {
     })
 }
 
-/// Decode a whole file with the ML model, printing the resulting text.
+/// Drive `StreamingCwDecoder` over `samples` (mono, `sample_rate` Hz) in
+/// input-rate chunks (~1.2 s, floored at 1024 samples).  `on_commit` is invoked
+/// for every delta committed by `push_audio` (i.e. before EOF), and `on_preview`
+/// whenever the live preview changes to a non-empty value.  Returns the full
+/// committed text plus the text committed by the final `flush()`.
+fn stream_decode_audio<F, G>(
+    model: &Arc<CwModel>,
+    samples: &[f32],
+    sample_rate: u32,
+    mut on_commit: F,
+    mut on_preview: G,
+) -> Result<(String, String)>
+where
+    F: FnMut(&str) -> Result<()>,
+    G: FnMut(&str) -> Result<()>,
+{
+    let mut decoder = StreamingCwDecoder::new(Arc::clone(model), sample_rate as f32)?;
+    let chunk = ((sample_rate as f32) * 1.2) as usize;
+    let chunk = chunk.max(1024);
+    let mut last_preview = String::new();
+    for c in samples.chunks(chunk) {
+        let update = decoder.push_audio(c);
+        if !update.committed.is_empty() {
+            on_commit(&update.committed)?;
+        }
+        if update.preview != last_preview {
+            last_preview = update.preview.clone();
+            if !last_preview.is_empty() {
+                on_preview(&last_preview)?;
+            }
+        }
+    }
+    let tail = decoder.flush();
+    Ok((decoder.committed_text().to_string(), tail))
+}
+
+/// Streams the plain-text decode to `out`, trimming leading whitespace before
+/// the first non-space character and flushing after every committed delta so
+/// text appears live.
+struct TextStreamWriter<'a, W: Write> {
+    out: &'a mut W,
+    started: bool,
+}
+
+impl<'a, W: Write> TextStreamWriter<'a, W> {
+    fn new(out: &'a mut W) -> Self {
+        Self {
+            out,
+            started: false,
+        }
+    }
+
+    fn push(&mut self, delta: &str) -> Result<()> {
+        let piece = if self.started {
+            delta
+        } else {
+            let trimmed = delta.trim_start();
+            if trimmed.is_empty() {
+                return Ok(());
+            }
+            self.started = true;
+            trimmed
+        };
+        if !piece.is_empty() {
+            self.out.write_all(piece.as_bytes())?;
+        }
+        self.out.flush()?;
+        Ok(())
+    }
+
+    fn finish_tail(&mut self, tail: &str) -> Result<()> {
+        let piece = if self.started {
+            tail.trim_end()
+        } else {
+            let trimmed = tail.trim();
+            if !trimmed.is_empty() {
+                self.started = true;
+            }
+            trimmed
+        };
+        if !piece.is_empty() {
+            self.out.write_all(piece.as_bytes())?;
+        }
+        self.out.flush()?;
+        Ok(())
+    }
+}
+
+/// Incrementally converts committed text to `--morse`, tokenising on whitespace
+/// exactly like `text_to_morse` so the concatenated stream is identical to
+/// `text_to_morse(&full_text)`.
+struct MorseStreamer<'a, W: Write> {
+    out: &'a mut W,
+    current_word: String,
+    wrote_word: bool,
+}
+
+impl<'a, W: Write> MorseStreamer<'a, W> {
+    fn new(out: &'a mut W) -> Self {
+        Self {
+            out,
+            current_word: String::new(),
+            wrote_word: false,
+        }
+    }
+
+    fn push(&mut self, delta: &str) -> Result<()> {
+        for ch in delta.chars() {
+            if ch.is_whitespace() {
+                self.flush_word()?;
+            } else {
+                self.current_word.push(ch);
+            }
+        }
+        Ok(())
+    }
+
+    fn flush_word(&mut self) -> Result<()> {
+        if self.current_word.is_empty() {
+            return Ok(());
+        }
+        let morse = text_to_morse(&self.current_word);
+        if self.wrote_word {
+            self.out.write_all(b" / ")?;
+        }
+        self.out.write_all(morse.as_bytes())?;
+        self.out.flush()?;
+        self.wrote_word = true;
+        self.current_word.clear();
+        Ok(())
+    }
+
+    fn finish(&mut self) -> Result<()> {
+        self.flush_word()?;
+        self.out.flush()?;
+        Ok(())
+    }
+}
+
+/// Stream the ML decode of `samples` to `out` as text or `--morse`, matching the
+/// batch `streaming_decode_text` output (trimmed) exactly and flushing after
+/// every committed chunk so output appears live.  No trailing newline is
+/// written.
+fn stream_decode_to_writer<W: Write>(
+    model: &Arc<CwModel>,
+    samples: &[f32],
+    sample_rate: u32,
+    output_morse: bool,
+    out: &mut W,
+) -> Result<()> {
+    if output_morse {
+        let mut morse = MorseStreamer::new(out);
+        let (_full, tail) = stream_decode_audio(
+            model,
+            samples,
+            sample_rate,
+            |delta| morse.push(delta),
+            |_| Ok(()),
+        )?;
+        morse.push(&tail)?;
+        morse.finish()?;
+    } else {
+        let mut writer = TextStreamWriter::new(out);
+        let (_full, tail) = stream_decode_audio(
+            model,
+            samples,
+            sample_rate,
+            |delta| writer.push(delta),
+            |_| Ok(()),
+        )?;
+        writer.finish_tail(&tail)?;
+    }
+    Ok(())
+}
+
+/// Decode a whole file with the ML model, streaming decoded text to stdout (or
+/// the TUI channel) as each sliding window commits.
 fn decode_file_with_model(
     file_name: &str,
     model: &Arc<CwModel>,
@@ -150,28 +326,44 @@ fn decode_file_with_model(
     let audio = read_audio_file(file_name)?;
     println!("Sample rate: {} Hz", audio.sample_rate);
     println!("Channels: {}", audio.channels);
-
-    // Resample to the canonical 3200 Hz (anti-aliased) if needed, then run the
-    // sliding-window streaming decode over the whole clip.
-    let mono_3200 = if (audio.sample_rate as f32 - 3200.0).abs() < 1.0 {
-        audio.samples
-    } else {
-        crate::resampler::resample_slice(audio.sample_rate as f32, &audio.samples)
-    };
-    let text = model.streaming_decode_text(&mono_3200, 6.0, 1.2)?;
-
-    let content = if output_morse {
-        text_to_morse(&text)
-    } else {
-        text
-    };
+    println!(
+        "Duration: {:.1} s",
+        audio.samples.len() as f64 / audio.sample_rate as f64
+    );
 
     if let Some(tx) = tx {
+        // Channel protocol: `:typing:` previews on updates, final message on EOF.
+        let (full, _tail) = stream_decode_audio(
+            model,
+            &audio.samples,
+            audio.sample_rate,
+            |_delta| Ok(()),
+            |preview| {
+                let _ = tx.send(format!(":typing:{preview}"));
+                Ok(())
+            },
+        )?;
+
+        let content = if output_morse {
+            text_to_morse(full.trim())
+        } else {
+            full.trim().to_string()
+        };
         if !content.trim().is_empty() {
             let _ = tx.send(content);
         }
     } else {
-        println!("{}", content.trim());
+        let stdout = io::stdout();
+        let mut out = stdout.lock();
+        stream_decode_to_writer(
+            model,
+            &audio.samples,
+            audio.sample_rate,
+            output_morse,
+            &mut out,
+        )?;
+        writeln!(out)?;
+        out.flush()?;
     }
     Ok(())
 }
@@ -293,4 +485,98 @@ pub fn listen_to_file(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::resampler::resample_slice;
+    use std::sync::OnceLock;
+
+    fn embedded_model() -> Arc<CwModel> {
+        Arc::new(CwModel::embedded().unwrap())
+    }
+
+    fn paddle_sample_path() -> String {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("sample/paddle-sample-20wpm.flac")
+            .to_str()
+            .unwrap()
+            .to_string()
+    }
+
+    /// Batch reference: resample to 3200 Hz (like the pre-streaming code path)
+    /// and run the whole-clip `streaming_decode_text`.
+    fn batch_reference(model: &CwModel, samples: &[f32], rate: u32) -> String {
+        let mono_3200 = if (rate as f32 - 3200.0).abs() < 1.0 {
+            samples.to_vec()
+        } else {
+            resample_slice(rate as f32, samples)
+        };
+        model.streaming_decode_text(&mono_3200, 6.0, 1.2).unwrap()
+    }
+
+    fn paddle_batch_text() -> &'static str {
+        static BATCH: OnceLock<String> = OnceLock::new();
+        BATCH.get_or_init(|| {
+            let audio = read_audio_file(&paddle_sample_path()).unwrap();
+            batch_reference(&embedded_model(), &audio.samples, audio.sample_rate)
+        })
+    }
+
+    #[test]
+    fn streaming_file_decode_matches_batch() {
+        let model = embedded_model();
+        let audio = read_audio_file(&paddle_sample_path()).unwrap();
+        let batch = paddle_batch_text();
+        assert!(!batch.trim().is_empty(), "sample should decode to non-empty text");
+
+        let mut buf = Vec::new();
+        stream_decode_to_writer(&model, &audio.samples, audio.sample_rate, false, &mut buf).unwrap();
+        let streamed = String::from_utf8(buf).unwrap();
+
+        assert_eq!(streamed, batch.trim());
+    }
+
+    #[test]
+    fn streaming_commits_multiple_windows_before_eof() {
+        let model = embedded_model();
+        let audio = read_audio_file(&paddle_sample_path()).unwrap();
+
+        let mut commits = 0usize;
+        let mut acc = String::new();
+        let (full, tail) = stream_decode_audio(
+            &model,
+            &audio.samples,
+            audio.sample_rate,
+            |delta| {
+                commits += 1;
+                acc.push_str(delta);
+                Ok(())
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+        acc.push_str(&tail);
+
+        assert!(
+            commits >= 2,
+            "expected multiple incremental commits before EOF, got {commits}"
+        );
+        assert_eq!(acc, full, "concatenated deltas + tail must equal the full committed text");
+    }
+
+    #[test]
+    fn streaming_morse_matches_full_text_morse() {
+        let model = embedded_model();
+        let audio = read_audio_file(&paddle_sample_path()).unwrap();
+        let expected = text_to_morse(paddle_batch_text().trim());
+        assert!(!expected.is_empty(), "sample morse should be non-empty");
+
+        let mut buf = Vec::new();
+        stream_decode_to_writer(&model, &audio.samples, audio.sample_rate, true, &mut buf).unwrap();
+        let streamed = String::from_utf8(buf).unwrap();
+
+        assert_eq!(streamed, expected);
+    }
 }
