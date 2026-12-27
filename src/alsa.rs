@@ -6,8 +6,6 @@ use alsa::pcm::{Access, Format, HwParams, State};
 use alsa::{Direction, PCM};
 use morse_codec::decoder::Decoder;
 use regex::Regex;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -25,8 +23,6 @@ pub fn listen_with_alsa(
     threshold: f32,
     dot_duration: u32,
     output_morse: bool,
-    tx: Option<Sender<String>>,
-    in_transmit: Option<Arc<AtomicBool>>,
     model: Option<Arc<CwModel>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let pcm = PCM::new(device_name, Direction::Capture, false)?;
@@ -43,15 +39,7 @@ pub fn listen_with_alsa(
     };
 
     if let Some(model) = &model {
-        return listen_ml(
-            &pcm,
-            model,
-            negotiated_rate,
-            dot_duration,
-            output_morse,
-            &tx,
-            &in_transmit,
-        );
+        return listen_ml(&pcm, model, negotiated_rate, dot_duration, output_morse);
     }
 
     listen_legacy(
@@ -61,18 +49,11 @@ pub fn listen_with_alsa(
         threshold,
         dot_duration,
         output_morse,
-        &tx,
-        &in_transmit,
     )
 }
 
-/// Emit a finalised message (either to the TUI channel or stdout for CLI mode).
-fn emit_final(
-    pending: &mut String,
-    last_preview: &mut String,
-    output_morse: bool,
-    tx: &Option<Sender<String>>,
-) {
+/// Emit a finalised message to stdout.
+fn emit_final(pending: &mut String, output_morse: bool) {
     let msg = pending.trim().to_string();
     if msg.is_empty() {
         return;
@@ -82,25 +63,18 @@ fn emit_final(
     } else {
         msg
     };
-    if let Some(tx) = tx {
-        let _ = tx.send(content);
-    } else {
-        println!("{}", content);
-    }
+    println!("{}", content);
     pending.clear();
-    last_preview.clear();
 }
 
 /// ML decoder capture loop: resample (internally) to 3200 Hz and stream through
-/// `StreamingCwDecoder`, forwarding `:typing:` previews and finalised messages.
+/// `StreamingCwDecoder`, printing finalised messages to stdout.
 fn listen_ml(
     pcm: &PCM,
     model: &Arc<CwModel>,
     sample_rate: u32,
     dot_duration: u32,
     output_morse: bool,
-    tx: &Option<Sender<String>>,
-    in_transmit: &Option<Arc<AtomicBool>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let io = pcm.io_i16()?;
     let window_size = 1024;
@@ -108,35 +82,11 @@ fn listen_ml(
 
     let mut decoder = StreamingCwDecoder::new(Arc::clone(model), sample_rate as f32)?;
     let mut pending = String::new();
-    let mut last_preview = String::new();
     let mut last_new_text = Option::<Instant>::None;
-    let mut was_transmitting = false;
 
     loop {
-        // Half-duplex: while keying (TX), drain ALSA frames but skip decoding.
-        let transmitting = in_transmit
-            .as_ref()
-            .map(|flag| flag.load(Ordering::SeqCst))
-            .unwrap_or(false);
-
-        if !transmitting && was_transmitting {
-            // TX → RX return: reset the decoder so we start from a clean slate.
-            decoder.reset();
-            pending.clear();
-            last_preview.clear();
-            last_new_text = None;
-        }
-        was_transmitting = transmitting;
-
         match io.readi(&mut read_buffer) {
             Ok(read) => {
-                if transmitting {
-                    // Drain only: discard the captured frames, but keep a short
-                    // sleep so we don't busy-spin the ALSA read loop.
-                    thread::sleep(std::time::Duration::from_millis(10));
-                    continue;
-                }
-
                 let f32_samples: Vec<f32> = read_buffer[..read]
                     .iter()
                     .map(|&s| s as f32 / 32768.0)
@@ -148,27 +98,18 @@ fn listen_ml(
                     last_new_text = Some(Instant::now());
                 }
 
-                if !update.preview.is_empty() && update.preview != last_preview {
-                    last_preview = update.preview.clone();
-                    if let Some(tx) = tx {
-                        let _ = tx.send(format!(":typing:{}", update.preview));
-                    }
-                }
-
                 // Finalise the pending message after an idle gap (like the
                 // legacy 20*dot_duration message-end timeout).
                 if let Some(t0) = last_new_text
                     && !pending.trim().is_empty()
                     && t0.elapsed() >= Duration::from_millis(20 * dot_duration as u64)
                 {
-                    emit_final(&mut pending, &mut last_preview, output_morse, tx);
+                    emit_final(&mut pending, output_morse);
                     last_new_text = None;
                 }
             }
             Err(_err) if pcm.state() == State::XRun => {
-                if tx.is_none() {
-                    log::warn!("Overrun detected");
-                }
+                log::warn!("Overrun detected");
                 pcm.prepare()?;
             }
             Err(err) => return Err(Box::new(err)),
@@ -188,8 +129,6 @@ fn listen_legacy(
     threshold: f32,
     dot_duration: u32,
     output_morse: bool,
-    tx: &Option<Sender<String>>,
-    in_transmit: &Option<Arc<AtomicBool>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let io = pcm.io_i16()?;
     let sample_rate = sample_rate as f32;
@@ -208,30 +147,10 @@ fn listen_legacy(
     let mut sample_clock: usize = 0;
     let mut last_signal_change_sample: usize = 0;
     let mut read_buffer = vec![0i16; window_size];
-    let mut was_transmitting = false;
 
     loop {
-        let transmitting = in_transmit
-            .as_ref()
-            .map(|flag| flag.load(Ordering::SeqCst))
-            .unwrap_or(false);
-
-        if !transmitting && was_transmitting {
-            decoder = Decoder::<9999>::new()
-                .with_reference_short_ms(dot_duration as u16)
-                .build();
-            buffer.clear();
-            last_signal_state = false;
-            last_signal_change_sample = sample_clock;
-        }
-        was_transmitting = transmitting;
-
         match io.readi(&mut read_buffer) {
             Ok(read) => {
-                if transmitting {
-                    continue;
-                }
-
                 for &sample in &read_buffer[..read] {
                     let s = sample as f32 / i16::MAX as f32;
                     buffer.push(s);
@@ -253,14 +172,6 @@ fn listen_legacy(
 
                         if tone_detected != last_signal_state {
                             decoder.signal_event(duration as u16, last_signal_state);
-                            let mut msg = decoder.message.as_str().to_string();
-                            msg = whitespace_regex.replace_all(&msg, " ").to_string();
-
-                            if let Some(tx) = tx
-                                && !msg.trim().is_empty()
-                            {
-                                let _ = tx.send(format!(":typing:{}", msg));
-                            }
 
                             last_signal_state = tone_detected;
                             last_signal_change_sample = sample_clock;
@@ -287,17 +198,7 @@ fn listen_legacy(
                                     },
                                 };
 
-                                match tx {
-                                    Some(tx) => {
-                                        if !m.content.trim().is_empty() {
-                                            let _ = tx.send(m.content.clone());
-                                        }
-                                    }
-                                    None => {
-                                        println!("[{}] > {}", m.timestamp, m.content);
-                                    }
-                                }
-
+                                println!("[{}] > {}", m.timestamp, m.content);
                                 message_log.push(m.clone());
                                 decoder.message.clear();
                             }
@@ -308,9 +209,7 @@ fn listen_legacy(
                 }
             }
             Err(_err) if pcm.state() == State::XRun => {
-                if tx.is_none() {
-                    log::warn!("Overrun detected");
-                }
+                log::warn!("Overrun detected");
                 pcm.prepare()?;
             }
             Err(err) => return Err(Box::new(err)),
