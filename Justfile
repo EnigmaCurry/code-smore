@@ -52,7 +52,7 @@ build-windows *args: build-license
 # Build for Linux ARM64
 build-aarch64 *args: build-license
     rustup target add aarch64-unknown-linux-gnu
-    cargo zigbuild --no-default-features --features gpio --target aarch64-unknown-linux-gnu --release
+    cargo zigbuild --no-default-features --target aarch64-unknown-linux-gnu --release
 
 # Build continuously on file change
 build-watch *args:
