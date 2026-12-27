@@ -52,12 +52,13 @@
     "/",
     "-",
     "=",
-    "+"
+    "+",
+    "R~"
   ],
   "hidden": 96,
   "gru_layers": 2,
   "reference_text": "K1ABC",
-  "greedy_text": "3",
+  "greedy_text": "7-T?",
   "pcm_shape": [
     6400
   ],
@@ -67,13 +68,13 @@
   ],
   "log_probs_shape": [
     65,
-    45
+    46
   ],
   "checksums": {
-    "pcm_sum": 0.0037478463268598716,
-    "spectrogram_sum": 4051.6012468223234,
-    "log_probs_sum": -11266.524715900421,
-    "bin_sha256": "50f37c876b455fd60bf87c55c0a47b39aaeeab0742fe7e9f3ce0c9f9892ad0a9",
-    "npz_sha256": "7aa2d6f70cc0c4c75467a3d804263389d7efb68e052f663949c7337c8e742cdf"
+    "pcm_sum": 0.005140915795827983,
+    "spectrogram_sum": 3753.8474382945733,
+    "log_probs_sum": -11691.219769954681,
+    "bin_sha256": "928553ad36ecf37da8c623e9e849dc21de889dc95f3e1c9146826e11d22557c9",
+    "npz_sha256": "89ad6b3d1b5d1e526853dd669de3f09651dc6c8a4c804a63704730fe2ebaab67"
   }
 }

@@ -18,10 +18,10 @@ offset  size      field
 20      4         hop                u32  = 48
 24      4         f_bin_start        u32  = 24
 28      4         f_bin_end          u32  = 96   (exclusive)
-32      4         vocab_len          u32  = 45
+32      4         vocab_len          u32  = 46
 36      4         hidden             u32  = 96
 40      4         gru_layers         u32  = 2
-44      4         vocab_count        u32  = 45
+44      4         vocab_count        u32  = 46
 48      *         vocabulary         vocab_count entries (see below)
 *       4         tensor_count       u32  = 28
 *       *         tensor table       tensor_count entries (see below)
@@ -37,11 +37,12 @@ offset  size  field
 4       n     text       UTF-8 bytes (the vocabulary entry)
 ```
 
-The 45 entries, in index order, are:
+The 46 entries, in index order, are:
 
 ```
 0 "<blank>"   1 " "   2..27 "A".."Z"   28..37 "0".."9"
 38 "."  39 ","  40 "?"  41 "/"  42 "-"  43 "=" (<BT>)  44 "+" (<AR>)
+45 "R~"  (proper Roger: dit + long dah + dit)
 ```
 
 ### Tensor table entry (repeated `tensor_count` times)
@@ -94,8 +95,8 @@ BatchNorm has already been **folded into the convs**, so no BN tensors appear.
 | 23 | `gru.weight_hh_l1_reverse` | `[288, 96]`  | layer 1, backward |
 | 24 | `gru.bias_ih_l1_reverse`   | `[288]`      | layer 1, backward |
 | 25 | `gru.bias_hh_l1_reverse`   | `[288]`      | layer 1, backward |
-| 26 | `head.weight`  | `[45, 192]`   | classifier |
-| 27 | `head.bias`    | `[45]`        | classifier |
+| 26 | `head.weight`  | `[46, 192]`   | classifier |
+| 27 | `head.bias`    | `[46]`        | classifier |
 
 `288 == 3 * hidden == 3 * 96`.
 
@@ -139,7 +140,7 @@ Input features: `x [B=1, 1, T, 72]` (72 = `f_bin_end - f_bin_start`).  Activatio
 * `SiLU(a) = a * sigmoid(a) = a / (1 + exp(-a))`.
 * `LayerNorm(eps=1e-5)`: mean/variance over the **last dim** (128), then
   `(x - mean)/sqrt(var + eps) * ln.weight + ln.bias`.
-* `LogSoftmax` over the last dim (45 classes).
+* `LogSoftmax` over the last dim (46 classes).
 
 ```
 h = conv1(x)                    # k=3, s=(2,2), p=1   -> [1, 24, (T+1)//2, 36]
@@ -153,7 +154,7 @@ h = SiLU(h)
 h = fc(h)                       # [1, T', 128]
 h = SiLU(LayerNorm(h))          # [1, T', 128]
 h = BiGRU(h)                    # [1, T', 192]  (see below)
-logits = head(h)                # [1, T', 45]
+logits = head(h)                # [1, T', 46]
 out = LogSoftmax(logits, dim=-1)
 ```
 
@@ -217,7 +218,7 @@ BatchNorm.
 
 * `parity_v1.bin`  — exported model (f32).
 * `parity_v1.npz`  — `pcm` `[6400]`, `spectrogram` `[129, 72]`,
-  `log_probs` `[65, 45]`, `argmax_indices` `[65]`.
+  `log_probs` `[65, 46]`, `argmax_indices` `[65]`.
 * `parity_v1.json` — metadata, vocab, `reference_text`, `greedy_text`,
   shapes and checksums (`pcm_sum`, `spectrogram_sum`, `log_probs_sum`,
   `bin_sha256`, `npz_sha256`).
