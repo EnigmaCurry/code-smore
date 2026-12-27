@@ -34,7 +34,7 @@ pub const HOP: usize = 48;
 pub const F_BIN_START: usize = 24;
 pub const F_BIN_END: usize = 96;
 pub const N_FBIN: usize = F_BIN_END - F_BIN_START; // 72
-pub const N_CLASSES: usize = 45;
+pub const N_CLASSES: usize = 46;
 pub const HIDDEN: usize = 96;
 pub const GRU_LAYERS: usize = 2;
 /// 3 * HIDDEN (the PyTorch GRU `r,z,n` gate block width).
@@ -54,11 +54,12 @@ pub const FRAME_S: f32 = HOP as f32 / SR as f32;
 /// Linear frequency resolution of the spectrogram bins (12.5 Hz/bin).
 pub const BIN_HZ: f32 = SR as f32 / N_FFT as f32;
 
-/// The 45-entry vocabulary, index 0 == `<blank>` (CTC blank).
+/// The 46-entry vocabulary, index 0 == `<blank>` (CTC blank), ending with the
+/// Brass Knuckle Gang proper Roger `"R~"` (long-dah R) token.
 pub const VOCAB: [&str; N_CLASSES] = [
     "<blank>", " ", "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O",
     "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z", "0", "1", "2", "3", "4", "5", "6",
-    "7", "8", "9", ".", ",", "?", "/", "-", "=", "+",
+    "7", "8", "9", ".", ",", "?", "/", "-", "=", "+", "R~",
 ];
 
 /// The trained `smore_cw_v1.bin` model (f16 weights) compiled into the binary,
@@ -234,8 +235,8 @@ pub struct CwModel {
     tensors: Vec<Tensor>,
     fft: Arc<dyn Fft<f32>>,
     hann: Vec<f32>,
-    /// Classifier width == number of vocabulary entries (45 for the embedded
-    /// model, 46 for the upcoming `"R~"` model).
+    /// Classifier width == number of vocabulary entries (46 for the embedded
+    /// `"R~"` model, 45 for the pre-v4 vocabulary).
     n_classes: usize,
     /// Vocabulary entries in index order; index 0 is the CTC `<blank>`.
     vocab: Vec<String>,
@@ -456,7 +457,7 @@ impl CwModel {
 
     /// Run the full streaming-window decode over a whole (3200 Hz) clip,
     /// mirroring `spec.streaming_decode` (v2) exactly.  Returns the stitched
-    /// log-probabilities flattened as `(N_out, 45)`.
+    /// log-probabilities flattened as `(N_out, n_classes)`.
     pub fn streaming_log_probs(
         &self,
         pcm: &[f32],
@@ -902,12 +903,12 @@ fn log_softmax_inplace(row: &mut [f32]) {
 /// Greedy best-path CTC decode: collapse repeats, drop blanks.
 /// `log_probs` is `(T, C)` flattened; returns token indices.
 ///
-/// Uses the canonical 45-class width (kept for the Python↔Rust parity tests).
+/// Uses the embedded class width (kept for the Python↔Rust parity tests).
 pub fn ctc_greedy_decode(log_probs: &[f32]) -> Vec<usize> {
     ctc_greedy_advance_n(&mut 0usize, log_probs, N_CLASSES)
 }
 
-/// Greedy decode to text (45-class vocabulary).
+/// Greedy decode to text (embedded vocabulary).
 pub fn ctc_greedy_decode_text(log_probs: &[f32]) -> String {
     ctc_greedy_decode(log_probs)
         .into_iter()
@@ -1663,11 +1664,13 @@ impl StreamingCwDecoder {
             return;
         }
 
-        // The token changed.  If a non-blank token follows the pending token it
-        // is not isolated: resolve (emit) it first.
-        if tok != 0 {
-            out.push_str(&self.resolve_pending());
-        }
+        // The token changed.  Resolve any pending token first: its trailing
+        // context is now known (a new run — blank or non-blank — has begun), and
+        // it was followed by the non-blank run that just ended, so it is not
+        // isolated.  Flushing it before parking the just-ended run keeps the
+        // single `pending` slot from being overwritten, which previously dropped
+        // a character that directly preceded a space token.
+        out.push_str(&self.resolve_pending());
 
         // The previous run (if any) just ended.
         if let Some(o) = self.open.take() {
@@ -2139,15 +2142,18 @@ mod tests {
 
     #[test]
     fn dynamic_vocab_45_and_46() {
-        let vocab45: Vec<&str> = VOCAB.to_vec();
+        // The embedded 46-class vocabulary ends with the proper-Roger token.
+        assert_eq!(VOCAB.len(), 46);
+        assert_eq!(VOCAB[45], "R~");
+        let model46 = CwModel::from_bytes(&build_smcw(&VOCAB)).unwrap();
+        assert_eq!(model46.n_classes(), 46);
+        assert_eq!(model46.token_text(45), "R~");
+
+        // The pre-v4 45-class vocabulary (no proper-Roger token) still parses
+        // and runs with its dynamic width.
+        let vocab45: Vec<&str> = VOCAB[..45].to_vec();
         let model45 = CwModel::from_bytes(&build_smcw(&vocab45)).unwrap();
         assert_eq!(model45.n_classes(), 45);
-
-        let mut vocab46: Vec<&str> = VOCAB.to_vec();
-        vocab46.push("~");
-        let model46 = CwModel::from_bytes(&build_smcw(&vocab46)).unwrap();
-        assert_eq!(model46.n_classes(), 46);
-        assert_eq!(model46.token_text(45), "~");
 
         // Both run a forward pass; output width matches the dynamic vocab.
         let (_t, lp45) = model45.forward_pcm(&[0.0f32; 3200]).unwrap();
