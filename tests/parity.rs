@@ -176,7 +176,7 @@ fn parity_spectrogram_logprobs_greedy() {
 
     assert_eq!(pcm.shape, vec![6400]);
     assert_eq!(spec.shape, vec![129, 72]);
-    assert_eq!(logp.shape, vec![65, 45]);
+    assert_eq!(logp.shape, vec![65, 46]);
     assert_eq!(argmax.shape, vec![65]);
 
     let pcm = as_f32(&pcm);

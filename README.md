@@ -180,6 +180,10 @@ code-smore receive --device hw:0,0
 code-smore receive --listen
 ```
 
+The built-in decoder's 46-class vocabulary recognises `A`–`Z`, `0`–`9`,
+punctuation (`.` `,` `?` `/` `-`), the prosigns `<BT>` (`=`) and `<AR>`
+(`+`), and the Brass Knuckle Gang proper Roger (`R~`, the long-dah `R`).
+
 `--model PATH` or the `CODE_SMORE_MODEL` env var overrides the built-in
 model with a custom `smore_cw_v1.bin` (see [ml/README.md](ml/README.md)
 for training your own), and `--legacy-decoder` opts into the old FFT
