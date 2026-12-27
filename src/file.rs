@@ -316,31 +316,39 @@ impl<R: Read> RiffWavStream<R> {
         let bps = (self.bits / 8) as usize;
         let frame_bytes = bps * self.channels as usize;
 
-        let mut want = CHUNK;
-        if self.data_remaining != u64::MAX {
-            want = want.min(self.data_remaining as usize);
-            if want == 0 {
-                return Ok(0);
+        loop {
+            // Decode as soon as at least one complete frame is buffered.
+            let used = (self.carry.len() / frame_bytes) * frame_bytes;
+            if used > 0 {
+                let mono = decode_frames(
+                    &self.carry[..used],
+                    self.channels as usize,
+                    self.bits,
+                    self.is_float,
+                );
+                self.carry.drain(..used);
+                out.extend_from_slice(&mono);
+                return Ok(mono.len());
             }
-        }
-        let mut buf = vec![0u8; want];
-        let n = self.reader.read(&mut buf)?;
-        if n == 0 {
-            return Ok(0);
-        }
-        if self.data_remaining != u64::MAX {
-            self.data_remaining -= n as u64;
-        }
 
-        self.carry.extend_from_slice(&buf[..n]);
-        let used = (self.carry.len() / frame_bytes) * frame_bytes;
-        if used == 0 {
-            return Ok(0);
+            // Refill (respecting the declared data chunk length).
+            let mut want = CHUNK;
+            if self.data_remaining != u64::MAX {
+                if self.data_remaining == 0 {
+                    return Ok(0); // data chunk fully consumed
+                }
+                want = want.min(self.data_remaining as usize);
+            }
+            let mut buf = vec![0u8; want];
+            let n = self.reader.read(&mut buf)?;
+            if n == 0 {
+                return Ok(0); // true EOF
+            }
+            if self.data_remaining != u64::MAX {
+                self.data_remaining -= n as u64;
+            }
+            self.carry.extend_from_slice(&buf[..n]);
         }
-        let mono = decode_frames(&self.carry[..used], self.channels as usize, self.bits, self.is_float);
-        self.carry.drain(..used);
-        out.extend_from_slice(&mono);
-        Ok(mono.len())
     }
 }
 
@@ -368,24 +376,27 @@ impl<R: Read> RawPcmStream<R> {
         let frame_bytes = bps * self.channels;
 
         let mut buf = [0u8; CHUNK];
-        let n = self.reader.read(&mut buf)?;
-        if n == 0 {
-            return Ok(0);
+        loop {
+            // Decode as soon as at least one complete frame is buffered.
+            let used = (self.carry.len() / frame_bytes) * frame_bytes;
+            if used > 0 {
+                let mono = decode_frames(
+                    &self.carry[..used],
+                    self.channels,
+                    if self.is_float { 32 } else { 16 },
+                    self.is_float,
+                );
+                self.carry.drain(..used);
+                out.extend_from_slice(&mono);
+                return Ok(mono.len());
+            }
+
+            let n = self.reader.read(&mut buf)?;
+            if n == 0 {
+                return Ok(0); // true EOF
+            }
+            self.carry.extend_from_slice(&buf[..n]);
         }
-        self.carry.extend_from_slice(&buf[..n]);
-        let used = (self.carry.len() / frame_bytes) * frame_bytes;
-        if used == 0 {
-            return Ok(0);
-        }
-        let mono = decode_frames(
-            &self.carry[..used],
-            self.channels,
-            if self.is_float { 32 } else { 16 },
-            self.is_float,
-        );
-        self.carry.drain(..used);
-        out.extend_from_slice(&mono);
-        Ok(mono.len())
     }
 }
 
@@ -1145,5 +1156,48 @@ mod tests {
         let rst = metrics.rst.as_deref().unwrap_or("");
         assert!(rst.starts_with('5'), "rst {rst:?} should start with 5");
         assert!(rst.ends_with('9'), "rst {rst:?} should end with 9");
+    }
+
+    /// A `Read` adapter that returns at most one byte per call, to prove the
+    /// streaming readers never return premature EOF on a short pipe read.
+    struct OneByteReader<R: Read>(R);
+
+    impl<R: Read> Read for OneByteReader<R> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if buf.is_empty() {
+                return Ok(0);
+            }
+            self.0.read(&mut buf[..1])
+        }
+    }
+
+    #[test]
+    fn stdin_readers_no_premature_eof_one_byte() {
+        // Streaming WAV (0xFFFFFFFF data length), 16-bit mono.
+        let data: Vec<i16> = (0..1000).map(|i| (i as f32).sin() as i16).collect();
+        let mut bytes = wav_header_bytes(16000, 1, 16, false, data.len() as u32 * 2, true);
+        bytes.extend_from_slice(&s16le_bytes(&data));
+
+        let mut wav = RiffWavStream::open(OneByteReader(&bytes[..])).unwrap();
+        let mut out = Vec::new();
+        loop {
+            let n = wav.read_chunk(&mut out).unwrap();
+            if n == 0 {
+                break;
+            }
+        }
+        assert_eq!(out.len(), 1000, "WAV reader hit premature EOF");
+
+        // Raw s16le.
+        let bytes = s16le_bytes(&data);
+        let mut raw = RawPcmStream::new(OneByteReader(&bytes[..]), false, 1);
+        let mut out = Vec::new();
+        loop {
+            let n = raw.read_chunk(&mut out).unwrap();
+            if n == 0 {
+                break;
+            }
+        }
+        assert_eq!(out.len(), 1000, "raw s16le reader hit premature EOF");
     }
 }
