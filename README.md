@@ -27,9 +27,6 @@ cargo install code-smore
 ## Or build it with optional features enabled, e.g., pipewire support added:
 # sudo apt install pkg-config libpipewire-0.3-dev libclang-dev
 cargo install code-smore --features pipewire
-
-## Install optional rigctl dependencies:
-# sudo apt install libhamlib-utils
 ```
 
 Note: pipewire libraries are only required for the `receive --listen`
@@ -44,27 +41,25 @@ $ code-smore
 Usage: code-smore [OPTIONS] [COMMAND]
 
 Commands:
-  fecr-quiz           Start the Fast Enough Character Recognition quiz
-  test-sound          Test that sound is working
-  list-sound-devices  List all system sound devices
-  send                Send text from stdin as morse code
-  receive             Receive morse code from desktop audio monitor, a specific audio device, an audio file, or GPIO.
-  credits             Prints license information for all dependencies
-  help                Print this message or the help of the given subcommand(s)
+  fecr-quiz     Start the Fast Enough Character Recognition quiz
+  test-sound    Test that sound is working
+  list-devices  List all system sound devices
+  send          Send text from stdin as morse code
+  receive       Receive morse code from desktop audio monitor, a specific audio device, or an audio file.
+  credits       Prints license information for all dependencies
+  help          Print this message or the help of the given subcommand(s)
 
 Options:
-      --dot <DOT_DURATION>     Sets the dot duration in milliseconds [default: 60]
-      --wpm <WPM>              Sets the speed in words per minute [default: 20]
-      --tone <TONE_FREQ>       Sets the tone frequency in Hz [default: 440.0]
-      --text                   Output text rather than sound
-      --sound                  Output sound in addition to the --text option
-      --sound-device <DEVICE>  Choose an explicit sound device instead of the system default
-      --rts <PORT>             Assert RTS on this serial port while playing sound (e.g. /dev/ttyUSB0)
-      --rigctl <DEVICE>        Control radio PTT via Hamlib rigctl device (e.g. /dev/ttyACM0)
-      --rigctl-model <ID>      Hamlib rig model ID (e.g. 3085 for IC-705, see `rigctl -l`)
-      --gpio <pin-number>      Use GPIO instead of the sound device (select GPIO pin number)
-  -h, --help                   Print help
-  -V, --version                Print version
+      --dot <DOT_DURATION>  Sets the dot duration in milliseconds [default: 60]
+      --wpm <WPM>           Sets the speed in words per minute [default: 20]
+      --tone <TONE_FREQ>    Sets the tone frequency in Hz [default: 440.0]
+      --text                Output text rather than sound
+      --sound               Output sound in addition to the --text option
+      --device <DEVICE>     Choose an explicit sound device instead of the system default
+      --model <PATH>        Override the built-in ML CW decoder with an explicit smore_cw_v1.bin CRNN-CTC model. Also respects the CODE_SMORE_MODEL env var, then ./models/smore_cw_v1.bin and ~/.local/share/code-smore/smore_cw_v1.bin; the built-in decoder is used when none is given
+      --legacy-decoder      Use the legacy FFT threshold decoder instead of the built-in ML CW decoder
+  -h, --help                Print help
+  -V, --version             Print version
 
 ```
 
@@ -166,25 +161,6 @@ Encode text and playback as separate steps in a pipeline, playback at 10WPM:
 $ echo "Hello World" | code-smore send --text | code-smore send --morse --wpm 10
 ```
 
-You may want to control your ham rig via [digirig
-mobile](https://digirig.net/) at the same time morse code is playing.
-That's what `--rts` is for:
-
-```
-code-smore send --rts /dev/ttyUSB0
-```
-
-To encode plain text and send it as morse code to GPIO pin 4 (no sound):
-
-```
-code-smore send --gpio 4 --wpm 15
-```
-
-> **Note:** This will set the the pin high when activated, and low
-> when idle. If your radio's key input is a simple switch you cannot
-> use this pin directly, you will need to use a transistor to complete
-> the circuit and control it with the pin.
-
 ## Receive morse code from sound
 
 code-smore ships with a built-in pure-Rust ML CW decoder (a CRNN-CTC
@@ -218,77 +194,6 @@ You can test the decoder by running `code-smore send` in another
 terminal and watch it copy you, or by decoding one of the included
 [sample recordings](sample/).
 
-## Send and receive morse code via radio
-
-If you have a radio with a USB port that provides sound and rig
-control (PTT), or if you have an external sound card like the
-[digirig](https://digirig.net/product/digirig-mobile/) to interface
-with any other radio, you can use code-smore as a morse code
-transceiver to send and receive CW communication over the airwaves.
-
-For example:
-
-```
-code-smore transceive \
-  --device hw:0,0 \
-  --tone 500 \
-  --ptt-rts /dev/ttyACM0 \
-  --cw-rts /dev/ttyACM1
-```
-
-`transceive` decodes received audio with the same built-in ML CW decoder
-used by `receive` (no flags required); `--model` / `CODE_SMORE_MODEL`
-override it and `--legacy-decoder` opts into the FFT threshold decoder.
-
-The `transceive` command requires the following information:
-
- * The sound card to use. Find your device by running `arecord -l`.
-   The format you need to specify is the prefix `hw:` + CARD + `,` +
-   DEVICE. (e.g., `--device hw:0,0`).
- * One of the options for controlling the radio transmitter:
-   `--ptt-rts` or `--rigctl PORT --rigctl-model MODEL`.
- * For transmitting mourse code AUDIO over FM, no other option is
-   required. To transmit CW, you need to provide a mechanism that keys
-   your radio: `--cw-rts PORT`.
-
-In the previous example, the exact arguments used to connect to an
-IC-705 are shown. In the radio settings, you can set the following
-options to setup the two serial devices `/dev/ttyACM0` and
-`/dev/ttyACM1` that are exposed by the USB connection:
-
- * On the IC-705,
- * Press the `Menu` button.
- * Press `Set`.
- * Press `Connectors`.
- * Press `USB SEND/Keyring`.
- * Press `USB Send`, choose `USB (A) RTS` to setup the RTS line of
-   `/dev/ttyACM0` to be the PTT function that triggers the radio
-   transmitter.
- * Press `USB Keying (CW)`, choose `USB (B) RTS` to setup the RTS line
-   of `/dev/ttyACM1` to be the CW key toggle of the radio.
- * Plug in the USB, tune your radio, check your antenna, and make sure
-   you are in `CW` mode.
-
-## Receive morse code from GPIO
-
-> **Note:** The 'gpio' crate feature is enabled by default, but it
-> requires special hardware normally only found in embedded systems
-> (e.g., Raspberry Pi).
-
-code-smore can also receive morse code directly from GPIO. This is
-more reliable than decoding from audio because the signal is digital.
-
-```
-# This example receives morse signal on GPIO pin #17
-code-smore receive --gpio 17
-```
-
-> **Note:** The receiving pin is normally high for idle, and low for
-> activation. This is the opposite voltage logic of the output pin. To
-> read the key input, you will need to use a pull-up resistor on the
-> GPIO pin (this could also be done in software if the device has a
-> pull-up resistor builtin, but this is not implemented yet.)
-
 ## Enable optional features
 
 This crate offers the following optional Cargo feature flags:
@@ -298,14 +203,12 @@ This crate offers the following optional Cargo feature flags:
  * `pipewire` (enabled by default on Linux only) this allows receiving
    morse code audio from pipewire (can listen to any device or
    program).
- * `gpio` (enabled by default on Linux only) this allows receiving
-   morse code signal from a GPIO logic pin (e.g., on Raspberry Pi)
 
 If you are compiling code-smore yourself, you can add only the feature
 flags you want:
 
 ```
-just build --no-default-features --features audio,gpio,pipewire
+just build --no-default-features --features audio,pipewire
 ```
 
 ## Tab completion

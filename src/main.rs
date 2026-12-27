@@ -10,19 +10,12 @@ use std::sync::Arc;
 use code_smore::pipewire::ensure_pipewire;
 
 use code_smore::ml_decoder::CwModel;
-use code_smore::rts::ensure_rts_deasserted;
-use code_smore::{alsa, cli, fecr_quiz, file, gpio, morse, pipewire, transceive};
+use code_smore::{alsa, cli, fecr_quiz, file, morse, pipewire};
 use code_smore::{credits::print_credits, morse::text_to_morse};
 fn main() {
     let mut cmd = cli::app();
     let matches = cmd.clone().get_matches();
     let device = matches.get_one::<String>("device").map(|s| s.as_str());
-    let ptt_rts_port = matches.get_one::<String>("ptt-rts").map(|s| s.as_str());
-    let cw_rts_port = matches.get_one::<String>("cw-rts").map(|s| s.as_str());
-    let rigctl_port = matches.get_one::<String>("rigctl").map(|s| s.as_str());
-    let rigctl_model = matches
-        .get_one::<String>("rigctl-model")
-        .map(|s| s.as_str());
 
     // Configure logging:
     let log_level = if matches.get_flag("verbose") {
@@ -39,14 +32,6 @@ fn main() {
         .format_timestamp(None)
         .init();
     debug!("logging initialized.");
-
-    // Initialize RTS state:
-    if let Some(rts_port) = ptt_rts_port {
-        let _ = ensure_rts_deasserted(rts_port);
-    }
-    if let Some(rts_port) = cw_rts_port {
-        let _ = ensure_rts_deasserted(rts_port);
-    }
 
     // Print help if no subcommand is given:
     if matches.subcommand_name().is_none() {
@@ -65,8 +50,6 @@ fn main() {
     let sound = *matches
         .get_one::<bool>("sound")
         .expect("Missing --sound arg default");
-    let gpio = matches.get_one::<u8>("gpio").is_some();
-    let gpio_pin: u8 = matches.get_one::<u8>("gpio").copied().unwrap_or(u8::MAX);
 
     // Calculate dot duration from wpm if not provided:
     let dot_duration = match (matches.get_one::<u32>("dot"), matches.get_one::<u32>("wpm")) {
@@ -117,35 +100,20 @@ fn main() {
                 *randomize,
                 *calibration_mode,
                 *baseline,
-                ptt_rts_port,
-                cw_rts_port,
-                rigctl_port,
-                rigctl_model,
             );
             0
         }
         Some(("test-sound", _sub_matches)) => {
-            let player;
-            match device {
-                Some(dev) => {
-                    player = morse::MorsePlayer::new_with_device(dev)
-                        .expect("Could not initialize player")
-                }
-                None => player = morse::MorsePlayer::new(),
-            }
+            let player = match device {
+                Some(dev) => morse::MorsePlayer::new_with_device(dev)
+                    .expect("Could not initialize player"),
+                None => morse::MorsePlayer::new(),
+            };
 
             let message = "If sound is working, you should hear this test message now.";
             println!("{}", message);
             println!("{}", text_to_morse(message));
-            player.play(
-                message,
-                dot_duration,
-                tone_freq,
-                ptt_rts_port,
-                cw_rts_port,
-                rigctl_port,
-                rigctl_model,
-            );
+            player.play(message, dot_duration, tone_freq);
             0
         }
         Some(("list-devices", _sub_matches)) => {
@@ -158,14 +126,11 @@ fn main() {
             0
         }
         Some(("send", sub_matches)) => {
-            let player;
-            match device {
-                Some(dev) => {
-                    player = morse::MorsePlayer::new_with_device(dev)
-                        .expect("Could not initialize player")
-                }
-                None => player = morse::MorsePlayer::new(),
-            }
+            let player = match device {
+                Some(dev) => morse::MorsePlayer::new_with_device(dev)
+                    .expect("Could not initialize player"),
+                None => morse::MorsePlayer::new(),
+            };
             let morse = sub_matches
                 .get_one::<bool>("morse")
                 .expect("Missing --morse arg default");
@@ -186,99 +151,25 @@ fn main() {
                                 // stdin is already morse encoded, convert it to text:
                                 println!("{}", morse::code_to_text(&line));
                                 if sound {
-                                    player.play_morse(
-                                        &line,
-                                        dot_duration,
-                                        tone_freq,
-                                        ptt_rts_port,
-                                        cw_rts_port,
-                                        rigctl_port,
-                                        rigctl_model,
-                                    );
-                                    player.play_gap(
-                                        dot_duration * 14,
-                                        ptt_rts_port,
-                                        cw_rts_port,
-                                        rigctl_port,
-                                        rigctl_model,
-                                    );
-                                } else if gpio {
-                                    player.gpio_morse(&line, dot_duration, gpio_pin);
-                                    player.gpio_gap(dot_duration * 14, gpio_pin);
+                                    player.play_morse(&line, dot_duration, tone_freq);
+                                    player.play_gap(dot_duration * 14);
                                 }
                             } else {
                                 // Encode stdin as morse code:
                                 println!("{}", morse::text_to_morse(&line));
                                 if sound {
-                                    player.play(
-                                        &line,
-                                        dot_duration,
-                                        tone_freq,
-                                        ptt_rts_port,
-                                        cw_rts_port,
-                                        rigctl_port,
-                                        rigctl_model,
-                                    );
-                                    player.play_gap(
-                                        dot_duration * 14,
-                                        ptt_rts_port,
-                                        cw_rts_port,
-                                        rigctl_port,
-                                        rigctl_model,
-                                    );
-                                } else if gpio {
-                                    player.gpio(&line, dot_duration, gpio_pin);
-                                    player.gpio_gap(dot_duration * 14, gpio_pin);
+                                    player.play(&line, dot_duration, tone_freq);
+                                    player.play_gap(dot_duration * 14);
                                 }
                             }
                         } else if *morse {
                             // stdin is already morse encoded:
-                            if gpio {
-                                player.gpio_morse(&line, dot_duration, gpio_pin);
-                                player.gpio_gap(dot_duration * 14, gpio_pin);
-                            } else {
-                                // Sound is the default:
-                                player.play_morse(
-                                    &line,
-                                    dot_duration,
-                                    tone_freq,
-                                    ptt_rts_port,
-                                    cw_rts_port,
-                                    rigctl_port,
-                                    rigctl_model,
-                                );
-                                player.play_gap(
-                                    dot_duration * 14,
-                                    ptt_rts_port,
-                                    cw_rts_port,
-                                    rigctl_port,
-                                    rigctl_model,
-                                );
-                            }
+                            player.play_morse(&line, dot_duration, tone_freq);
+                            player.play_gap(dot_duration * 14);
                         } else {
                             // Convert stdin into morse and play it:
-                            if gpio {
-                                player.gpio(&line, dot_duration, gpio_pin);
-                                player.gpio_gap(dot_duration * 14, gpio_pin);
-                            } else {
-                                // Sound is the default:
-                                player.play(
-                                    &line,
-                                    dot_duration,
-                                    tone_freq,
-                                    ptt_rts_port,
-                                    cw_rts_port,
-                                    rigctl_port,
-                                    rigctl_model,
-                                );
-                                player.play_gap(
-                                    dot_duration * 14,
-                                    ptt_rts_port,
-                                    cw_rts_port,
-                                    rigctl_port,
-                                    rigctl_model,
-                                );
-                            }
+                            player.play(&line, dot_duration, tone_freq);
+                            player.play_gap(dot_duration * 14);
                         }
                     }
                     Err(e) => eprintln!("Error reading line: {}", e),
@@ -303,19 +194,12 @@ fn main() {
                 .get_one::<f32>("bandwidth")
                 .copied()
                 .unwrap_or(200.0);
-            if gpio {
-                // Receive from GPIO
-                gpio::gpio_receive(dot_duration, gpio_pin, *morse)
-                    .expect("Unhandled SIGINT or other fault");
-            } else if listen {
+            if listen {
                 // Receive from audio device
                 let file = sub_matches.get_one::<String>("file").map(|s| s.to_string());
-                match &file {
-                    Some(_file) => {
-                        error!("TODO. Audio file input is not supported yet.");
-                        std::process::exit(1);
-                    }
-                    _ => {}
+                if let Some(_file) = &file {
+                    error!("TODO. Audio file input is not supported yet.");
+                    std::process::exit(1);
                 }
                 if cfg!(target_os = "linux") {
                     ensure_pipewire();
@@ -360,8 +244,6 @@ fn main() {
                         threshold,
                         dot_duration,
                         *morse,
-                        None,
-                        None,
                         model.clone(),
                     )
                     .expect("alsa::listen_with_alsa() failed");
@@ -374,7 +256,6 @@ fn main() {
             } else {
                 // No valid input source specified
                 eprintln!("Error: You must specify an input method. Try one of:");
-                eprintln!("  --gpio <PIN>");
                 eprintln!("  --listen");
                 eprintln!("  --device <name>");
                 eprintln!("  --file <path>   (not implemented yet)");
@@ -386,27 +267,6 @@ fn main() {
                 println!();
                 std::process::exit(1);
             }
-            0
-        }
-        Some(("transceive", sub_matches)) => {
-            let device = sub_matches
-                .get_one::<String>("device")
-                .expect("ALSA device required");
-            let threshold = sub_matches
-                .get_one::<f32>("threshold")
-                .copied()
-                .unwrap_or(0.03);
-            transceive::run_transceiver(
-                tone_freq,
-                dot_duration,
-                device,
-                threshold,
-                ptt_rts_port,
-                cw_rts_port,
-                rigctl_port,
-                rigctl_model,
-                model.clone(),
-            );
             0
         }
         Some(("completions", sub_matches)) => {

@@ -1,22 +1,12 @@
 #![allow(unused_imports)]
 use crate::prelude::*;
-use crate::rts::RtsGuard;
 use anyhow;
-use anyhow::Context;
 use rodio::cpal::traits::HostTrait;
 use rodio::DeviceTrait;
 #[cfg(feature = "audio")]
 use rodio::{OutputStream, Sink, Source};
-#[cfg(feature = "gpio")]
-use rppal;
-#[cfg(feature = "audio")]
-use serialport::SerialPort;
 use std::collections::HashMap;
-use std::io::Write;
-use std::process::{Command, Stdio};
 use std::sync::Arc;
-#[allow(unused_imports)]
-use std::thread::{self, sleep};
 use std::time::Duration;
 
 /// Custom audio source for generating tones
@@ -287,74 +277,9 @@ fn morse_to_tones(morse_code: &str, dot_duration: u32, tone_freq: f32) -> Vec<(f
 }
 
 /// Play a sequence of (frequency, duration_ms) via the given Sink.
-/// If `ptt_rts_port` is set, RTS will be asserted slightly before playback
-/// and deasserted slightly after playback finishes.
 #[cfg(feature = "audio")]
-pub fn play_morse_code(
-    tones: Vec<(f32, u32)>,
-    sink: &Sink,
-    ptt_rts_port: Option<&str>,
-    cw_rts_port: Option<&str>,
-    rigctl_port: Option<&str>,
-    rigctl_model: Option<&str>,
-) -> anyhow::Result<()> {
-    let ptt_lead_in = Duration::from_millis(50);
-    let ptt_hold_after = Duration::from_millis(50);
-
-    // Optional RTS guard
-    let _ptt_guard = match ptt_rts_port {
-        Some(port_name) => {
-            let guard = RtsGuard::new(port_name)?;
-            std::thread::sleep(ptt_lead_in);
-            Some(guard)
-        }
-        None => None,
-    };
-
-    // Optional rigctl PTT on
-    if let (Some(port), Some(model)) = (rigctl_port, rigctl_model) {
-        let status = Command::new("rigctl")
-            .arg("-m")
-            .arg(model)
-            .arg("-r")
-            .arg(port)
-            .arg("T")
-            .arg("1")
-            .status();
-
-        if let Ok(s) = status {
-            if !s.success() {
-                return Err(anyhow::anyhow!("rigctl PTT on failed with status: {}", s));
-            }
-            std::thread::sleep(ptt_lead_in);
-        } else {
-            return Err(anyhow::anyhow!("Failed to spawn rigctl"));
-        }
-    }
-
-    // If CW RTS is set, use that for actual Morse keying
-    if let Some(cw_port) = cw_rts_port {
-        send_cw_rts(cw_port, &tones)?;
-        std::thread::sleep(ptt_hold_after);
-    } else {
-        // Otherwise use audio
-        play_audio_only(&tones, sink)?;
-        std::thread::sleep(ptt_hold_after);
-    }
-
-    // Optional rigctl PTT off
-    if let (Some(port), Some(model)) = (rigctl_port, rigctl_model) {
-        let _ = Command::new("rigctl")
-            .arg("-m")
-            .arg(model)
-            .arg("-r")
-            .arg(port)
-            .arg("T")
-            .arg("0")
-            .status();
-    }
-
-    Ok(())
+pub fn play_morse_code(tones: Vec<(f32, u32)>, sink: &Sink) -> anyhow::Result<()> {
+    play_audio_only(&tones, sink)
 }
 
 #[cfg(feature = "audio")]
@@ -372,46 +297,6 @@ fn play_audio_only(tones: &[(f32, u32)], sink: &Sink) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn send_cw_rts(rts_port: &str, tones: &[(f32, u32)]) -> anyhow::Result<()> {
-    use std::{thread::sleep, time::Duration};
-    let mut port = serialport::new(rts_port, 9600)
-        .timeout(Duration::from_millis(100))
-        .open()
-        .with_context(|| format!("opening RTS port {}", rts_port))?;
-
-    for &(freq, duration) in tones {
-        if freq == 0.0 || duration == 0 {
-            port.write_request_to_send(false)?; // key up
-        } else {
-            port.write_request_to_send(true)?; // key down
-        }
-        sleep(Duration::from_millis(duration.into()));
-    }
-
-    port.write_request_to_send(false)?; // make sure it's low at the end
-    Ok(())
-}
-
-#[cfg(feature = "gpio")]
-fn gpio_morse_code(tones: Vec<(f32, u32)>, pin_number: u8) {
-    let mut pin = rppal::gpio::Gpio::new()
-        .expect("Failed to access GPIO")
-        .get(pin_number)
-        .expect("Failed to get GPIO pin")
-        .into_output();
-    for (frequency, duration) in tones {
-        if frequency == 0. || duration == 0 {
-            //info!("gap: d: {duration}");
-            pin.set_low();
-        } else {
-            //info!("f: {frequency} d: {duration}");
-            pin.set_high();
-        }
-        sleep(Duration::from_millis(duration.into()));
-    }
-    pin.set_low();
-}
-
 pub struct MorsePlayer {
     #[cfg(feature = "audio")]
     #[allow(dead_code)]
@@ -427,7 +312,7 @@ impl MorsePlayer {
         let host = rodio::cpal::default_host();
         let device = host
             .output_devices()?
-            .find(|d| d.name().map_or(false, |n| n == device_name))
+            .find(|d| d.name().is_ok_and(|n| n == device_name))
             .ok_or_else(|| anyhow::anyhow!("Audio device not found: {}", device_name))?;
 
         let (stream, handle) = OutputStream::try_from_device(&device)?;
@@ -445,11 +330,11 @@ impl MorsePlayer {
             let stream = OutputStream::try_default().unwrap();
             let stream_handle = Arc::new(stream.1);
 
-            return Self {
+            Self {
                 #[allow(clippy::arc_with_non_send_sync)]
                 stream: Arc::new(stream.0),
                 stream_handle,
-            };
+            }
         }
 
         #[cfg(not(feature = "audio"))]
@@ -459,184 +344,65 @@ impl MorsePlayer {
     }
 
     #[cfg(feature = "audio")]
-    pub fn play_gap(
-        &self,
-        dot_duration: u32,
-        _ptt_rts_port: Option<&str>,
-        _cw_rts_port: Option<&str>,
-        _rigctl_port: Option<&str>,
-        _rigctl_model: Option<&str>,
-    ) {
+    pub fn play_gap(&self, dot_duration: u32) {
         let tones = vec![(0.0, dot_duration)];
         let sink = Sink::try_new(&self.stream_handle).unwrap();
-        let _ = play_morse_code(tones, &sink, None, None, None, None);
+        let _ = play_morse_code(tones, &sink);
         sink.sleep_until_end();
     }
 
     #[cfg(not(feature = "audio"))]
-    pub fn play_gap(
-        &self,
-        _dot_duration: u32,
-        ptt_rts_port: Option<&str>,
-        cw_rts_port: Option<&str>,
-    ) {
+    pub fn play_gap(&self, _dot_duration: u32) {
         error!("'audio' feature is disabled in this Cargo build. Program cannot play audio.");
     }
 
     #[cfg(feature = "audio")]
-    pub fn play_nonblocking_tone(
-        &self,
-        dot_duration: u32,
-        tone_freq: f32,
-        ptt_rts_port: Option<&str>,
-        cw_rts_port: Option<&str>,
-        rigctl_port: Option<&str>,
-        rigctl_model: Option<&str>,
-    ) {
-        // clone the port name into an owned String so it can live in the 'static thread
-        let owned_ptt_rts: Option<String> = ptt_rts_port.map(|s| s.to_string());
-        let owned_cw_rts: Option<String> = cw_rts_port.map(|s| s.to_string());
-        let owned_rigctl_port: Option<String> = rigctl_port.map(|s| s.to_string());
-        let owned_rigctl_model: Option<String> = rigctl_model.map(|s| s.to_string());
+    pub fn play_nonblocking_tone(&self, dot_duration: u32, tone_freq: f32) {
         let stream_handle = self.stream_handle.clone();
 
         std::thread::spawn(move || {
             let tones = vec![(tone_freq, dot_duration)];
             let sink = Sink::try_new(&stream_handle).unwrap();
-            play_morse_code(
-                tones,
-                &sink,
-                owned_ptt_rts.as_deref(),
-                owned_cw_rts.as_deref(),
-                owned_rigctl_port.as_deref(),
-                owned_rigctl_model.as_deref(),
-            )
-            .unwrap();
+            play_morse_code(tones, &sink).unwrap();
             sink.sleep_until_end();
         });
     }
 
     #[cfg(not(feature = "audio"))]
-    pub fn play_nonblocking_tone(
-        &self,
-        _dot_duration: u32,
-        _tone_freq: f32,
-        ptt_rts_port: Option<&str>,
-        cw_rts_port: Option<&str>,
-    ) {
+    pub fn play_nonblocking_tone(&self, _dot_duration: u32, _tone_freq: f32) {
         error!("Error: Audio feature is disabled. Cannot play non-blocking tone.");
     }
 
     #[cfg(feature = "audio")]
-    pub fn play_morse(
-        &self,
-        message: &str,
-        dot_duration: u32,
-        tone_freq: f32,
-        ptt_rts_port: Option<&str>,
-        cw_rts_port: Option<&str>,
-        rigctl_port: Option<&str>,
-        rigctl_model: Option<&str>,
-    ) {
+    pub fn play_morse(&self, message: &str, dot_duration: u32, tone_freq: f32) {
         let sink = Sink::try_new(&self.stream_handle).unwrap();
         let tones = morse_to_tones(message, dot_duration, tone_freq);
-        let _ = play_morse_code(
-            tones,
-            &sink,
-            ptt_rts_port,
-            cw_rts_port,
-            rigctl_port,
-            rigctl_model,
-        );
+        let _ = play_morse_code(tones, &sink);
         sink.sleep_until_end();
+    }
+
+    #[cfg(not(feature = "audio"))]
+    pub fn play_morse(&self, _message: &str, _dot_duration: u32, _tone_freq: f32) {
+        error!("Error: Audio feature is disabled. Cannot play Morse code.");
     }
 
     #[cfg(feature = "audio")]
-    pub fn play(
-        &self,
-        message: &str,
-        dot_duration: u32,
-        tone_freq: f32,
-        ptt_rts_port: Option<&str>,
-        cw_rts_port: Option<&str>,
-        rigctl_port: Option<&str>,
-        rigctl_model: Option<&str>,
-    ) {
+    pub fn play(&self, message: &str, dot_duration: u32, tone_freq: f32) {
         let sink = Sink::try_new(&self.stream_handle).unwrap();
         let tones = encode_morse(message, dot_duration, tone_freq);
-        let _ = play_morse_code(
-            tones,
-            &sink,
-            ptt_rts_port,
-            cw_rts_port,
-            rigctl_port,
-            rigctl_model,
-        );
+        let _ = play_morse_code(tones, &sink);
         sink.sleep_until_end();
     }
 
     #[cfg(not(feature = "audio"))]
-    pub fn play(
-        &self,
-        _message: &str,
-        _dot_duration: u32,
-        _tone_freq: f32,
-        ptt_rts_port: Option<&str>,
-        cw_rts_port: Option<&str>,
-    ) {
+    pub fn play(&self, _message: &str, _dot_duration: u32, _tone_freq: f32) {
         error!("Error: Audio feature is disabled. Cannot play Morse code.");
     }
+}
 
-    #[cfg(not(feature = "audio"))]
-    pub fn play_morse(
-        &self,
-        _message: &str,
-        _dot_duration: u32,
-        _tone_freq: f32,
-        ptt_rts_port: Option<&str>,
-        cw_rts_port: Option<&str>,
-        rigctl_port: Option<&str>,
-        rigctl_model: Option<&str>,
-    ) {
-        error!("Error: Audio feature is disabled. Cannot play Morse code.");
-    }
-
-    #[cfg(feature = "gpio")]
-    pub fn gpio_morse(&self, message: &str, dot_duration: u32, pin_number: u8) {
-        let tones = morse_to_tones(message, dot_duration, 333.); //frequncy is unused but must be >0
-        gpio_morse_code(tones, pin_number);
-    }
-
-    #[cfg(feature = "gpio")]
-    pub fn gpio(&self, message: &str, dot_duration: u32, pin_number: u8) {
-        let tones = encode_morse(message, dot_duration, 333.); //frequency is unused but must be >0
-        gpio_morse_code(tones, pin_number);
-    }
-
-    #[cfg(not(feature = "gpio"))]
-    pub fn gpio_morse(&self, _message: &str, _dot_duration: u32, _gpio_pin: u8) {
-        error!("Error: GPIO feature is disabled. Cannot play Morse code via GPIO.");
-    }
-
-    #[cfg(not(feature = "gpio"))]
-    pub fn gpio(&self, _message: &str, _dot_duration: u32, _gpio_pin: u8) {
-        error!("Error: GPIO feature is disabled. Cannot perform GPIO operations.");
-    }
-
-    #[cfg(feature = "gpio")]
-    pub fn gpio_gap(&self, dot_duration: u32, pin_number: u8) {
-        let mut pin = rppal::gpio::Gpio::new()
-            .expect("Failed to access GPIO")
-            .get(pin_number)
-            .expect("Failed to get GPIO pin")
-            .into_output();
-        pin.set_low();
-        sleep(Duration::from_millis(dot_duration.into()));
-    }
-
-    #[cfg(not(feature = "gpio"))]
-    pub fn gpio_gap(&self, _dot_duration: u32, _gpio_pin: u8) {
-        error!("Error: GPIO feature is disabled. Cannot perform GPIO gap.");
+impl Default for MorsePlayer {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
