@@ -1134,43 +1134,56 @@ impl SignalEstimator {
         let thresh = noise_floor + 0.5 * (peak_env - noise_floor);
         let key_down: Vec<bool> = env.iter().map(|&e| e > thresh).collect();
 
-        // Narrowband carrier SNR on active frames.
-        let (snr_db, concentration) = if key_down.iter().any(|&k| k) {
-            let mut carrier_sum = 0.0f64;
-            let mut carrier_n = 0usize;
-            let mut sum_in = 0.0f64;
-            let mut sum_win = 0.0f64;
-            for (f, &k) in key_down.iter().enumerate() {
-                if !k {
-                    continue;
-                }
-                let row = &self.frames[f * N_FBIN..(f + 1) * N_FBIN];
-                carrier_sum += env[f];
-                carrier_n += 1;
-                for b in tone_bin.saturating_sub(6)..(tone_bin + 7).min(N_FBIN) {
-                    let p = (row[b] as f64) * (row[b] as f64);
-                    sum_win += p;
-                    if b >= tone_bin.saturating_sub(1) && b <= tone_bin + 1 {
-                        sum_in += p;
-                    }
+        // Per-bin mean *power* over key-down frames only (so the carrier and the
+        // local noise share the same AGC / passband, and key-up silence is
+        // excluded from both).
+        let mut key_p = [0.0f64; N_FBIN];
+        let mut key_n = 0usize;
+        for (f, &k) in key_down.iter().enumerate() {
+            if !k {
+                continue;
+            }
+            let row = &self.frames[f * N_FBIN..(f + 1) * N_FBIN];
+            for (b, &m) in row.iter().enumerate() {
+                let p = (m as f64) * (m as f64);
+                key_p[b] += p;
+            }
+            key_n += 1;
+        }
+
+        let (snr_db, concentration) = if key_n > 0 {
+            for b in key_p.iter_mut() {
+                *b /= key_n as f64;
+            }
+
+            // Standard 100 Hz narrowband CW SNR (key-down frames only).
+            let lo = tone_bin.saturating_sub(1);
+            let hi = (tone_bin + 2).min(N_FBIN);
+            let p_sig: f64 = (lo..hi).map(|b| key_p[b]).sum();
+
+            // Local passband noise per bin: neighbor bins c-6..=c-3 and
+            // c+3..=c+6 (inside the CW filter passband, not the stopband).
+            let mut nb: Vec<f64> = Vec::with_capacity(8);
+            for b in tone_bin.saturating_sub(6)..tone_bin.saturating_sub(2) {
+                nb.push(key_p[b]);
+            }
+            for b in (tone_bin + 3)..(tone_bin + 7) {
+                if b < N_FBIN {
+                    nb.push(key_p[b]);
                 }
             }
-            let carrier = carrier_sum / carrier_n as f64;
+            let p_noise_bin = if nb.is_empty() { 0.0 } else { median_f64(&nb) };
+            let p_noise_100hz = p_noise_bin * 8.0;
+            let p_signal_net = (p_sig - 3.0 * p_noise_bin).max(1e-12);
+            let snr = (10.0 * (p_signal_net / p_noise_100hz.max(1e-12)).log10()).clamp(-10.0, 50.0);
 
-            // Local narrowband noise = median magnitude outside ±2 bins of the
-            // carrier, over all frames.
-            let mut noise_vals = Vec::with_capacity(n_frames * (N_FBIN - 5).max(1));
-            for f in 0..n_frames {
-                let row = &self.frames[f * N_FBIN..(f + 1) * N_FBIN];
-                for (b, &m) in row.iter().enumerate() {
-                    if b + 2 < tone_bin || b > tone_bin + 2 {
-                        noise_vals.push(m as f64);
-                    }
-                }
-            }
-            let noise = median_f64(&noise_vals).max(1e-9);
-            let snr = 20.0 * (carrier / noise).log10();
-
+            // Spectral concentration: 3-bin power / local 13-bin power.
+            let sum_in: f64 = (tone_bin.saturating_sub(1)..(tone_bin + 2).min(N_FBIN))
+                .map(|b| key_p[b])
+                .sum();
+            let sum_win: f64 = (tone_bin.saturating_sub(6)..(tone_bin + 7).min(N_FBIN))
+                .map(|b| key_p[b])
+                .sum();
             let conc = if sum_win > 0.0 {
                 (sum_in / sum_win).clamp(0.0, 1.0) as f32
             } else {
@@ -1281,23 +1294,23 @@ fn rst_readability(conf: f32) -> char {
     }
 }
 
-/// `S` (strength) from narrowband SNR (dB).
+/// `S` (strength) from 100 Hz narrowband CW SNR (dB).
 fn rst_strength(snr_db: f32) -> char {
-    if snr_db >= 20.0 {
+    if snr_db >= 19.0 {
         '9'
-    } else if snr_db >= 16.0 {
+    } else if snr_db >= 15.0 {
         '8'
-    } else if snr_db >= 13.0 {
+    } else if snr_db >= 12.0 {
         '7'
-    } else if snr_db >= 10.0 {
+    } else if snr_db >= 9.0 {
         '6'
-    } else if snr_db >= 7.0 {
+    } else if snr_db >= 6.0 {
         '5'
-    } else if snr_db >= 4.0 {
+    } else if snr_db >= 3.0 {
         '4'
     } else if snr_db >= 0.0 {
         '3'
-    } else if snr_db >= -4.0 {
+    } else if snr_db >= -3.0 {
         '2'
     } else {
         '1'
@@ -1328,11 +1341,12 @@ fn make_rst(conf: Option<f32>, snr: Option<f32>, concentration: Option<f32>) -> 
 
 /// Peak narrowband local contrast (dB) of a raw magnitude spectrogram.
 ///
-/// The spectrogram is first averaged across time so random broadband noise
-/// fluctuations cancel out, then the magnitude of the strongest bin is compared
-/// to the median of its *local* neighbours (bins within ±6, excluding ±2).  A
-/// flat (broadband) or gently-sloped (narrowband 250–500 Hz filter hump) noise
-/// floor stays at ≈ 0 dB while a 1–3 bin CW carrier stands out cleanly.
+/// A short ~0.6 s sliding sub-window (40 frames, 10-frame hop) is averaged in
+/// power, and its strongest bin's power is compared to the median power of its
+/// *local* neighbours (bins within ±6, excluding ±2) taken from the *full
+/// window* time-average — a stable noise floor.  The maximum across sub-windows
+/// is returned, so a brief 0.4 s reply inside a longer window still stands out,
+/// while flat broadband or narrowband-filter noise stays below the gate.
 #[allow(clippy::needless_range_loop)]
 fn peak_narrowband_snr_db(mag: &[f32]) -> f32 {
     let n_frames = mag.len() / N_FBIN;
@@ -1340,30 +1354,61 @@ fn peak_narrowband_snr_db(mag: &[f32]) -> f32 {
         return f32::NEG_INFINITY;
     }
 
-    let mut bin_mean = [0.0f64; N_FBIN];
+    // Stable full-window time-averaged power spectrum (noise floor reference).
+    let mut full_p = [0.0f64; N_FBIN];
     for f in 0..n_frames {
         let row = &mag[f * N_FBIN..(f + 1) * N_FBIN];
         for (b, &m) in row.iter().enumerate() {
-            bin_mean[b] += m as f64;
+            let p = (m as f64) * (m as f64);
+            full_p[b] += p;
         }
     }
-    for b in bin_mean.iter_mut() {
+    for b in full_p.iter_mut() {
         *b /= n_frames as f64;
     }
 
-    let peak_bin = argmax_f64(&bin_mean);
-    let mut neighbors = Vec::with_capacity(8);
-    for b in peak_bin.saturating_sub(6)..(peak_bin + 7).min(N_FBIN) {
-        if b + 2 < peak_bin || b > peak_bin + 2 {
-            neighbors.push(bin_mean[b]);
+    const SUBWIN: usize = 40; // ~0.6 s (still short enough for a 0.4 s reply)
+    const HOP_WIN: usize = 10;
+
+    let mut best_db = f32::NEG_INFINITY;
+    let mut start = 0usize;
+    while start < n_frames {
+        let end = (start + SUBWIN).min(n_frames);
+        let count = end - start;
+
+        let mut sub_p = [0.0f64; N_FBIN];
+        for f in start..end {
+            let row = &mag[f * N_FBIN..(f + 1) * N_FBIN];
+            for (b, &m) in row.iter().enumerate() {
+                let p = (m as f64) * (m as f64);
+                sub_p[b] += p;
+            }
         }
+        for b in sub_p.iter_mut() {
+            *b /= count as f64;
+        }
+
+        let peak_bin = argmax_f64(&sub_p);
+        let mut neighbors = Vec::with_capacity(8);
+        for b in peak_bin.saturating_sub(6)..(peak_bin + 7).min(N_FBIN) {
+            if b + 2 < peak_bin || b > peak_bin + 2 {
+                neighbors.push(full_p[b]);
+            }
+        }
+        if !neighbors.is_empty() {
+            let med = median_f64(&neighbors).max(1e-12);
+            let db = 10.0 * (sub_p[peak_bin] / med).log10();
+            if db as f32 > best_db {
+                best_db = db as f32;
+            }
+        }
+
+        if end >= n_frames {
+            break;
+        }
+        start += HOP_WIN;
     }
-    if neighbors.is_empty() {
-        return f32::NEG_INFINITY;
-    }
-    let med = median_f64(&neighbors).max(1e-9);
-    let ratio_db = 20.0 * (bin_mean[peak_bin] / med).log10();
-    ratio_db as f32
+    best_db
 }
 
 /// Incremental sliding-window decoder for live audio.
@@ -1574,8 +1619,9 @@ impl StreamingCwDecoder {
         let isolated = self.cfg.min_confidence > 0.0
             && p.blank_before_s >= 2.5
             && self.blank_run_s >= 2.5;
-        if isolated && p.confidence < 0.75 {
-            // Suppress the isolated low-confidence character.
+        let floor = self.cfg.min_confidence.max(0.55);
+        if isolated && p.confidence < floor {
+            // Suppress the isolated weak/uncertain character only.
             String::new()
         } else {
             self.emit_token(p.index, p.confidence)
@@ -2228,6 +2274,23 @@ mod tests {
         dec2.commit_region(&region2);
         dec2.flush();
         assert_eq!(dec2.committed_text(), "A", "high-confidence char must pass");
+
+        // A normal-confidence standalone "K" (0.65, above the 0.55 floor) passes.
+        let mut dec3 = test_decoder(DecoderConfig::default());
+        let mut tokens3 = vec![0usize; 84];
+        tokens3.push(2);
+        tokens3.extend(vec![0usize; 84]);
+        let mut region3 = vec![-100.0f32; tokens3.len() * n];
+        for (i, &t) in tokens3.iter().enumerate() {
+            region3[i * n + t] = if t == 2 { -0.4308 } else { 0.0 };
+        }
+        dec3.commit_region(&region3);
+        dec3.flush();
+        assert_eq!(
+            dec3.committed_text(),
+            "A",
+            "standalone char at 0.65 confidence must pass"
+        );
     }
 
     #[test]
@@ -2236,17 +2299,13 @@ mod tests {
         let cfg = DecoderConfig::default();
         let n = (8.0 * SR as f32) as usize;
 
-        let mut state = 0x1234_5678u32;
-        let mut next = || {
-            state ^= state << 13;
-            state ^= state >> 17;
-            state ^= state << 5;
-            (state as f32 / u32::MAX as f32) * 2.0 - 1.0
-        };
-        let white: Vec<f32> = (0..n).map(|_| next()).collect();
+        use rand::rngs::StdRng;
+        use rand::{Rng, SeedableRng};
+        let mut rng = StdRng::seed_from_u64(0x1234_5678);
+        let white: Vec<f32> = (0..n).map(|_| rng.gen_range(-1.0f32..1.0f32)).collect();
 
         // Narrowband 250–500 Hz noise hump.
-        let mut bp = crate::filter::BandpassFilter::new(5, 375.0, 250.0, SR as f64).unwrap();
+        let mut bp = crate::filter::BandpassFilter::new(2, 375.0, 250.0, SR as f64).unwrap();
         let white_f64: Vec<f64> = white.iter().map(|&x| x as f64).collect();
         let narrow: Vec<f32> = bp
             .apply(&white_f64)
@@ -2275,5 +2334,75 @@ mod tests {
                 "{name} did not skip forward passes"
             );
         }
+    }
+
+    #[test]
+    fn snr_db_calibration_across_levels() {
+        // Synthetic raw magnitude frames: a single carrier bin (40) at
+        // `carrier_mag` over a unit noise floor, 50% key-down duty.  With one
+        // carrier bin, snr_db == 10*log10((M_c^2 - 1) / 8).
+        fn synth_frames(carrier_mag: f32, n_key_down: usize, n_key_up: usize) -> Vec<f32> {
+            let total = n_key_down + n_key_up;
+            let mut mag = vec![1.0f32; total * N_FBIN];
+            for f in 0..n_key_down {
+                mag[f * N_FBIN + 40] = carrier_mag;
+            }
+            mag
+        }
+
+        for (target_db, expected_s) in [(0.0f64, '3'), (10.0f64, '6'), (30.0f64, '9')] {
+            let mc_sq = 1.0 + 8.0 * 10f64.powf(target_db / 10.0);
+            let carrier_mag = mc_sq.sqrt() as f32;
+            let mut est = SignalEstimator::new();
+            est.push(&synth_frames(carrier_mag, 60, 60));
+            let m = est.estimate(Some(0.9));
+            let snr = m.snr_db.expect("snr_db") as f64;
+            assert!(
+                (snr - target_db).abs() < 1.0,
+                "snr {snr} not near {target_db} dB"
+            );
+            let s = m.rst.as_deref().unwrap().chars().nth(1).unwrap();
+            assert_eq!(s, expected_s, "S={s} for ~{target_db} dB");
+        }
+    }
+
+    #[test]
+    fn rst_strength_mapping() {
+        for (db, s) in [
+            (19.0, '9'),
+            (15.0, '8'),
+            (12.0, '7'),
+            (9.0, '6'),
+            (6.0, '5'),
+            (3.0, '4'),
+            (0.0, '3'),
+            (-3.0, '2'),
+            (-4.0, '1'),
+        ] {
+            assert_eq!(rst_strength(db), s, "rst_strength({db})");
+        }
+    }
+
+    #[test]
+    fn quiet_gate_short_burst_passes() {
+        // 6 s (396 frames) of unit noise, with a 0.4 s (~27 frame) carrier burst
+        // at bin 40.  The short sliding sub-window must see the burst.
+        let n_frames = 396;
+        let mut mag = vec![1.0f32; n_frames * N_FBIN];
+        let burst_start = 200usize;
+        let burst_len = 27usize;
+        for f in burst_start..(burst_start + burst_len).min(n_frames) {
+            mag[f * N_FBIN + 40] = 9.0;
+        }
+        assert!(
+            peak_narrowband_snr_db(&mag) >= 4.0,
+            "short burst must pass the gate"
+        );
+
+        let noise = vec![1.0f32; n_frames * N_FBIN];
+        assert!(
+            peak_narrowband_snr_db(&noise) < 4.0,
+            "flat noise must fail the gate"
+        );
     }
 }
