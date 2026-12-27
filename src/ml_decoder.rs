@@ -1412,6 +1412,81 @@ fn peak_narrowband_snr_db(mag: &[f32]) -> f32 {
     best_db
 }
 
+/// Put the first character of a window where its signal starts.
+///
+/// The model marks every character close to where its keying begins, except the
+/// first of a window: that one it marks at the window's very first frame,
+/// however much silence or noise comes before the signal.  In a sliding window
+/// that frame lies in the left guard, whose tokens are discarded as already
+/// committed, so the first character of a transmission that followed a few
+/// seconds of quiet was lost ("QRL?" came out as "RL?").  This moves the token
+/// to the first key-down in the window.  Where the window opens in the middle
+/// of a transmission that is the window's start, and nothing moves.
+fn place_first_token(logp: &mut [f32], raw_mag: &[f32], n_classes: usize) {
+    let rows = logp.len() / n_classes;
+    let tok_at = |logp: &[f32], i: usize| argmax_step(&logp[i * n_classes..(i + 1) * n_classes]).0;
+    if rows == 0 {
+        return;
+    }
+    let tok = tok_at(logp, 0);
+    if tok == 0 || tok == 1 {
+        return;
+    }
+    let run = (1..rows)
+        .find(|&i| tok_at(logp, i) != tok)
+        .unwrap_or(rows);
+    // It stays before the next character, with a blank between them.
+    let next = (run..rows).find(|&i| tok_at(logp, i) != 0).unwrap_or(rows);
+    let Some(onset) = first_key_down(raw_mag) else {
+        return;
+    };
+    // One output frame is two spectrogram frames.
+    let target = (onset / 2).min(next.saturating_sub(2));
+    if target < run {
+        return;
+    }
+    let row = logp[..n_classes].to_vec();
+    for i in 0..run {
+        let r = &mut logp[i * n_classes..(i + 1) * n_classes];
+        r.fill(f32::NEG_INFINITY);
+        r[0] = 0.0;
+    }
+    logp[target * n_classes..(target + 1) * n_classes].copy_from_slice(&row);
+}
+
+/// First spectrogram frame with the key down: where the strongest tone first
+/// rises, for three frames (45 ms) on average, over the level halfway (in dB)
+/// between its quiet and its loud frames.  None if it has no such contrast.
+fn first_key_down(mag: &[f32]) -> Option<usize> {
+    let n_frames = mag.len() / N_FBIN;
+    if n_frames < 3 {
+        return None;
+    }
+    let mut power = [0.0f64; N_FBIN];
+    for row in mag.chunks_exact(N_FBIN) {
+        for (p, &m) in power.iter_mut().zip(row) {
+            *p += (m as f64) * (m as f64);
+        }
+    }
+    let bin = argmax_f64(&power);
+    let (lo, hi) = (bin.saturating_sub(1), (bin + 2).min(N_FBIN));
+    let env: Vec<f64> = mag
+        .chunks_exact(N_FBIN)
+        .map(|row| row[lo..hi].iter().map(|&m| (m as f64) * (m as f64)).sum())
+        .collect();
+    let smooth: Vec<f64> = env.windows(3).map(|w| w.iter().sum::<f64>() / 3.0).collect();
+    let mut sorted = smooth.clone();
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    let loud = sorted[(sorted.len() - 1) * 98 / 100];
+    // Keying gaps can be digitally silent: 40 dB of range is plenty.
+    let quiet = sorted[(sorted.len() - 1) / 10].max(loud * 1e-4);
+    if loud < quiet * 4.0 {
+        return None;
+    }
+    let threshold = (quiet * loud).sqrt();
+    smooth.iter().position(|&p| p >= threshold)
+}
+
 /// Incremental sliding-window decoder for live audio.
 ///
 /// Audio is pushed at its native sample rate (any rate; multi-channel input is
@@ -1584,12 +1659,15 @@ impl StreamingCwDecoder {
 
         let feat = normalize_mag(&raw_mag);
         match self.model.forward_spectrogram(&feat) {
-            Ok((tp2, logp)) => WindowOut {
-                tp: tp2,
-                logp,
-                raw_mag,
-                skipped: false,
-            },
+            Ok((tp2, mut logp)) => {
+                place_first_token(&mut logp, &raw_mag, self.model.n_classes());
+                WindowOut {
+                    tp: tp2,
+                    logp,
+                    raw_mag,
+                    skipped: false,
+                }
+            }
             Err(e) => {
                 log::warn!("forward pass failed: {e:#}");
                 WindowOut {
@@ -2046,6 +2124,55 @@ mod tests {
     /// (a) The first audio must NOT be dropped: for a clip shorter than a full
     /// window, streaming decode is a single window with `t0 = 0`, so it is
     /// bit-identical to a straight forward pass over the whole clip.
+    /// `text` keyed at 20 WPM on 600 Hz, after `lead_s` of quiet noise.
+    fn keyed(text: &[&str], lead_s: f32) -> Vec<f32> {
+        let mut noise = 1u32;
+        let mut pcm = Vec::new();
+        let mut put = |on: bool, seconds: f32| {
+            for _ in 0..(seconds * SR as f32) as usize {
+                noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let hiss = 0.01 * (noise as f32 / u32::MAX as f32 - 0.5);
+                let t = pcm.len() as f32 / SR as f32;
+                let tone = 0.1 * (2.0 * std::f32::consts::PI * 600.0 * t).sin();
+                pcm.push(hiss + if on { tone } else { 0.0 });
+            }
+        };
+        put(false, lead_s);
+        for character in text {
+            for element in character.chars() {
+                put(true, if element == '-' { 0.18 } else { 0.06 });
+                put(false, 0.06);
+            }
+            put(false, 0.12);
+        }
+        put(false, 5.0);
+        pcm
+    }
+
+    #[test]
+    fn first_character_after_quiet_is_kept() {
+        // Q R L ?, starting at different places in the sliding window
+        let model = Arc::new(CwModel::embedded().unwrap());
+        let qrl = ["--.-", ".-.", ".-..", "..--.."];
+        for lead_s in [0.3, 3.0, 4.5, 6.0, 7.0, 8.0, 9.5, 11.0] {
+            let mut dec = StreamingCwDecoder::with_config(
+                Arc::clone(&model),
+                SR as f32,
+                6.0,
+                1.2,
+                0.4,
+                DecoderConfig { no_preview: true, ..Default::default() },
+            )
+            .unwrap();
+            let mut text = String::new();
+            for chunk in keyed(&qrl, lead_s).chunks(320) {
+                text.push_str(&dec.push_audio(chunk).committed);
+            }
+            text.push_str(&dec.flush().0);
+            assert_eq!(text.trim(), "QRL?", "after {lead_s} s of quiet");
+        }
+    }
+
     #[test]
     fn streaming_no_head_drop() {
         let model = parity_model();
