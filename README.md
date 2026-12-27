@@ -194,6 +194,68 @@ You can test the decoder by running `code-smore send` in another
 terminal and watch it copy you, or by decoding one of the included
 [sample recordings](sample/).
 
+### Machine-readable JSON output (`receive --json`)
+
+`receive --json` emits one compact JSON object per line (NDJSON) to
+stdout, flushed immediately.  Each event carries the audio-clock time
+`t` (seconds), the decoded text (`preview` or `committed`), and — when
+available — the RST signal report plus its estimators:
+
+```
+$ code-smore receive --file sample/paddle-sample-20wpm.flac --json
+{"t":6.0,"preview":"HE ","confidence":0.98,"tone_hz":660.5,"snr_db":81.9,"wpm":20,"rst":"599"}
+{"t":7.2,"committed":"HE ","confidence":0.98,"tone_hz":660.5,"snr_db":81.9,"wpm":20,"rst":"599"}
+...
+{"t":54.5,"end":true,"confidence":0.98,"tone_hz":660.5,"snr_db":81.9,"wpm":20,"rst":"599"}
+```
+
+* `tone_hz` — peak carrier frequency in Hz (refined with 3-point
+  parabolic interpolation).
+* `snr_db` — narrowband carrier SNR in dB.
+* `wpm` — keying speed estimated from key-down pulse durations.
+* `rst` — three-character RST report: `R` (readability) from mean CTC
+  confidence, `S` (strength) from `snr_db`, `T` (tone) from spectral
+  concentration.
+
+Fields are omitted cleanly when not yet known (no `null` clutter), and
+`Sample rate:`/`Channels:`/`Duration:` are logged to stderr (not stdout)
+so the NDJSON stream stays 100% clean.
+
+### Reading audio from standard input
+
+Both `receive --stdin` and `receive --file -` stream audio from stdin
+(a RIFF/WAV stream, or raw PCM):
+
+```
+## Pipe a WAV stream (unknown-length RIFF header) into the decoder:
+ffmpeg -v error -i sample/paddle-sample-20wpm.flac -f wav - | \
+  code-smore receive --file - --json
+
+## Raw 16-bit little-endian PCM at 48 kHz, mono:
+cat recording.s16le | code-smore receive --stdin --stdin-format s16le --stdin-rate 48000
+
+## Raw 32-bit float PCM:
+cat recording.f32le | code-smore receive --stdin --stdin-format f32le
+```
+
+`--stdin-format` accepts `auto` (default), `wav`, `s16le`, or `f32le`;
+`--stdin-rate` (default `48000`) and `--stdin-channels` (default `1`)
+describe raw PCM.  The streaming WAV reader handles unknown-length
+(`0xFFFFFFFF` / `0`) RIFF/data chunks, skips `LIST`/`JUNK` chunks, and
+downmixes 8/16/24/32-bit integer or 32-bit float audio to mono.
+
+### Tuning the ML decoder
+
+* `--min-confidence <0.0..1.0>` (default `0.35`) drops CTC tokens below
+  that peak-frame probability; `0.0` disables the gate.
+* `--min-snr-db <DB>` (default `4.0`) skips the neural forward pass when
+  the band's spectral peakedness is below that threshold — near-zero CPU
+  on an empty band; `<= 0.0` disables the skip.
+* `--idle-timeout <SEC>` (default `3.0`) is the audio-clock silence after
+  which a transmission is considered ended (independent of `--dot`).
+* `--no-preview` skips the intermediate 0.4 s preview forward passes,
+  reducing CPU when live previews are not needed.
+
 ## Enable optional features
 
 This crate offers the following optional Cargo feature flags:

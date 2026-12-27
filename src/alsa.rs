@@ -1,6 +1,6 @@
 use crate::{
     fft::compute_fft_magnitude, fft::hann_window, message::Message, ml_decoder::CwModel,
-    ml_decoder::StreamingCwDecoder, morse::text_to_morse,
+    morse::text_to_morse, receive, receive::ReceiveOptions, receive::ReceiveSink,
 };
 use alsa::pcm::{Access, Format, HwParams, State};
 use alsa::{Direction, PCM};
@@ -8,7 +8,6 @@ use morse_codec::decoder::Decoder;
 use regex::Regex;
 use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, Instant};
 
 const DEBOUNCE_MS: u32 = 15;
 
@@ -22,8 +21,8 @@ pub fn listen_with_alsa(
     _bandwidth: f32,
     threshold: f32,
     dot_duration: u32,
-    output_morse: bool,
     model: Option<Arc<CwModel>>,
+    opts: &ReceiveOptions,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let pcm = PCM::new(device_name, Direction::Capture, false)?;
 
@@ -34,12 +33,11 @@ pub fn listen_with_alsa(
         hwp.set_format(Format::s16())?;
         hwp.set_access(Access::RWInterleaved)?;
         pcm.hw_params(&hwp)?;
-        // Use the *actual* negotiated ALSA sample rate, not a hardcoded 44100.
         hwp.get_rate()?
     };
 
     if let Some(model) = &model {
-        return listen_ml(&pcm, model, negotiated_rate, dot_duration, output_morse);
+        return listen_ml(&pcm, model, negotiated_rate, opts);
     }
 
     listen_legacy(
@@ -48,41 +46,28 @@ pub fn listen_with_alsa(
         tone_freq,
         threshold,
         dot_duration,
-        output_morse,
+        opts.morse,
     )
 }
 
-/// Emit a finalised message to stdout.
-fn emit_final(pending: &mut String, output_morse: bool) {
-    let msg = pending.trim().to_string();
-    if msg.is_empty() {
-        return;
-    }
-    let content = if output_morse {
-        text_to_morse(&msg)
-    } else {
-        msg
-    };
-    println!("{}", content);
-    pending.clear();
-}
-
 /// ML decoder capture loop: resample (internally) to 3200 Hz and stream through
-/// `StreamingCwDecoder`, printing finalised messages to stdout.
+/// `StreamingCwDecoder`, emitting committed text/morse/JSON to stdout.  Message
+/// ends are signalled by the decoder's audio-clock idle timeout (not a
+/// wall-clock timer).
 fn listen_ml(
     pcm: &PCM,
     model: &Arc<CwModel>,
     sample_rate: u32,
-    dot_duration: u32,
-    output_morse: bool,
+    opts: &ReceiveOptions,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let io = pcm.io_i16()?;
     let window_size = 1024;
     let mut read_buffer = vec![0i16; window_size];
 
-    let mut decoder = StreamingCwDecoder::new(Arc::clone(model), sample_rate as f32)?;
-    let mut pending = String::new();
-    let mut last_new_text = Option::<Instant>::None;
+    let mut decoder = receive::build_decoder(model, sample_rate as f32, opts)?;
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+    let mut sink = ReceiveSink::new(&mut out, opts);
 
     loop {
         match io.readi(&mut read_buffer) {
@@ -92,21 +77,7 @@ fn listen_ml(
                     .map(|&s| s as f32 / 32768.0)
                     .collect();
                 let update = decoder.push_audio(&f32_samples);
-
-                if !update.committed.is_empty() {
-                    pending.push_str(&update.committed);
-                    last_new_text = Some(Instant::now());
-                }
-
-                // Finalise the pending message after an idle gap (like the
-                // legacy 20*dot_duration message-end timeout).
-                if let Some(t0) = last_new_text
-                    && !pending.trim().is_empty()
-                    && t0.elapsed() >= Duration::from_millis(20 * dot_duration as u64)
-                {
-                    emit_final(&mut pending, output_morse);
-                    last_new_text = None;
-                }
+                sink.on_update(&decoder, &update)?;
             }
             Err(_err) if pcm.state() == State::XRun => {
                 log::warn!("Overrun detected");

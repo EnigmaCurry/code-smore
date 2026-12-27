@@ -7,6 +7,8 @@ use crate::ml_decoder::{CwModel, StreamingCwDecoder};
 #[allow(unused_imports)]
 use crate::morse::text_to_morse;
 #[allow(unused_imports)]
+use crate::receive::{self, ReceiveOptions, ReceiveSink};
+#[allow(unused_imports)]
 use crate::resampler::downmix_to_mono;
 #[cfg(target_os = "linux")]
 #[cfg(feature = "pipewire")]
@@ -91,8 +93,8 @@ pub fn listen(
     _bandwidth: f32,
     _threshold: f32,
     _dot_duration: u32,
-    _output_morse: bool,
     _model: Option<Arc<CwModel>>,
+    _opts: &ReceiveOptions,
 ) -> Result<(), std::io::Error> {
     error!("listen feature not implemented on windows");
     return Ok(());
@@ -105,8 +107,8 @@ pub fn listen(
     _bandwidth: f32,
     _threshold: f32,
     _dot_duration: u32,
-    _output_morse: bool,
     _model: Option<Arc<CwModel>>,
+    _opts: &ReceiveOptions,
 ) -> Result<(), std::io::Error> {
     error!("'pipewire' feature is disabled in the Cargo build. Program cannot receive audio.");
     Ok(())
@@ -119,8 +121,8 @@ pub fn listen(
     bandwidth: f32,
     threshold: f32,
     dot_duration: u32,
-    output_morse: bool,
     model: Option<Arc<CwModel>>,
+    opts: &ReceiveOptions,
 ) -> Result<(), pipewire::Error> {
     use std::sync::mpsc;
 
@@ -254,7 +256,7 @@ pub fn listen(
                                     timestamp: timestamp.clone(),
                                     content: msg.clone(),
                                 };
-                                if output_morse {
+                                if opts.morse {
                                     m.content = text_to_morse(&m.content);
                                 }
                                 println!("[{}] > {}", m.timestamp, m.content);
@@ -274,12 +276,16 @@ pub fn listen(
     // Spawn the non-RT ML decoder thread.
     if let Some(model) = model {
         let model = Arc::clone(&model);
+        let opts = opts.clone();
         std::thread::spawn(move || {
+            let stdout = std::io::stdout();
+            let mut out = stdout.lock();
+            let mut sink = ReceiveSink::new(&mut out, &opts);
             let mut dec: Option<StreamingCwDecoder> = None;
             let mut rate = 0u32;
             while let Ok(msg) = rx.recv() {
                 if dec.is_none() || rate != msg.rate {
-                    match StreamingCwDecoder::new(Arc::clone(&model), msg.rate as f32) {
+                    match receive::build_decoder(&model, msg.rate as f32, &opts) {
                         Ok(d) => {
                             rate = msg.rate;
                             dec = Some(d);
@@ -292,21 +298,17 @@ pub fn listen(
                 }
                 if let Some(d) = dec.as_mut() {
                     let update = d.push_audio(&msg.mono);
-                    if !update.committed.trim().is_empty() {
-                        print!("{}", update.committed);
-                        use std::io::Write;
-                        let _ = std::io::stdout().flush();
+                    if let Err(e) = sink.on_update(d, &update) {
+                        error!("receive output failed: {e}");
+                        break;
                     }
                 }
             }
             if let Some(mut d) = dec {
-                let tail = d.flush();
-                if !tail.trim().is_empty() {
-                    print!("{}", tail);
-                    use std::io::Write;
-                    let _ = std::io::stdout().flush();
+                let (tail, tail_conf, end) = d.flush();
+                if let Err(e) = sink.finish(&d, &tail, tail_conf, end) {
+                    error!("receive output failed: {e}");
                 }
-                println!();
             }
         });
     }

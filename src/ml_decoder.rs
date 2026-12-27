@@ -47,6 +47,12 @@ pub const C_OUT: usize = 64;
 pub const FC_IN: usize = C_OUT * F_OUT; // 576
 /// One model output time step == 2 * HOP == 96 input samples (30 ms).
 pub const OUT_HOP: usize = HOP * 2;
+/// Duration of one model output time step, in seconds (30 ms).
+pub const OUT_FRAME_S: f32 = OUT_HOP as f32 / SR as f32;
+/// Duration of one spectrogram frame (15 ms).
+pub const FRAME_S: f32 = HOP as f32 / SR as f32;
+/// Linear frequency resolution of the spectrogram bins (12.5 Hz/bin).
+pub const BIN_HZ: f32 = SR as f32 / N_FFT as f32;
 
 /// The 45-entry vocabulary, index 0 == `<blank>` (CTC blank).
 pub const VOCAB: [&str; N_CLASSES] = [
@@ -180,8 +186,10 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// Expected tensor shapes, in the canonical export order (see `FORMAT.md` §2).
-const EXPECTED_TENSORS: [(&str, &[usize]); EXPECTED_TENSOR_COUNT] = [
+/// Fixed tensor shapes (everything except the classifier head), in the canonical
+/// export order (see `FORMAT.md` §2).  `head.weight` / `head.bias` are resolved
+/// dynamically from the header `vocab_len` (45 or 46 classes).
+const EXPECTED_TENSORS: [(&str, &[usize]); EXPECTED_TENSOR_COUNT - 2] = [
     ("conv1.weight", &[24, 1, 3, 3]),
     ("conv1.bias", &[24]),
     ("conv2.weight", &[48, 24, 3, 3]),
@@ -208,15 +216,29 @@ const EXPECTED_TENSORS: [(&str, &[usize]); EXPECTED_TENSOR_COUNT] = [
     ("gru.weight_hh_l1_reverse", &[GATE_DIM, HIDDEN]),
     ("gru.bias_ih_l1_reverse", &[GATE_DIM]),
     ("gru.bias_hh_l1_reverse", &[GATE_DIM]),
-    ("head.weight", &[N_CLASSES, 192]),
-    ("head.bias", &[N_CLASSES]),
 ];
+
+/// Build the full expected tensor table for a given classifier width
+/// (`vocab_len`), interleaving the two head tensors at their canonical positions
+/// (indices 26 and 27).
+fn expected_tensor_shapes(vocab_len: usize) -> Vec<(&'static str, Vec<usize>)> {
+    let mut out: Vec<(&'static str, Vec<usize>)> =
+        EXPECTED_TENSORS.iter().map(|(n, s)| (*n, s.to_vec())).collect();
+    out.push(("head.weight", vec![vocab_len, 2 * HIDDEN]));
+    out.push(("head.bias", vec![vocab_len]));
+    out
+}
 
 /// The parsed + validated model.
 pub struct CwModel {
     tensors: Vec<Tensor>,
     fft: Arc<dyn Fft<f32>>,
     hann: Vec<f32>,
+    /// Classifier width == number of vocabulary entries (45 for the embedded
+    /// model, 46 for the upcoming `"R~"` model).
+    n_classes: usize,
+    /// Vocabulary entries in index order; index 0 is the CTC `<blank>`.
+    vocab: Vec<String>,
 }
 
 impl CwModel {
@@ -257,22 +279,25 @@ impl CwModel {
         expect(hop, HOP as u32, "hop")?;
         expect(f_bin_start, F_BIN_START as u32, "f_bin_start")?;
         expect(f_bin_end, F_BIN_END as u32, "f_bin_end")?;
-        expect(vocab_len, N_CLASSES as u32, "vocab_len")?;
+        if vocab_len < 2 {
+            bail!("header mismatch: vocab_len={vocab_len}, expected >= 2");
+        }
         expect(hidden, HIDDEN as u32, "hidden")?;
         expect(gru_layers, GRU_LAYERS as u32, "gru_layers")?;
+        let vocab_len = vocab_len as usize;
 
         let vocab_count = r.u32()?;
-        if vocab_count as usize != N_CLASSES {
-            bail!("vocab_count={vocab_count}, expected {N_CLASSES}");
+        if vocab_count as usize != vocab_len {
+            bail!("vocab_count={vocab_count}, expected {vocab_len}");
         }
-        for (i, &expected) in VOCAB.iter().enumerate() {
+        let mut vocab = Vec::with_capacity(vocab_len);
+        for i in 0..vocab_len {
             let len = r.u32()? as usize;
             let text = r.take(len)?;
             let text = std::str::from_utf8(text)
-                .with_context(|| format!("vocab[{i}] is not valid UTF-8"))?;
-            if text != expected {
-                bail!("vocab[{i}] = {text:?}, expected {expected:?}");
-            }
+                .with_context(|| format!("vocab[{i}] is not valid UTF-8"))?
+                .to_string();
+            vocab.push(text);
         }
 
         let tensor_count = r.u32()? as usize;
@@ -280,8 +305,9 @@ impl CwModel {
             bail!("tensor_count={tensor_count}, expected {EXPECTED_TENSOR_COUNT}");
         }
 
+        let expected_tensors = expected_tensor_shapes(vocab_len);
         let mut tensors = Vec::with_capacity(tensor_count);
-        for (i, (exp_name, exp_shape)) in EXPECTED_TENSORS.iter().enumerate() {
+        for (i, (exp_name, exp_shape)) in expected_tensors.iter().enumerate() {
             let name_len = r.u32()? as usize;
             let name = std::str::from_utf8(r.take(name_len)?)
                 .with_context(|| format!("tensor[{i}] name is not valid UTF-8"))?
@@ -310,7 +336,7 @@ impl CwModel {
             if name != *exp_name {
                 bail!("tensor[{i}] name {name:?}, expected {exp_name:?}");
             }
-            if shape != *exp_shape {
+            if shape.as_slice() != exp_shape.as_slice() {
                 bail!("tensor[{i}] {name:?}: shape {shape:?}, expected {exp_shape:?}");
             }
             let expect_nbytes = nelem
@@ -357,6 +383,8 @@ impl CwModel {
             tensors,
             fft: FftPlanner::new().plan_fft_forward(N_FFT),
             hann: hann_window(),
+            n_classes: vocab_len,
+            vocab,
         })
     }
 
@@ -372,6 +400,22 @@ impl CwModel {
         Self::from_bytes(EMBEDDED_MODEL_BYTES)
     }
 
+    /// Classifier width (== vocabulary length).
+    pub fn n_classes(&self) -> usize {
+        self.n_classes
+    }
+
+    /// Vocabulary entries in index order (index 0 == CTC blank).
+    pub fn vocab(&self) -> &[String] {
+        &self.vocab
+    }
+
+    /// Map a token index to its vocabulary text (empty for out-of-range).
+    #[inline]
+    pub fn token_text(&self, idx: usize) -> &str {
+        self.vocab.get(idx).map(String::as_str).unwrap_or("")
+    }
+
     // ----------------------------------------------------------------------- //
     // Front-end
     // ----------------------------------------------------------------------- //
@@ -379,7 +423,14 @@ impl CwModel {
     /// Compute the canonical spectrogram `feat` of shape `(T, 72)`, returned
     /// row-major flattened.  Returns `(T, feat)`.
     pub fn compute_spectrogram(&self, pcm: &[f32]) -> (usize, Vec<f32>) {
-        compute_spectrogram_impl(pcm, self.fft.as_ref(), &self.hann)
+        let (t, mag) = raw_magnitudes(pcm, self.fft.as_ref(), &self.hann);
+        (t, normalize_mag(&mag))
+    }
+
+    /// Compute the *raw* (unnormalised) magnitude spectrogram `(T, 72)`.
+    /// Used by the narrowband SNR gate and the signal-metrics estimator.
+    pub fn compute_spectrogram_magnitudes(&self, pcm: &[f32]) -> (usize, Vec<f32>) {
+        raw_magnitudes(pcm, self.fft.as_ref(), &self.hann)
     }
 
     // ----------------------------------------------------------------------- //
@@ -387,14 +438,14 @@ impl CwModel {
     // ----------------------------------------------------------------------- //
 
     /// Run the model on a precomputed spectrogram `feat` of shape `(T, 72)`.
-    /// Returns `(T', log_probs)` where `log_probs` is `(T', 45)` flattened.
+    /// Returns `(T', log_probs)` where `log_probs` is `(T', n_classes)` flattened.
     pub fn forward_spectrogram(&self, feat: &[f32]) -> Result<(usize, Vec<f32>)> {
         if feat.is_empty() || !feat.len().is_multiple_of(N_FBIN) {
             bail!("invalid spectrogram length {} (not a multiple of {N_FBIN})", feat.len());
         }
         let t = feat.len() / N_FBIN;
-        let out = forward_impl(feat, t, &self.tensors)?;
-        Ok((out.len() / N_CLASSES, out))
+        let out = forward_impl(feat, t, &self.tensors, self.n_classes)?;
+        Ok((out.len() / self.n_classes, out))
     }
 
     /// Convenience: spectrogram + forward pass.  Returns `(T', log_probs)`.
@@ -439,7 +490,7 @@ impl CwModel {
             }
             .min(tp);
             if t1 > t0 {
-                pieces.extend_from_slice(&logp[t0 * N_CLASSES..t1 * N_CLASSES]);
+                pieces.extend_from_slice(&logp[t0 * self.n_classes..t1 * self.n_classes]);
             }
             pos = commit_end;
         }
@@ -447,16 +498,29 @@ impl CwModel {
         if pieces.is_empty() {
             let (_t, feat) = self.compute_spectrogram(pcm);
             let (_tp, logp) = self.forward_spectrogram(&feat)?;
-            Ok((logp.len() / N_CLASSES, logp))
+            Ok((logp.len() / self.n_classes, logp))
         } else {
-            Ok((pieces.len() / N_CLASSES, pieces))
+            Ok((pieces.len() / self.n_classes, pieces))
         }
     }
 
     /// Streaming decode of a whole clip to text.
     pub fn streaming_decode_text(&self, pcm: &[f32], window_s: f32, guard_s: f32) -> Result<String> {
         let (_n, logp) = self.streaming_log_probs(pcm, window_s, guard_s)?;
-        Ok(ctc_greedy_decode_text(&logp))
+        Ok(self.decode_log_probs_text(&logp))
+    }
+
+    /// Greedy CTC decode of flattened `(T, n_classes)` log-probabilities to text
+    /// using this model's dynamic vocabulary.
+    pub fn decode_log_probs_text(&self, log_probs: &[f32]) -> String {
+        ctc_greedy_advance_n(
+            &mut 0usize,
+            log_probs,
+            self.n_classes,
+        )
+        .into_iter()
+        .map(|i| self.token_text(i))
+        .collect()
     }
 }
 
@@ -464,7 +528,7 @@ impl CwModel {
 // Spectrogram front-end implementation
 // --------------------------------------------------------------------------- //
 
-fn compute_spectrogram_impl(pcm: &[f32], fft: &dyn Fft<f32>, hann: &[f32]) -> (usize, Vec<f32>) {
+fn raw_magnitudes(pcm: &[f32], fft: &dyn Fft<f32>, hann: &[f32]) -> (usize, Vec<f32>) {
     let n = pcm.len();
     // Uncentered framing; short clips are zero-padded to one frame.
     let n_frames = if n < N_FFT { 1 } else { (n - N_FFT) / HOP + 1 };
@@ -485,8 +549,12 @@ fn compute_spectrogram_impl(pcm: &[f32], fft: &dyn Fft<f32>, hann: &[f32]) -> (u
         }
     }
 
-    // noise_q85_log1p over the whole (T, 72) window.
-    let mut sorted = mag.clone();
+    (n_frames, mag)
+}
+
+/// `noise_q85_log1p` normalisation over the whole `(T, 72)` window.
+fn normalize_mag(mag: &[f32]) -> Vec<f32> {
+    let mut sorted = mag.to_vec();
     sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     let nn = sorted.len();
     let pos = 0.85 * (nn as f64 - 1.0);
@@ -498,11 +566,7 @@ fn compute_spectrogram_impl(pcm: &[f32], fft: &dyn Fft<f32>, hann: &[f32]) -> (u
     let peak = mag.iter().cloned().fold(0.0f32, f32::max);
     let floor = q85.max(peak * 1e-3).max(1e-5);
 
-    for m in &mut mag {
-        *m = (*m / floor).ln_1p();
-    }
-
-    (n_frames, mag)
+    mag.iter().map(|m| (*m / floor).ln_1p()).collect()
 }
 
 // --------------------------------------------------------------------------- //
@@ -635,7 +699,7 @@ fn gru_direction(
     }
 }
 
-fn forward_impl(feat: &[f32], t: usize, tensors: &[Tensor]) -> Result<Vec<f32>> {
+fn forward_impl(feat: &[f32], t: usize, tensors: &[Tensor], n_classes: usize) -> Result<Vec<f32>> {
     let get = |name: &str| -> Result<&[f32]> {
         tensors
             .iter()
@@ -713,14 +777,14 @@ fn forward_impl(feat: &[f32], t: usize, tensors: &[Tensor]) -> Result<Vec<f32>> 
     // ---- 2-layer BiGRU ----
     let gru_out = bigru(fc_out.as_slice(), t_out, tensors)?;
 
-    // ---- head (192->45) + LogSoftmax ----
+    // ---- head (192->n_classes) + LogSoftmax ----
     let w_head = get("head.weight")?;
     let b_head = get("head.bias")?;
-    let mut logits = vec![0.0f32; t_out * N_CLASSES];
+    let mut logits = vec![0.0f32; t_out * n_classes];
     for tt in 0..t_out {
         let row = &gru_out[tt * 192..(tt + 1) * 192];
-        let out_row = &mut logits[tt * N_CLASSES..(tt + 1) * N_CLASSES];
-        for o in 0..N_CLASSES {
+        let out_row = &mut logits[tt * n_classes..(tt + 1) * n_classes];
+        for o in 0..n_classes {
             let mut acc = b_head[o];
             let w_row = &w_head[o * 192..(o + 1) * 192];
             for (i, &x) in row.iter().enumerate() {
@@ -837,29 +901,13 @@ fn log_softmax_inplace(row: &mut [f32]) {
 
 /// Greedy best-path CTC decode: collapse repeats, drop blanks.
 /// `log_probs` is `(T, C)` flattened; returns token indices.
+///
+/// Uses the canonical 45-class width (kept for the Python↔Rust parity tests).
 pub fn ctc_greedy_decode(log_probs: &[f32]) -> Vec<usize> {
-    let t = log_probs.len() / N_CLASSES;
-    let mut out = Vec::new();
-    let mut prev = 0usize; // blank
-    for i in 0..t {
-        let row = &log_probs[i * N_CLASSES..(i + 1) * N_CLASSES];
-        let mut best = 0usize;
-        let mut best_v = f32::NEG_INFINITY;
-        for (j, &v) in row.iter().enumerate() {
-            if v > best_v {
-                best_v = v;
-                best = j;
-            }
-        }
-        if best != prev && best != 0 {
-            out.push(best);
-        }
-        prev = best;
-    }
-    out
+    ctc_greedy_advance_n(&mut 0usize, log_probs, N_CLASSES)
 }
 
-/// Greedy decode to text.
+/// Greedy decode to text (45-class vocabulary).
 pub fn ctc_greedy_decode_text(log_probs: &[f32]) -> String {
     ctc_greedy_decode(log_probs)
         .into_iter()
@@ -879,18 +927,19 @@ fn pcm_to_out_idx(n_samples: usize) -> usize {
 }
 
 /// Greedy CTC decode of `log_probs` starting from `prev` (the last token index
-/// already seen).  Returns the newly emitted token indices and advances `prev`.
+/// already seen) with an explicit class width.  Returns the newly emitted token
+/// indices and advances `prev`.
 ///
 /// This is the O(1)-memory incremental collapse used by `StreamingCwDecoder`:
 /// greedy CTC is a left-to-right state machine whose only state is `prev`, so
 /// decoding a region starting from the carried `prev` is bit-identical to
 /// decoding the concatenated sequence.
 #[inline]
-fn ctc_greedy_advance(prev: &mut usize, log_probs: &[f32]) -> Vec<usize> {
-    let t = log_probs.len() / N_CLASSES;
+pub fn ctc_greedy_advance_n(prev: &mut usize, log_probs: &[f32], n_classes: usize) -> Vec<usize> {
+    let t = log_probs.len() / n_classes;
     let mut out = Vec::new();
     for i in 0..t {
-        let row = &log_probs[i * N_CLASSES..(i + 1) * N_CLASSES];
+        let row = &log_probs[i * n_classes..(i + 1) * n_classes];
         let mut best = 0usize;
         let mut best_v = f32::NEG_INFINITY;
         for (j, &v) in row.iter().enumerate() {
@@ -907,18 +956,414 @@ fn ctc_greedy_advance(prev: &mut usize, log_probs: &[f32]) -> Vec<usize> {
     out
 }
 
+/// One argmax step: the best token index and its log-probability for a single
+/// output frame.
+#[inline]
+fn argmax_step(row: &[f32]) -> (usize, f32) {
+    let mut best = 0usize;
+    let mut best_v = f32::NEG_INFINITY;
+    for (j, &v) in row.iter().enumerate() {
+        if v > best_v {
+            best_v = v;
+            best = j;
+        }
+    }
+    (best, best_v)
+}
+
 // --------------------------------------------------------------------------- //
 // Streaming decoder
 // --------------------------------------------------------------------------- //
 
+/// Signal metrics estimated from the active (key-down) audio of a transmission.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SignalMetrics {
+    /// Peak active carrier frequency (Hz), refined with 3-point parabolic
+    /// interpolation across the 12.5 Hz bins.
+    pub tone_hz: Option<f32>,
+    /// Narrowband carrier SNR in dB on active frames.
+    pub snr_db: Option<f32>,
+    /// Estimated keying speed (words per minute).
+    pub wpm: Option<u32>,
+    /// Three-character RST report (`R` = readability, `S` = strength,
+    /// `T` = tone).
+    pub rst: Option<String>,
+}
+
 /// One push of audio into the streaming decoder.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub struct StreamUpdate {
     /// Newly-finalised text since the previous push (non-overlapping committed
     /// sliding-window regions, exactly as `spec.streaming_decode`).
     pub committed: String,
     /// Greedy decode of everything committed so far plus the in-progress tail.
     pub preview: String,
+    /// True when the audio-clock idle timeout fired this push (a transmission
+    /// ended).
+    pub message_end: bool,
+    /// Mean token confidence of the tokens emitted in this push's committed
+    /// delta (`None` when the delta is empty or all blank).
+    pub confidence: Option<f32>,
+    /// Current signal metrics (`None` when no active signal has been seen).
+    pub metrics: Option<SignalMetrics>,
+}
+
+/// Streaming-decoder tunables.
+#[derive(Clone, Debug)]
+pub struct DecoderConfig {
+    /// Audio-clock idle timeout in seconds: emit `message_end` when the band has
+    /// been blank for this long after a message (independent of `--dot`).
+    pub idle_timeout_s: f32,
+    /// CTC confidence gate threshold; `0.0` disables the gate (and the
+    /// isolated-character suppression).
+    pub min_confidence: f32,
+    /// Quiet-window spectral-peakedness threshold (dB); `<= 0.0` disables the
+    /// forward-pass skip.
+    pub min_snr_db: f32,
+    /// Skip the intermediate 0.4 s preview forward passes.
+    pub no_preview: bool,
+}
+
+impl Default for DecoderConfig {
+    fn default() -> Self {
+        Self {
+            idle_timeout_s: 3.0,
+            min_confidence: 0.35,
+            min_snr_db: 4.0,
+            no_preview: false,
+        }
+    }
+}
+
+impl DecoderConfig {
+    /// Disable the CTC confidence gate and the quiet-window skip, so the
+    /// incremental collapse is bit-identical to the legacy batch decode.  Used
+    /// by the streaming-parity tests.
+    pub fn parity() -> Self {
+        Self {
+            idle_timeout_s: 3.0,
+            min_confidence: 0.0,
+            min_snr_db: 0.0,
+            no_preview: false,
+        }
+    }
+}
+
+/// An open (in-progress) CTC non-blank run during collapse.
+struct OpenRun {
+    index: usize,
+    max_logp: f32,
+    blank_before_s: f32,
+}
+
+/// A candidate token awaiting an isolation decision (its trailing blank gap is
+/// still accumulating).
+struct Pending {
+    index: usize,
+    confidence: f32,
+    blank_before_s: f32,
+}
+
+/// Incremental signal-metrics estimator over committed raw spectrogram frames.
+struct SignalEstimator {
+    /// Raw magnitudes of committed frames, flattened `(n_frames, N_FBIN)`.
+    frames: Vec<f32>,
+}
+
+impl SignalEstimator {
+    fn new() -> Self {
+        Self { frames: Vec::new() }
+    }
+
+    fn push(&mut self, mag: &[f32]) {
+        self.frames.extend_from_slice(mag);
+        // Bound memory: keep the most recent ~10 minutes of frames.
+        const MAX_FRAMES: usize = 20_000;
+        let n_frames = self.frames.len() / N_FBIN;
+        if n_frames > MAX_FRAMES {
+            let drop = (n_frames - MAX_FRAMES) * N_FBIN;
+            self.frames.drain(..drop);
+        }
+    }
+
+    fn clear(&mut self) {
+        self.frames.clear();
+    }
+
+    fn has_signal(&self) -> bool {
+        !self.frames.is_empty()
+    }
+
+    #[allow(clippy::needless_range_loop)]
+    fn estimate(&self, mean_confidence: Option<f32>) -> SignalMetrics {
+        let n_frames = self.frames.len() / N_FBIN;
+        if n_frames == 0 {
+            return SignalMetrics::default();
+        }
+
+        // Per-bin mean magnitude over all committed frames.
+        let mut bin_mean = [0.0f64; N_FBIN];
+        for f in 0..n_frames {
+            let row = &self.frames[f * N_FBIN..(f + 1) * N_FBIN];
+            for (b, &m) in row.iter().enumerate() {
+                bin_mean[b] += m as f64;
+            }
+        }
+        for b in bin_mean.iter_mut() {
+            *b /= n_frames as f64;
+        }
+
+        // Peak carrier bin + parabolic refinement.
+        let tone_bin = argmax_f64(&bin_mean);
+        let tone_hz = refine_tone_hz(tone_bin, &bin_mean);
+
+        // Envelope = summed magnitude over `tone_bin ± 1` bin, so a carrier that
+        // straddles two bins (drift or a fractional bin position) still yields a
+        // strong key-down envelope.  The threshold sits midway between the noise
+        // floor and the peak.
+        let env: Vec<f64> = (0..n_frames)
+            .map(|f| {
+                let row = &self.frames[f * N_FBIN..(f + 1) * N_FBIN];
+                let lo = tone_bin.saturating_sub(1);
+                let hi = (tone_bin + 2).min(N_FBIN);
+                (lo..hi).map(|b| row[b] as f64).sum()
+            })
+            .collect();
+        let noise_floor = median_f64(&env);
+        let peak_env = env.iter().cloned().fold(0.0f64, f64::max);
+        let thresh = noise_floor + 0.5 * (peak_env - noise_floor);
+        let key_down: Vec<bool> = env.iter().map(|&e| e > thresh).collect();
+
+        // Narrowband carrier SNR on active frames.
+        let (snr_db, concentration) = if key_down.iter().any(|&k| k) {
+            let mut carrier_sum = 0.0f64;
+            let mut carrier_n = 0usize;
+            let mut sum_in = 0.0f64;
+            let mut sum_win = 0.0f64;
+            for (f, &k) in key_down.iter().enumerate() {
+                if !k {
+                    continue;
+                }
+                let row = &self.frames[f * N_FBIN..(f + 1) * N_FBIN];
+                carrier_sum += env[f];
+                carrier_n += 1;
+                for b in tone_bin.saturating_sub(6)..(tone_bin + 7).min(N_FBIN) {
+                    let p = (row[b] as f64) * (row[b] as f64);
+                    sum_win += p;
+                    if b >= tone_bin.saturating_sub(1) && b <= tone_bin + 1 {
+                        sum_in += p;
+                    }
+                }
+            }
+            let carrier = carrier_sum / carrier_n as f64;
+
+            // Local narrowband noise = median magnitude outside ±2 bins of the
+            // carrier, over all frames.
+            let mut noise_vals = Vec::with_capacity(n_frames * (N_FBIN - 5).max(1));
+            for f in 0..n_frames {
+                let row = &self.frames[f * N_FBIN..(f + 1) * N_FBIN];
+                for (b, &m) in row.iter().enumerate() {
+                    if b + 2 < tone_bin || b > tone_bin + 2 {
+                        noise_vals.push(m as f64);
+                    }
+                }
+            }
+            let noise = median_f64(&noise_vals).max(1e-9);
+            let snr = 20.0 * (carrier / noise).log10();
+
+            let conc = if sum_win > 0.0 {
+                (sum_in / sum_win).clamp(0.0, 1.0) as f32
+            } else {
+                0.0
+            };
+            (Some(snr as f32), Some(conc))
+        } else {
+            (None, None)
+        };
+
+        // WPM from key-down mark lengths (15 ms envelope).
+        let wpm = if key_down.iter().any(|&k| k) {
+            let mut marks: Vec<f32> = Vec::new();
+            let mut run = 0usize;
+            for &k in &key_down {
+                if k {
+                    run += 1;
+                } else if run > 0 {
+                    marks.push(run as f32 * FRAME_S);
+                    run = 0;
+                }
+            }
+            if run > 0 {
+                marks.push(run as f32 * FRAME_S);
+            }
+            if marks.len() >= 4 {
+                let dit = percentile_f32(&mut marks, 0.25);
+                let w = (1.2 / dit.max(1e-3)).round().clamp(5.0, 50.0);
+                Some(w as u32)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        SignalMetrics {
+            tone_hz,
+            snr_db,
+            wpm,
+            rst: make_rst(mean_confidence, snr_db, concentration),
+        }
+    }
+}
+
+/// Index of the maximum element of a `f64` slice (first on ties).
+fn argmax_f64(v: &[f64]) -> usize {
+    v.iter()
+        .enumerate()
+        .fold(0usize, |best, (i, &x)| if x > v[best] { i } else { best })
+}
+
+fn median_f64(v: &[f64]) -> f64 {
+    if v.is_empty() {
+        return 0.0;
+    }
+    let mut s: Vec<f64> = v.to_vec();
+    s.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let n = s.len();
+    if n % 2 == 1 {
+        s[n / 2]
+    } else {
+        0.5 * (s[n / 2 - 1] + s[n / 2])
+    }
+}
+
+fn percentile_f32(v: &mut [f32], p: f32) -> f32 {
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    if v.is_empty() {
+        return 0.0;
+    }
+    let pos = p * (v.len() - 1) as f32;
+    let lo = pos.floor() as usize;
+    let hi = pos.ceil() as usize;
+    let frac = pos - lo as f32;
+    v[lo] + frac * (v[hi] - v[lo])
+}
+
+/// Refine a peak bin's frequency with 3-point parabolic interpolation.
+fn refine_tone_hz(bin: usize, mean: &[f64]) -> Option<f32> {
+    if bin == 0 || bin + 1 >= mean.len() {
+        return Some((F_BIN_START + bin) as f32 * BIN_HZ);
+    }
+    let y0 = mean[bin - 1];
+    let y1 = mean[bin];
+    let y2 = mean[bin + 1];
+    let denom = 2.0 * y1 - y0 - y2;
+    let delta = if denom.abs() > 1e-12 {
+        (0.5 * (y2 - y0) / denom).clamp(-1.0, 1.0)
+    } else {
+        0.0
+    };
+    Some((F_BIN_START as f32 + bin as f32 + delta as f32) * BIN_HZ)
+}
+
+/// `R` (readability) from mean CTC confidence.
+fn rst_readability(conf: f32) -> char {
+    if conf >= 0.92 {
+        '5'
+    } else if conf >= 0.80 {
+        '4'
+    } else if conf >= 0.65 {
+        '3'
+    } else if conf >= 0.45 {
+        '2'
+    } else {
+        '1'
+    }
+}
+
+/// `S` (strength) from narrowband SNR (dB).
+fn rst_strength(snr_db: f32) -> char {
+    if snr_db >= 20.0 {
+        '9'
+    } else if snr_db >= 16.0 {
+        '8'
+    } else if snr_db >= 13.0 {
+        '7'
+    } else if snr_db >= 10.0 {
+        '6'
+    } else if snr_db >= 7.0 {
+        '5'
+    } else if snr_db >= 4.0 {
+        '4'
+    } else if snr_db >= 0.0 {
+        '3'
+    } else if snr_db >= -4.0 {
+        '2'
+    } else {
+        '1'
+    }
+}
+
+/// `T` (tone) from spectral concentration in the carrier bin ±1 vs ±6 bins.
+fn rst_tone(concentration: f32) -> char {
+    if concentration >= 0.85 {
+        '9'
+    } else if concentration >= 0.70 {
+        '8'
+    } else if concentration >= 0.55 {
+        '7'
+    } else if concentration >= 0.40 {
+        '6'
+    } else {
+        '5'
+    }
+}
+
+fn make_rst(conf: Option<f32>, snr: Option<f32>, concentration: Option<f32>) -> Option<String> {
+    let r = conf.map(rst_readability)?;
+    let s = snr.map(rst_strength)?;
+    let t = concentration.map(rst_tone)?;
+    Some(format!("{r}{s}{t}"))
+}
+
+/// Peak narrowband local contrast (dB) of a raw magnitude spectrogram.
+///
+/// The spectrogram is first averaged across time so random broadband noise
+/// fluctuations cancel out, then the magnitude of the strongest bin is compared
+/// to the median of its *local* neighbours (bins within ±6, excluding ±2).  A
+/// flat (broadband) or gently-sloped (narrowband 250–500 Hz filter hump) noise
+/// floor stays at ≈ 0 dB while a 1–3 bin CW carrier stands out cleanly.
+#[allow(clippy::needless_range_loop)]
+fn peak_narrowband_snr_db(mag: &[f32]) -> f32 {
+    let n_frames = mag.len() / N_FBIN;
+    if n_frames == 0 {
+        return f32::NEG_INFINITY;
+    }
+
+    let mut bin_mean = [0.0f64; N_FBIN];
+    for f in 0..n_frames {
+        let row = &mag[f * N_FBIN..(f + 1) * N_FBIN];
+        for (b, &m) in row.iter().enumerate() {
+            bin_mean[b] += m as f64;
+        }
+    }
+    for b in bin_mean.iter_mut() {
+        *b /= n_frames as f64;
+    }
+
+    let peak_bin = argmax_f64(&bin_mean);
+    let mut neighbors = Vec::with_capacity(8);
+    for b in peak_bin.saturating_sub(6)..(peak_bin + 7).min(N_FBIN) {
+        if b + 2 < peak_bin || b > peak_bin + 2 {
+            neighbors.push(bin_mean[b]);
+        }
+    }
+    if neighbors.is_empty() {
+        return f32::NEG_INFINITY;
+    }
+    let med = median_f64(&neighbors).max(1e-9);
+    let ratio_db = 20.0 * (bin_mean[peak_bin] / med).log10();
+    ratio_db as f32
 }
 
 /// Incremental sliding-window decoder for live audio.
@@ -929,10 +1374,10 @@ pub struct StreamUpdate {
 /// `[pos, commit_end)` using a `guard_s` left + right context window, matching
 /// `spec.streaming_decode` (v2).
 ///
-/// Greedy CTC collapse is incremental and O(1)-memory: only the previous token
-/// (`last_token`) is carried across committed regions, and old log-probabilities
-/// are dropped after committing, so long-running sessions use constant memory
-/// and CPU per audio chunk.
+/// On top of the CTC collapse this decoder tracks an audio-clock blank timer
+/// (for `message_end`), a per-token confidence gate with isolated-character
+/// suppression, a spectral-peakedness quiet-window skip, and signal metrics
+/// (tone/SNR/WPM/RST).
 pub struct StreamingCwDecoder {
     model: Arc<CwModel>,
     resampler: Resampler,
@@ -950,30 +1395,81 @@ pub struct StreamingCwDecoder {
     step: usize,
     /// Absolute 3200 Hz sample index committed so far.
     committed_sample: usize,
-    /// Last CTC argmax token index (O(1) collapse state across regions).
+    /// Tunables.
+    cfg: DecoderConfig,
+    /// Last CTC argmax token index (carried across committed regions).
     last_token: usize,
-    /// Full committed text.
+    /// Open non-blank run in progress (with running peak log-prob).
+    open: Option<OpenRun>,
+    /// Trailing CTC-blank (token 0) silence in seconds since the last non-blank
+    /// frame; doubles as the "blank before" the next token and the "blank after"
+    /// the pending token.
+    blank_run_s: f32,
+    /// Candidate token awaiting an isolation decision.
+    pending: Option<Pending>,
+    /// Audio-clock blank accumulator (blank *or* space frames) for message_end.
+    blank_audio_s: f32,
+    /// Whether a non-blank/non-space frame has been committed (message active).
+    in_message: bool,
+    /// Full committed text (gated).
     committed_text: String,
     /// Last preview string (kept for cheap no-op returns).
     preview_text: String,
     /// Absolute sample position of the last preview refresh.
     last_preview_sample: usize,
+    /// Running token-confidence sum/count (transmission mean).
+    conf_sum: f64,
+    conf_count: usize,
+    /// Signal-metrics estimator over committed frames.
+    estimator: SignalEstimator,
+    /// Number of forward passes skipped by the quiet-window gate.
+    skipped_forward: usize,
+}
+
+/// The result of one committed window's forward pass.
+struct WindowOut {
+    tp: usize,
+    logp: Vec<f32>,
+    /// Raw magnitudes of the *whole* window `(T, N_FBIN)`.
+    raw_mag: Vec<f32>,
+    /// True when the neural forward pass was skipped (quiet window).
+    skipped: bool,
 }
 
 impl StreamingCwDecoder {
     /// Create a streaming decoder with default windowing (6.0 s window,
-    /// 1.2 s guard, 0.4 s preview step).
+    /// 1.2 s guard, 0.4 s preview step) and parity (ungated) config.
     pub fn new(model: Arc<CwModel>, input_rate: f32) -> Result<Self> {
-        Self::with_params(model, input_rate, 6.0, 1.2, 0.4)
+        Self::with_config(model, input_rate, 6.0, 1.2, 0.4, DecoderConfig::parity())
     }
 
-    /// Create a streaming decoder with explicit window/guard/step (seconds).
+    /// Create a streaming decoder with explicit window/guard/step (seconds) and
+    /// parity (ungated) config.
     pub fn with_params(
         model: Arc<CwModel>,
         input_rate: f32,
         window_s: f32,
         guard_s: f32,
         step_s: f32,
+    ) -> Result<Self> {
+        Self::with_config(
+            model,
+            input_rate,
+            window_s,
+            guard_s,
+            step_s,
+            DecoderConfig::parity(),
+        )
+    }
+
+    /// Create a streaming decoder with an explicit configuration.
+    pub fn with_config(
+        model: Arc<CwModel>,
+        input_rate: f32,
+        window_s: f32,
+        guard_s: f32,
+        step_s: f32,
+        cfg: DecoderConfig,
     ) -> Result<Self> {
         let ws = (window_s * SR as f32).round() as usize;
         let gs = (guard_s * SR as f32).round() as usize;
@@ -991,10 +1487,20 @@ impl StreamingCwDecoder {
             gs,
             step,
             committed_sample: 0,
+            cfg,
             last_token: 0, // blank
+            open: None,
+            blank_run_s: 0.0,
+            pending: None,
+            blank_audio_s: 0.0,
+            in_message: false,
             committed_text: String::new(),
             preview_text: String::new(),
             last_preview_sample: 0,
+            conf_sum: 0.0,
+            conf_count: 0,
+            estimator: SignalEstimator::new(),
+            skipped_forward: 0,
         })
     }
 
@@ -1003,9 +1509,10 @@ impl StreamingCwDecoder {
         self.buf.extend_from_slice(&samples);
     }
 
-    /// Decode the log-probabilities for the window `[s, e)` (absolute 3200 Hz
-    /// sample indices, zero-padded on the left if `s < base`).
-    fn run_window(&self, s: usize, e: usize) -> Result<(usize, Vec<f32>)> {
+    /// Decode the window `[s, e)` (absolute 3200 Hz sample indices), applying
+    /// the quiet-window skip.  Returns the output frames plus the raw magnitude
+    /// spectrogram for metric estimation.
+    fn run_window(&self, s: usize, e: usize) -> WindowOut {
         let mut win = Vec::with_capacity(e - s);
         for i in s..e {
             if i >= self.base && i < self.base + self.buf.len() {
@@ -1014,44 +1521,221 @@ impl StreamingCwDecoder {
                 win.push(0.0);
             }
         }
-        self.model.forward_pcm(&win)
+
+        let (t, raw_mag) = self.model.compute_spectrogram_magnitudes(&win);
+        let tp = t.div_ceil(2);
+
+        // Spectral-peakedness quiet-window skip: if the band's peak narrowband
+        // SNR is below the gate, emit all-blank frames and skip the neural net.
+        if self.cfg.min_snr_db > 0.0 && peak_narrowband_snr_db(&raw_mag) < self.cfg.min_snr_db {
+            return WindowOut {
+                tp,
+                logp: vec![0.0f32; tp * self.model.n_classes()],
+                raw_mag,
+                skipped: true,
+            };
+        }
+
+        let feat = normalize_mag(&raw_mag);
+        match self.model.forward_spectrogram(&feat) {
+            Ok((tp2, logp)) => WindowOut {
+                tp: tp2,
+                logp,
+                raw_mag,
+                skipped: false,
+            },
+            Err(e) => {
+                log::warn!("forward pass failed: {e:#}");
+                WindowOut {
+                    tp,
+                    logp: vec![0.0f32; tp * self.model.n_classes()],
+                    raw_mag,
+                    skipped: false,
+                }
+            }
+        }
     }
 
-    /// Commit one region's log-probabilities via incremental CTC collapse.
-    /// Returns the newly-finalised text.
-    fn commit_region(&mut self, region: &[f32]) -> String {
-        let toks = ctc_greedy_advance(&mut self.last_token, region);
-        let mut s = String::new();
-        for t in toks {
-            let ch = VOCAB.get(t).copied().unwrap_or("");
-            s.push_str(ch);
-            self.committed_text.push_str(ch);
+    /// Emit a finalized token (after confidence gating).  Returns its text.
+    fn emit_token(&mut self, index: usize, confidence: f32) -> String {
+        self.conf_sum += confidence as f64;
+        self.conf_count += 1;
+        let ch = self.model.token_text(index);
+        self.committed_text.push_str(ch);
+        ch.to_string()
+    }
+
+    /// Resolve the pending token once its trailing blank gap is known.  Returns
+    /// text emitted by that resolution (possibly empty if suppressed).
+    fn resolve_pending(&mut self) -> String {
+        let Some(p) = self.pending.take() else {
+            return String::new();
+        };
+        let isolated = self.cfg.min_confidence > 0.0
+            && p.blank_before_s >= 2.5
+            && self.blank_run_s >= 2.5;
+        if isolated && p.confidence < 0.75 {
+            // Suppress the isolated low-confidence character.
+            String::new()
+        } else {
+            self.emit_token(p.index, p.confidence)
         }
-        s
+    }
+
+    /// Process one committed output frame's argmax during collapse.
+    #[inline]
+    fn on_frame(&mut self, tok: usize, lp: f32, out: &mut String) {
+        // Audio-clock blank tracking (blank or space == quiet frame).
+        if tok == 0 || tok == 1 {
+            self.blank_audio_s += OUT_FRAME_S;
+        } else {
+            if !self.in_message {
+                // First character of a new transmission: reset the previous
+                // transmission's confidence & signal metrics.
+                self.conf_sum = 0.0;
+                self.conf_count = 0;
+                self.estimator.clear();
+            }
+            self.in_message = true;
+            self.blank_audio_s = 0.0;
+        }
+
+        if tok == self.last_token {
+            // Continuation of the current run.
+            if tok == 0 {
+                // Blank continuation: grow the isolation blank gap, resolving
+                // the pending token once it is surrounded by enough silence.
+                self.blank_run_s += OUT_FRAME_S;
+                if self.pending.is_some() && self.blank_run_s >= 2.5 {
+                    out.push_str(&self.resolve_pending());
+                }
+            } else if let Some(o) = self.open.as_mut()
+                && lp > o.max_logp
+            {
+                o.max_logp = lp;
+            }
+            return;
+        }
+
+        // The token changed.  If a non-blank token follows the pending token it
+        // is not isolated: resolve (emit) it first.
+        if tok != 0 {
+            out.push_str(&self.resolve_pending());
+        }
+
+        // The previous run (if any) just ended.
+        if let Some(o) = self.open.take() {
+            let conf = o.max_logp.exp();
+            if !(self.cfg.min_confidence > 0.0 && conf < self.cfg.min_confidence) {
+                self.pending = Some(Pending {
+                    index: o.index,
+                    confidence: conf,
+                    blank_before_s: o.blank_before_s,
+                });
+            }
+            // else: drop the low-confidence token (treat as blank).
+        }
+
+        // Start the new run (space, token 1, is a non-blank run too).
+        self.last_token = tok;
+        if tok == 0 {
+            self.open = None;
+            self.blank_run_s = OUT_FRAME_S;
+        } else {
+            self.open = Some(OpenRun {
+                index: tok,
+                max_logp: lp,
+                blank_before_s: self.blank_run_s,
+            });
+            self.blank_run_s = 0.0;
+        }
+    }
+
+    /// Commit one region's log-probabilities (committed frames only) via the
+    /// confidence-gated incremental collapse.  Returns newly-finalised text and
+    /// the region's mean token confidence.
+    fn commit_region(&mut self, region: &[f32]) -> (String, Option<f32>) {
+        let n = self.model.n_classes();
+        let frames = region.len() / n;
+        let mut text = String::new();
+        let (start_sum, start_count) = (self.conf_sum, self.conf_count);
+
+        for i in 0..frames {
+            let row = &region[i * n..(i + 1) * n];
+            let (tok, lp) = argmax_step(row);
+            self.on_frame(tok, lp, &mut text);
+        }
+
+        let mean = if self.conf_count > start_count {
+            Some(((self.conf_sum - start_sum) / (self.conf_count - start_count) as f64) as f32)
+        } else {
+            None
+        };
+
+        (text, mean)
+    }
+
+    /// Emit a `message_end` if the audio-clock idle timeout has elapsed since
+    /// the last non-blank/non-space committed frame.  Per-transmission
+    /// confidence/signal metrics are reset when the *next* transmission's first
+    /// character arrives (see `on_frame`), so the end event still carries this
+    /// transmission's final values.
+    fn maybe_message_end(&mut self) -> bool {
+        if self.in_message && self.blank_audio_s >= self.cfg.idle_timeout_s {
+            self.in_message = false;
+            self.blank_audio_s = 0.0;
+            true
+        } else {
+            false
+        }
     }
 
     /// Commit every full interior window that is now available, appending new
-    /// text to `committed_text`.  Returns the newly committed text.
-    fn commit_available(&mut self) -> String {
+    /// text to `committed_text`.  Returns the newly committed text, its mean
+    /// confidence, and whether `message_end` fired.
+    fn commit_available(&mut self) -> (String, Option<f32>, bool) {
         let mut new_text = String::new();
+        let mut conf_acc = (0.0f64, 0usize);
+        let mut message_end = false;
         loop {
             let pos = self.committed_sample;
             // Interior windows need a full right guard; use `>` so an exact
-            // `stream_len == pos + step + gs` boundary defers to `flush` (the
-            // v2 "last window" case).
+            // `stream_len == pos + step + gs` boundary defers to `flush`.
             if self.stream_len <= pos + self.step + self.gs {
                 break;
             }
             let s = pos.saturating_sub(self.gs);
             let e = pos + self.step + self.gs;
-            if let Ok((tp, logp)) = self.run_window(s, e) {
-                let t0 = pcm_to_out_idx(pos.saturating_sub(s)).min(tp);
-                let t1 = pcm_to_out_idx(pos + self.step - s).min(tp);
-                if t1 > t0 {
-                    new_text.push_str(&self.commit_region(&logp[t0 * N_CLASSES..t1 * N_CLASSES]));
+            let win = self.run_window(s, e);
+            if win.skipped {
+                self.skipped_forward += 1;
+            }
+            let t0 = pcm_to_out_idx(pos.saturating_sub(s)).min(win.tp);
+            let t1 = pcm_to_out_idx(pos + self.step - s).min(win.tp);
+            if t1 > t0 {
+                let n = self.model.n_classes();
+                let (text, conf) = self.commit_region(&win.logp[t0 * n..t1 * n]);
+                if !text.is_empty() {
+                    new_text.push_str(&text);
+                }
+                if let Some(c) = conf {
+                    conf_acc.0 += c as f64;
+                    conf_acc.1 += 1;
+                }
+                // Feed the committed raw frames to the metrics estimator.
+                let k0 = (pos.saturating_sub(s)) / HOP;
+                let k1 = (pos + self.step - s) / HOP;
+                let k1 = k1.min(win.raw_mag.len() / N_FBIN);
+                if k1 > k0 {
+                    self.estimator.push(&win.raw_mag[k0 * N_FBIN..k1 * N_FBIN]);
                 }
             }
             self.committed_sample = pos + self.step;
+
+            // Audio-clock message_end.
+            if self.maybe_message_end() {
+                message_end = true;
+            }
 
             // Trim the front: keep only the left guard needed for future windows.
             let drop_until = self.committed_sample.saturating_sub(self.gs);
@@ -1061,7 +1745,12 @@ impl StreamingCwDecoder {
                 self.base = drop_until;
             }
         }
-        new_text
+        let mean = if conf_acc.1 > 0 {
+            Some((conf_acc.0 / conf_acc.1 as f64) as f32)
+        } else {
+            None
+        };
+        (new_text, mean, message_end)
     }
 
     /// Refresh the preview (committed text + greedy decode of the uncommitted
@@ -1074,49 +1763,63 @@ impl StreamingCwDecoder {
         }
         let s = self.committed_sample.saturating_sub(self.gs);
         let e = self.stream_len;
-        if let Ok((tp, logp)) = self.run_window(s, e) {
-            let t0 = pcm_to_out_idx(self.committed_sample.saturating_sub(s)).min(tp);
-            let mut prev = self.last_token;
-            let mut text = self.committed_text.clone();
-            if tp > t0 {
-                let toks = ctc_greedy_advance(&mut prev, &logp[t0 * N_CLASSES..tp * N_CLASSES]);
-                for t in toks {
-                    text.push_str(VOCAB.get(t).copied().unwrap_or(""));
-                }
+        let win = self.run_window(s, e);
+        let t0 = pcm_to_out_idx(self.committed_sample.saturating_sub(s)).min(win.tp);
+        let mut prev = self.last_token;
+        let mut text = self.committed_text.clone();
+        let n = self.model.n_classes();
+        if win.tp > t0 {
+            let toks = ctc_greedy_advance_n(&mut prev, &win.logp[t0 * n..win.tp * n], n);
+            for t in toks {
+                text.push_str(self.model.token_text(t));
             }
-            self.preview_text = text;
         }
+        self.preview_text = text;
         self.last_preview_sample = self.stream_len;
     }
 
     /// Feed `samples` at the configured input rate (mono).  Returns newly
-    /// committed text and the current preview.
+    /// committed text, the current preview, and any `message_end` event.
     pub fn push_audio(&mut self, samples: &[f32]) -> StreamUpdate {
         let resampled = self.resampler.push(samples);
         self.append_resampled(resampled);
 
-        let committed = self.commit_available();
+        let (committed, confidence, message_end) = self.commit_available();
 
-        let step_samples = (self.step_s * SR as f32) as usize;
-        if self.stream_len.saturating_sub(self.last_preview_sample) >= step_samples
-            || !committed.is_empty()
-        {
-            self.refresh_preview();
+        let mut preview = String::new();
+        if !self.cfg.no_preview {
+            let step_samples = (self.step_s * SR as f32) as usize;
+            if self.stream_len.saturating_sub(self.last_preview_sample) >= step_samples
+                || !committed.is_empty()
+            {
+                self.refresh_preview();
+            }
+            preview = self.preview_text.clone();
         }
+
+        let metrics = if self.estimator.has_signal() {
+            Some(self.estimator.estimate(self.mean_confidence()))
+        } else {
+            None
+        };
 
         StreamUpdate {
             committed,
-            preview: self.preview_text.clone(),
+            preview,
+            message_end,
+            confidence,
+            metrics,
         }
     }
 
-    /// Finalise any remaining tail (EOF / idle silence) and return the full
-    /// remaining decoded text appended since the last committed region.
-    pub fn flush(&mut self) -> String {
+    /// Finalise any remaining tail (EOF / idle silence), returning the remaining
+    /// text, its mean confidence, and whether a final `message_end` should be
+    /// emitted.
+    pub fn flush(&mut self) -> (String, Option<f32>, bool) {
         let tail = self.resampler.flush();
         self.append_resampled(tail);
 
-        let mut new_text = self.commit_available();
+        let (mut new_text, mut conf, mut message_end) = self.commit_available();
 
         // Single "last window" (v2 spec): commit through the end with no right
         // guard, t0 = pcm_to_out_idx(pos - s), t1 = full output.
@@ -1124,23 +1827,89 @@ impl StreamingCwDecoder {
             let pos = self.committed_sample;
             let s = pos.saturating_sub(self.gs);
             let e = self.stream_len;
-            if let Ok((tp, logp)) = self.run_window(s, e) {
-                let t0 = pcm_to_out_idx(pos.saturating_sub(s)).min(tp);
-                if tp > t0 {
-                    new_text.push_str(&self.commit_region(&logp[t0 * N_CLASSES..tp * N_CLASSES]));
+            let win = self.run_window(s, e);
+            let t0 = pcm_to_out_idx(pos.saturating_sub(s)).min(win.tp);
+            let n = self.model.n_classes();
+            if win.tp > t0 {
+                let (text, c) = self.commit_region(&win.logp[t0 * n..win.tp * n]);
+                if !text.is_empty() {
+                    new_text.push_str(&text);
+                }
+                if let Some(c) = c {
+                    conf = conf.or(Some(c));
+                }
+                let k0 = (pos.saturating_sub(s)) / HOP;
+                let k1 = win.raw_mag.len() / N_FBIN;
+                if k1 > k0 {
+                    self.estimator.push(&win.raw_mag[k0 * N_FBIN..k1 * N_FBIN]);
                 }
             }
             self.committed_sample = e;
         }
 
+        // Close any trailing open run, then resolve it (and any earlier pending
+        // token) at EOF.
+        if let Some(o) = self.open.take() {
+            let conf = o.max_logp.exp();
+            if !(self.cfg.min_confidence > 0.0 && conf < self.cfg.min_confidence) {
+                new_text.push_str(&self.resolve_pending());
+                self.pending = Some(Pending {
+                    index: o.index,
+                    confidence: conf,
+                    blank_before_s: o.blank_before_s,
+                });
+            }
+        }
+        new_text.push_str(&self.resolve_pending());
+
+        // Final message_end on EOF if a message was still open.
+        if self.in_message {
+            message_end = true;
+            self.in_message = false;
+            self.blank_audio_s = 0.0;
+        }
+
         self.preview_text = self.committed_text.clone();
         self.last_preview_sample = self.stream_len;
-        new_text
+        (new_text, conf, message_end)
     }
 
     /// Full committed text decoded so far.
     pub fn committed_text(&self) -> &str {
         &self.committed_text
+    }
+
+    /// Mean token confidence across the whole transmission.
+    pub fn mean_confidence(&self) -> Option<f32> {
+        if self.conf_count == 0 {
+            None
+        } else {
+            Some((self.conf_sum / self.conf_count as f64) as f32)
+        }
+    }
+
+    /// Current signal metrics (tone/SNR/WPM/RST).
+    pub fn metrics(&self) -> Option<SignalMetrics> {
+        if self.estimator.has_signal() {
+            Some(self.estimator.estimate(self.mean_confidence()))
+        } else {
+            None
+        }
+    }
+
+    /// Audio-clock time (seconds) of the last committed sample.
+    pub fn audio_time_s(&self) -> f32 {
+        self.committed_sample as f32 / SR as f32
+    }
+
+    /// Audio-clock time (seconds) of the last pushed sample (preview clock).
+    pub fn stream_time_s(&self) -> f32 {
+        self.stream_len as f32 / SR as f32
+    }
+
+    /// Number of neural forward passes skipped by the quiet-window gate.
+    pub fn skipped_forward_passes(&self) -> usize {
+        self.skipped_forward
     }
 
     /// Reset the decoder: drops buffered audio and re-arms the windowing from a
@@ -1152,9 +1921,18 @@ impl StreamingCwDecoder {
         self.stream_len = 0;
         self.committed_sample = 0;
         self.last_token = 0;
+        self.open = None;
+        self.blank_run_s = 0.0;
+        self.pending = None;
+        self.blank_audio_s = 0.0;
+        self.in_message = false;
         self.committed_text.clear();
         self.preview_text.clear();
         self.last_preview_sample = 0;
+        self.conf_sum = 0.0;
+        self.conf_count = 0;
+        self.estimator.clear();
+        self.skipped_forward = 0;
     }
 }
 
@@ -1253,6 +2031,249 @@ mod tests {
                     "incremental != batch at {secs}s clip, {chunk_s}s chunks"
                 );
             }
+        }
+    }
+
+    // --------------------------------------------------------------------- //
+    // New-feature unit tests (dynamic vocab, confidence gate, quiet skip, …)
+    // --------------------------------------------------------------------- //
+
+    /// Build a minimal, valid `SMCW` binary with zeroed weights for the given
+    /// vocabulary (used to exercise dynamic `vocab_len` header support).
+    fn build_smcw(vocab: &[&str]) -> Vec<u8> {
+        let vocab_len = vocab.len();
+        let mut out = Vec::new();
+        out.extend_from_slice(b"SMCW");
+        out.extend_from_slice(&1u32.to_le_bytes()); // version
+        out.extend_from_slice(&0u32.to_le_bytes()); // dtype = f32
+        out.extend_from_slice(&SR.to_le_bytes());
+        out.extend_from_slice(&(N_FFT as u32).to_le_bytes());
+        out.extend_from_slice(&(HOP as u32).to_le_bytes());
+        out.extend_from_slice(&(F_BIN_START as u32).to_le_bytes());
+        out.extend_from_slice(&(F_BIN_END as u32).to_le_bytes());
+        out.extend_from_slice(&(vocab_len as u32).to_le_bytes());
+        out.extend_from_slice(&(HIDDEN as u32).to_le_bytes());
+        out.extend_from_slice(&(GRU_LAYERS as u32).to_le_bytes());
+        out.extend_from_slice(&(vocab_len as u32).to_le_bytes()); // vocab_count
+        for v in vocab {
+            out.extend_from_slice(&(v.len() as u32).to_le_bytes());
+            out.extend_from_slice(v.as_bytes());
+        }
+
+        let shapes = expected_tensor_shapes(vocab_len);
+        out.extend_from_slice(&(shapes.len() as u32).to_le_bytes());
+
+        let mut table_size = 0usize;
+        for (name, shape) in &shapes {
+            table_size += 4 + name.len() + 4 + 4 + 4 * shape.len() + 8 + 8;
+        }
+        let data_start = out.len() + table_size;
+
+        let mut data = Vec::new();
+        let mut offset = data_start as u64;
+        for (name, shape) in &shapes {
+            out.extend_from_slice(&(name.len() as u32).to_le_bytes());
+            out.extend_from_slice(name.as_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes()); // dtype f32
+            out.extend_from_slice(&(shape.len() as u32).to_le_bytes());
+            let mut nelem = 1usize;
+            for &d in shape {
+                out.extend_from_slice(&(d as u32).to_le_bytes());
+                nelem *= d;
+            }
+            let nbytes = nelem * 4;
+            out.extend_from_slice(&offset.to_le_bytes());
+            out.extend_from_slice(&(nbytes as u64).to_le_bytes());
+            offset += nbytes as u64;
+            data.extend_from_slice(&vec![0u8; nbytes]);
+        }
+        out.extend_from_slice(&data);
+        out
+    }
+
+    #[test]
+    fn dynamic_vocab_45_and_46() {
+        let vocab45: Vec<&str> = VOCAB.to_vec();
+        let model45 = CwModel::from_bytes(&build_smcw(&vocab45)).unwrap();
+        assert_eq!(model45.n_classes(), 45);
+
+        let mut vocab46: Vec<&str> = VOCAB.to_vec();
+        vocab46.push("~");
+        let model46 = CwModel::from_bytes(&build_smcw(&vocab46)).unwrap();
+        assert_eq!(model46.n_classes(), 46);
+        assert_eq!(model46.token_text(45), "~");
+
+        // Both run a forward pass; output width matches the dynamic vocab.
+        let (_t, lp45) = model45.forward_pcm(&[0.0f32; 3200]).unwrap();
+        assert_eq!(lp45.len() % 45, 0);
+        let (_t, lp46) = model46.forward_pcm(&[0.0f32; 3200]).unwrap();
+        assert_eq!(lp46.len() % 46, 0);
+
+        // vocab_len == 2 is accepted (min valid).
+        assert!(CwModel::from_bytes(&build_smcw(&["<blank>", " "])).is_ok());
+    }
+
+    /// Flattened log-probabilities for a sequence of argmax tokens.
+    fn log_probs_from_tokens(tokens: &[usize], n_classes: usize) -> Vec<f32> {
+        let mut v = vec![-100.0f32; tokens.len() * n_classes];
+        for (i, &t) in tokens.iter().enumerate() {
+            v[i * n_classes + t] = 0.0;
+        }
+        v
+    }
+
+    fn test_decoder(cfg: DecoderConfig) -> StreamingCwDecoder {
+        StreamingCwDecoder::with_config(parity_model(), SR as f32, 6.0, 1.2, 0.4, cfg).unwrap()
+    }
+
+    #[test]
+    fn audio_clock_message_end() {
+        let mut dec = test_decoder(DecoderConfig {
+            idle_timeout_s: 3.0,
+            ..DecoderConfig::parity()
+        });
+        let n = dec.model.n_classes();
+
+        // 10 frames of "A" then 120 blank frames (120 * 0.03 == 3.6 s, past the
+        // 3.0 s idle timeout).
+        let mut tokens = vec![2usize; 10];
+        tokens.extend(vec![0usize; 120]);
+        let (text, _conf) = dec.commit_region(&log_probs_from_tokens(&tokens, n));
+        assert_eq!(text, "A");
+        assert!(dec.in_message);
+        assert!(dec.maybe_message_end());
+        assert!(!dec.in_message);
+    }
+
+    #[test]
+    fn space_preservation_across_regions() {
+        let mut dec = test_decoder(DecoderConfig::parity());
+        let n = dec.model.n_classes();
+
+        // "AB CD": committed across two regions; interior spaces must survive.
+        dec.commit_region(&log_probs_from_tokens(&[2, 2, 1, 1, 3, 3], n));
+        dec.commit_region(&log_probs_from_tokens(&[1, 1, 4, 4, 5, 5], n));
+        let (tail, _, _) = dec.flush();
+        let _ = tail;
+        assert_eq!(dec.committed_text(), "A B CD");
+    }
+
+    #[test]
+    fn confidence_gate_drops_low_conf() {
+        let cfg = DecoderConfig {
+            min_confidence: 0.5,
+            ..DecoderConfig::parity()
+        };
+        let mut dec = test_decoder(cfg.clone());
+        let n = dec.model.n_classes();
+
+        // "A" with peak log-prob -1.0 (confidence exp(-1) ≈ 0.37 < 0.5): drop.
+        let mut region = vec![-100.0f32; 10 * n];
+        for i in 0..3 {
+            region[i * n + 2] = -1.0;
+        }
+        for i in 3..10 {
+            region[i * n] = 0.0;
+        }
+        let (text, _) = dec.commit_region(&region);
+        assert!(text.is_empty(), "low-confidence token should be dropped");
+        dec.flush();
+        assert_eq!(dec.committed_text(), "");
+
+        // A confident "A" (peak log-prob -0.1, confidence ≈ 0.90) passes.
+        let mut dec2 = test_decoder(cfg.clone());
+        let mut region2 = vec![-100.0f32; 10 * n];
+        for i in 0..3 {
+            region2[i * n + 2] = -0.1;
+        }
+        for i in 3..10 {
+            region2[i * n] = 0.0;
+        }
+        let (text2, _) = dec2.commit_region(&region2);
+        dec2.flush();
+        assert_eq!(dec2.committed_text(), "A");
+        assert!(text2.is_empty(), "the confident token is emitted at flush, not mid-region");
+    }
+
+    #[test]
+    fn isolated_char_suppression() {
+        let cfg = DecoderConfig {
+            min_confidence: 0.35,
+            ..DecoderConfig::parity()
+        };
+        let n = parity_model().n_classes();
+
+        // Low-confidence "A" (0.5) surrounded by 2.52 s of blank on both sides.
+        let mut dec = test_decoder(cfg.clone());
+        let mut tokens = vec![0usize; 84];
+        tokens.push(2);
+        tokens.extend(vec![0usize; 84]);
+        let mut region = vec![-100.0f32; tokens.len() * n];
+        for (i, &t) in tokens.iter().enumerate() {
+            region[i * n + t] = if t == 2 { -0.69 } else { 0.0 };
+        }
+        dec.commit_region(&region);
+        dec.flush();
+        assert_eq!(dec.committed_text(), "", "isolated low-confidence char must be suppressed");
+
+        // High-confidence "K" (0.85) in the same position passes.
+        let mut dec2 = test_decoder(cfg);
+        let mut tokens2 = vec![0usize; 84];
+        tokens2.push(2);
+        tokens2.extend(vec![0usize; 84]);
+        let mut region2 = vec![-100.0f32; tokens2.len() * n];
+        for (i, &t) in tokens2.iter().enumerate() {
+            region2[i * n + t] = if t == 2 { -0.16 } else { 0.0 };
+        }
+        dec2.commit_region(&region2);
+        dec2.flush();
+        assert_eq!(dec2.committed_text(), "A", "high-confidence char must pass");
+    }
+
+    #[test]
+    fn quiet_window_skip_noise() {
+        let model = Arc::new(CwModel::embedded().unwrap());
+        let cfg = DecoderConfig::default();
+        let n = (8.0 * SR as f32) as usize;
+
+        let mut state = 0x1234_5678u32;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            (state as f32 / u32::MAX as f32) * 2.0 - 1.0
+        };
+        let white: Vec<f32> = (0..n).map(|_| next()).collect();
+
+        // Narrowband 250–500 Hz noise hump.
+        let mut bp = crate::filter::BandpassFilter::new(5, 375.0, 250.0, SR as f64).unwrap();
+        let white_f64: Vec<f64> = white.iter().map(|&x| x as f64).collect();
+        let narrow: Vec<f32> = bp
+            .apply(&white_f64)
+            .into_iter()
+            .map(|x| (x * 8.0) as f32)
+            .collect();
+
+        for (name, pcm) in [("white", white), ("narrowband", narrow)] {
+            let mut dec = StreamingCwDecoder::with_config(
+                Arc::clone(&model),
+                SR as f32,
+                6.0,
+                1.2,
+                0.4,
+                cfg.clone(),
+            )
+            .unwrap();
+            let chunk = (0.5 * SR as f32) as usize;
+            for c in pcm.chunks(chunk.max(1)) {
+                dec.push_audio(c);
+            }
+            dec.flush();
+            assert_eq!(dec.committed_text(), "", "{name} produced characters");
+            assert!(
+                dec.skipped_forward_passes() > 0,
+                "{name} did not skip forward passes"
+            );
         }
     }
 }

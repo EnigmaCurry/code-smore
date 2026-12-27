@@ -33,7 +33,7 @@ pub fn app() -> Command {
                 .value_name("TONE_FREQ")
                 .value_parser(value_parser!(f32))
                 .default_value("440.0")
-                .help("Sets the tone frequency in Hz"),
+                .help("Sets the tone frequency in Hz (on `receive` this applies only to --legacy-decoder)"),
         )
         .arg(
             Arg::new("text")
@@ -198,7 +198,7 @@ pub fn app() -> Command {
                                 })
                         })
                         .help(
-                            "Minimal signal value threshold [0.0..1.0]",
+                            "Minimal signal value threshold [0.0..1.0] (--legacy-decoder only)",
                         ),
                 )
                 .arg(
@@ -217,7 +217,7 @@ pub fn app() -> Command {
                                 })
                         })
                         .help(
-                            "Bandpass filter frequency in Hz.",
+                            "Bandpass filter frequency in Hz (--legacy-decoder only)",
                         ),
                 )
                 .arg(
@@ -239,7 +239,74 @@ pub fn app() -> Command {
                         .short('d')
                         .long("device")
                         .help("Receive morse code from an audio device")
-                        .conflicts_with_all(["file", "listen"]),
+                        .conflicts_with_all(["file", "listen", "stdin"]),
+                )
+                .arg(
+                    Arg::new("stdin")
+                        .long("stdin")
+                        .help("Receive morse code from standard input (raw PCM or RIFF/WAV)")
+                        .action(clap::ArgAction::SetTrue)
+                        .conflicts_with_all(["device", "listen"]),
+                )
+                .arg(
+                    Arg::new("stdin-format")
+                        .long("stdin-format")
+                        .value_name("FORMAT")
+                        .value_parser(["auto", "wav", "s16le", "f32le"])
+                        .default_value("auto")
+                        .help("Standard input format: auto (detect WAV), wav, s16le or f32le raw PCM"),
+                )
+                .arg(
+                    Arg::new("stdin-rate")
+                        .long("stdin-rate")
+                        .value_name("HZ")
+                        .value_parser(value_parser!(u32))
+                        .default_value("48000")
+                        .help("Sample rate in Hz for raw PCM on standard input"),
+                )
+                .arg(
+                    Arg::new("stdin-channels")
+                        .long("stdin-channels")
+                        .value_name("N")
+                        .value_parser(value_parser!(u16))
+                        .default_value("1")
+                        .help("Channel count for raw PCM on standard input"),
+                )
+                .arg(
+                    Arg::new("json")
+                        .long("json")
+                        .help("Output one JSON object per line (NDJSON) with RST signal reports")
+                        .action(clap::ArgAction::SetTrue),
+                )
+                .arg(
+                    Arg::new("min-confidence")
+                        .long("min-confidence")
+                        .value_name("0.0..1.0")
+                        .value_parser(value_parser!(f32))
+                        .default_value("0.35")
+                        .help("CTC confidence gate: drop tokens below this probability (0.0 disables)"),
+                )
+                .arg(
+                    Arg::new("min-snr-db")
+                        .long("min-snr-db")
+                        .value_name("DB")
+                        .value_parser(value_parser!(f32))
+                        .default_value("4.0")
+                        .help("Quiet-window spectral-peakedness threshold in dB; skip the neural net below it (<= 0.0 disables)"),
+                )
+                .arg(
+                    Arg::new("idle-timeout")
+                        .long("idle-timeout")
+                        .value_name("SEC")
+                        .value_parser(value_parser!(f32))
+                        .default_value("3.0")
+                        .help("Audio-clock idle timeout in seconds before a transmission is considered ended"),
+                )
+                .arg(
+                    Arg::new("no-preview")
+                        .long("no-preview")
+                        .help("Skip the intermediate preview forward passes (lower live CPU use)")
+                        .action(clap::ArgAction::SetTrue),
                 ),
         )
         .subcommand(
