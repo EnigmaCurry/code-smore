@@ -1,18 +1,18 @@
 use std::fs::File;
-use std::io::{self, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::Path;
-use std::sync::mpsc::Sender;
 use std::sync::Arc;
 
 use crate::{
     fft::compute_fft_magnitude,
     fft::hann_window,
     message::Message,
-    ml_decoder::{CwModel, StreamingCwDecoder},
+    ml_decoder::CwModel,
     morse::text_to_morse,
+    receive::{self, ReceiveOptions, ReceiveSink},
     resampler::downmix_to_mono,
 };
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Result};
 use hound;
 use morse_codec::decoder::Decoder;
 use regex::Regex;
@@ -140,11 +140,264 @@ fn read_with_symphonia(path: &str) -> Result<AudioData> {
     })
 }
 
+// --------------------------------------------------------------------------- //
+// Streaming RIFF/WAV reader (stdin / `--file -`)
+// --------------------------------------------------------------------------- //
+
+/// Streaming input format for stdin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StdinFormat {
+    Auto,
+    Wav,
+    S16le,
+    F32le,
+}
+
+impl StdinFormat {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "auto" => Some(Self::Auto),
+            "wav" => Some(Self::Wav),
+            "s16le" => Some(Self::S16le),
+            "f32le" => Some(Self::F32le),
+            _ => None,
+        }
+    }
+}
+
+fn skip_bytes<R: Read>(r: &mut R, mut n: u64) -> Result<()> {
+    let mut buf = [0u8; 4096];
+    while n > 0 {
+        let take = n.min(buf.len() as u64) as usize;
+        let read = r.read(&mut buf[..take])?;
+        if read == 0 {
+            bail!("unexpected EOF while skipping WAV chunk");
+        }
+        n -= read as u64;
+    }
+    Ok(())
+}
+
+/// Decode one interleaved PCM sample (little-endian) to `f32`.
+fn decode_sample(b: &[u8], bits: u16, is_float: bool) -> f32 {
+    if is_float {
+        f32::from_le_bytes([b[0], b[1], b[2], b[3]])
+    } else {
+        match bits {
+            8 => (b[0] as i16 - 128) as f32 / 128.0,
+            16 => i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0,
+            24 => {
+                let v = (b[0] as i32) | ((b[1] as i32) << 8) | ((b[2] as i32) << 16);
+                let v = (v << 8) >> 8; // sign-extend 24-bit
+                v as f32 / 8388608.0
+            }
+            32 => i32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f32 / 2147483648.0,
+            _ => 0.0,
+        }
+    }
+}
+
+/// Decode complete interleaved frames and downmix to mono.
+fn decode_frames(bytes: &[u8], channels: usize, bits: u16, is_float: bool) -> Vec<f32> {
+    let bps = (bits / 8) as usize;
+    let frame_bytes = bps * channels;
+    if frame_bytes == 0 || bytes.len() < frame_bytes {
+        return Vec::new();
+    }
+    let n_frames = bytes.len() / frame_bytes;
+    let mut mono = Vec::with_capacity(n_frames);
+    for f in 0..n_frames {
+        let frame = &bytes[f * frame_bytes..(f + 1) * frame_bytes];
+        let mut acc = 0.0f32;
+        for c in 0..channels {
+            acc += decode_sample(&frame[c * bps..(c + 1) * bps], bits, is_float);
+        }
+        mono.push(acc / channels as f32);
+    }
+    mono
+}
+
+/// A streaming RIFF/WAV reader that parses the header incrementally and yields
+/// downmixed mono `f32` chunks.  Handles unknown-length (`0xFFFFFFFF` and `0`)
+/// RIFF/data chunks, skips non-`fmt `/non-`data` chunks (`LIST`, `JUNK`, …) and
+/// supports PCM 8/16/24/32-bit integer and 32-bit float.
+struct RiffWavStream<R: Read> {
+    reader: BufReader<R>,
+    sample_rate: u32,
+    channels: u16,
+    bits: u16,
+    is_float: bool,
+    data_remaining: u64,
+    carry: Vec<u8>,
+}
+
+impl<R: Read> RiffWavStream<R> {
+    fn open(reader: R) -> Result<Self> {
+        let mut reader = BufReader::new(reader);
+
+        let mut hdr = [0u8; 12];
+        reader
+            .read_exact(&mut hdr)
+            .map_err(|e| anyhow!("failed to read RIFF header from stream: {e}"))?;
+        if &hdr[0..4] != b"RIFF" {
+            bail!("stdin is not a RIFF/WAV stream");
+        }
+        if &hdr[8..12] != b"WAVE" {
+            bail!("RIFF stream is not WAVE audio");
+        }
+
+        let mut sample_rate = 0u32;
+        let mut channels = 0u16;
+        let mut bits = 0u16;
+        let mut is_float = false;
+        let mut fmt_found = false;
+
+        loop {
+            let mut ch = [0u8; 8];
+            if reader.read_exact(&mut ch).is_err() {
+                bail!("unexpected EOF in WAV chunk headers");
+            }
+            let id = [ch[0], ch[1], ch[2], ch[3]];
+            let size = u32::from_le_bytes([ch[4], ch[5], ch[6], ch[7]]);
+            match &id {
+                b"fmt " => {
+                    let size = size as usize;
+                    if size < 16 {
+                        bail!("WAV fmt chunk too short ({size} bytes)");
+                    }
+                    let mut f = vec![0u8; size];
+                    reader.read_exact(&mut f)?;
+                    let audio_format = u16::from_le_bytes([f[0], f[1]]);
+                    channels = u16::from_le_bytes([f[2], f[3]]);
+                    sample_rate = u32::from_le_bytes([f[4], f[5], f[6], f[7]]);
+                    bits = u16::from_le_bytes([f[14], f[15]]);
+                    if audio_format == 1 {
+                        is_float = false;
+                    } else if audio_format == 3 {
+                        is_float = true;
+                    } else {
+                        bail!("unsupported WAV audio format {audio_format} (expected 1=PCM or 3=float)");
+                    }
+                    fmt_found = true;
+                }
+                b"data" => {
+                    if !fmt_found {
+                        bail!("WAV data chunk appeared before fmt chunk");
+                    }
+                    if channels == 0 || bits == 0 {
+                        bail!("WAV fmt chunk missing channel/bit-depth info");
+                    }
+                    let data_remaining = if size == 0 || size == 0xFFFF_FFFF {
+                        u64::MAX
+                    } else {
+                        size as u64
+                    };
+                    return Ok(Self {
+                        reader,
+                        sample_rate,
+                        channels,
+                        bits,
+                        is_float,
+                        data_remaining,
+                        carry: Vec::new(),
+                    });
+                }
+                _ => {
+                    // Skip unknown chunks (word-aligned).
+                    let skip = size as u64 + (size as u64 & 1);
+                    skip_bytes(&mut reader, skip)?;
+                }
+            }
+        }
+    }
+
+    fn read_chunk(&mut self, out: &mut Vec<f32>) -> Result<usize> {
+        const CHUNK: usize = 16_384;
+        let bps = (self.bits / 8) as usize;
+        let frame_bytes = bps * self.channels as usize;
+
+        let mut want = CHUNK;
+        if self.data_remaining != u64::MAX {
+            want = want.min(self.data_remaining as usize);
+            if want == 0 {
+                return Ok(0);
+            }
+        }
+        let mut buf = vec![0u8; want];
+        let n = self.reader.read(&mut buf)?;
+        if n == 0 {
+            return Ok(0);
+        }
+        if self.data_remaining != u64::MAX {
+            self.data_remaining -= n as u64;
+        }
+
+        self.carry.extend_from_slice(&buf[..n]);
+        let used = (self.carry.len() / frame_bytes) * frame_bytes;
+        if used == 0 {
+            return Ok(0);
+        }
+        let mono = decode_frames(&self.carry[..used], self.channels as usize, self.bits, self.is_float);
+        self.carry.drain(..used);
+        out.extend_from_slice(&mono);
+        Ok(mono.len())
+    }
+}
+
+/// Streaming raw (headerless) PCM reader, `s16le` or `f32le`, downmixed to mono.
+struct RawPcmStream<R: Read> {
+    reader: BufReader<R>,
+    is_float: bool,
+    channels: usize,
+    carry: Vec<u8>,
+}
+
+impl<R: Read> RawPcmStream<R> {
+    fn new(reader: R, is_float: bool, channels: usize) -> Self {
+        Self {
+            reader: BufReader::new(reader),
+            is_float,
+            channels: channels.max(1),
+            carry: Vec::new(),
+        }
+    }
+
+    fn read_chunk(&mut self, out: &mut Vec<f32>) -> Result<usize> {
+        const CHUNK: usize = 16_384;
+        let bps = if self.is_float { 4 } else { 2 };
+        let frame_bytes = bps * self.channels;
+
+        let mut buf = [0u8; CHUNK];
+        let n = self.reader.read(&mut buf)?;
+        if n == 0 {
+            return Ok(0);
+        }
+        self.carry.extend_from_slice(&buf[..n]);
+        let used = (self.carry.len() / frame_bytes) * frame_bytes;
+        if used == 0 {
+            return Ok(0);
+        }
+        let mono = decode_frames(
+            &self.carry[..used],
+            self.channels,
+            if self.is_float { 32 } else { 16 },
+            self.is_float,
+        );
+        self.carry.drain(..used);
+        out.extend_from_slice(&mono);
+        Ok(mono.len())
+    }
+}
+
+// --------------------------------------------------------------------------- //
+// Plain streaming decoders (parity path, used by tests)
+// --------------------------------------------------------------------------- //
+
 /// Drive `StreamingCwDecoder` over `samples` (mono, `sample_rate` Hz) in
-/// input-rate chunks (~1.2 s, floored at 1024 samples).  `on_commit` is invoked
-/// for every delta committed by `push_audio` (i.e. before EOF), and `on_preview`
-/// whenever the live preview changes to a non-empty value.  Returns the full
-/// committed text plus the text committed by the final `flush()`.
+/// input-rate chunks.  `on_commit` is invoked for every delta committed by
+/// `push_audio`, and `on_preview` whenever the live preview changes.  Returns
+/// the full committed text plus the text committed by the final `flush()`.
+#[cfg(test)]
 fn stream_decode_audio<F, G>(
     model: &Arc<CwModel>,
     samples: &[f32],
@@ -156,7 +409,8 @@ where
     F: FnMut(&str) -> Result<()>,
     G: FnMut(&str) -> Result<()>,
 {
-    let mut decoder = StreamingCwDecoder::new(Arc::clone(model), sample_rate as f32)?;
+    let mut decoder =
+        crate::ml_decoder::StreamingCwDecoder::new(Arc::clone(model), sample_rate as f32)?;
     let chunk = ((sample_rate as f32) * 1.2) as usize;
     let chunk = chunk.max(1024);
     let mut last_preview = String::new();
@@ -172,21 +426,21 @@ where
             }
         }
     }
-    let tail = decoder.flush();
+    let (tail, _tail_conf, _tail_end) = decoder.flush();
     Ok((decoder.committed_text().to_string(), tail))
 }
 
 /// Streams the plain-text decode to `out`, trimming leading whitespace before
 /// the first non-space character and flushing after every committed delta so
 /// text appears live.
+#[cfg(test)]
 struct TextStreamWriter<'a, W: Write> {
     out: &'a mut W,
     started: bool,
-    /// Trailing whitespace held back so it can be dropped at EOF (or flushed
-    /// once a later non-whitespace delta proves it is interior).
     pending_ws: String,
 }
 
+#[cfg(test)]
 impl<'a, W: Write> TextStreamWriter<'a, W> {
     fn new(out: &'a mut W) -> Self {
         Self {
@@ -229,15 +483,15 @@ impl<'a, W: Write> TextStreamWriter<'a, W> {
     }
 }
 
-/// Incrementally converts committed text to `--morse`, tokenising on whitespace
-/// exactly like `text_to_morse` so the concatenated stream is identical to
-/// `text_to_morse(&full_text)`.
+/// Incrementally converts committed text to `--morse`.
+#[cfg(test)]
 struct MorseStreamer<'a, W: Write> {
     out: &'a mut W,
     current_word: String,
     wrote_word: bool,
 }
 
+#[cfg(test)]
 impl<'a, W: Write> MorseStreamer<'a, W> {
     fn new(out: &'a mut W) -> Self {
         Self {
@@ -280,10 +534,9 @@ impl<'a, W: Write> MorseStreamer<'a, W> {
     }
 }
 
-/// Stream the ML decode of `samples` to `out` as text or `--morse`, matching the
-/// batch `streaming_decode_text` output (trimmed) exactly and flushing after
-/// every committed chunk so output appears live.  No trailing newline is
-/// written.
+/// Stream the ML decode of `samples` to `out` as text or `--morse` (parity
+/// path).  No trailing newline is written.
+#[cfg(test)]
 fn stream_decode_to_writer<W: Write>(
     model: &Arc<CwModel>,
     samples: &[f32],
@@ -316,59 +569,140 @@ fn stream_decode_to_writer<W: Write>(
     Ok(())
 }
 
-/// Decode a whole file with the ML model, streaming decoded text to stdout (or
-/// the TUI channel) as each sliding window commits.
-fn decode_file_with_model(
-    file_name: &str,
-    model: &Arc<CwModel>,
-    output_morse: bool,
-    tx: &Option<Sender<String>>,
-) -> Result<()> {
-    let audio = read_audio_file(file_name)?;
-    println!("Sample rate: {} Hz", audio.sample_rate);
-    println!("Channels: {}", audio.channels);
-    println!(
-        "Duration: {:.1} s",
-        audio.samples.len() as f64 / audio.sample_rate as f64
-    );
+// --------------------------------------------------------------------------- //
+// `receive` entry points (ML + legacy)
+// --------------------------------------------------------------------------- //
 
-    if let Some(tx) = tx {
-        // Channel protocol: `:typing:` previews on updates, final message on EOF.
-        let (full, _tail) = stream_decode_audio(
-            model,
-            &audio.samples,
-            audio.sample_rate,
-            |_delta| Ok(()),
-            |preview| {
-                let _ = tx.send(format!(":typing:{preview}"));
-                Ok(())
-            },
-        )?;
-
-        let content = if output_morse {
-            text_to_morse(full.trim())
-        } else {
-            full.trim().to_string()
-        };
-        if !content.trim().is_empty() {
-            let _ = tx.send(content);
-        }
+fn print_file_info(audio: &AudioData, json: bool) {
+    if json {
+        log::info!("Sample rate: {} Hz", audio.sample_rate);
+        log::info!("Channels: {}", audio.channels);
+        log::info!(
+            "Duration: {:.1} s",
+            audio.samples.len() as f64 / audio.sample_rate as f64
+        );
     } else {
-        let stdout = io::stdout();
-        let mut out = stdout.lock();
-        stream_decode_to_writer(
-            model,
-            &audio.samples,
-            audio.sample_rate,
-            output_morse,
-            &mut out,
-        )?;
-        writeln!(out)?;
+        println!("Sample rate: {} Hz", audio.sample_rate);
+        println!("Channels: {}", audio.channels);
+        println!(
+            "Duration: {:.1} s",
+            audio.samples.len() as f64 / audio.sample_rate as f64
+        );
+    }
+}
+
+/// Stream an in-memory mono clip through the ML decoder, emitting text/morse/
+/// JSON via `sink`.
+fn stream_samples(
+    model: &Arc<CwModel>,
+    samples: &[f32],
+    sample_rate: u32,
+    opts: &ReceiveOptions,
+    sink: &mut ReceiveSink<impl Write>,
+) -> Result<()> {
+    let mut dec = receive::build_decoder(model, sample_rate as f32, opts)?;
+    let chunk = ((sample_rate as f32) * 0.5) as usize;
+    let chunk = chunk.max(1024);
+    let mut pos = 0usize;
+    receive::drive_decoder(&mut dec, sink, |buf| {
+        if pos >= samples.len() {
+            return Ok(0);
+        }
+        let end = (pos + chunk).min(samples.len());
+        buf.extend_from_slice(&samples[pos..end]);
+        let n = end - pos;
+        pos = end;
+        Ok(n)
+    })
+}
+
+/// `receive --file PATH` (ML path).  `PATH == "-"` reads a streaming WAV from
+/// stdin.
+fn receive_file_ml(file_name: &str, model: &Arc<CwModel>, opts: &ReceiveOptions) -> Result<()> {
+    let stdout = io::stdout();
+    let mut out = stdout.lock();
+
+    if file_name == "-" {
+        let mut sink = ReceiveSink::new(&mut out, opts);
+        receive_stdin_ml_impl(StdinFormat::Auto, 48000, 1, model, opts, &mut sink)?;
         out.flush()?;
+        return Ok(());
+    }
+
+    let mut sink = ReceiveSink::new(&mut out, opts);
+    let audio = read_audio_file(file_name)?;
+    print_file_info(&audio, opts.json);
+    stream_samples(model, &audio.samples, audio.sample_rate, opts, &mut sink)?;
+    out.flush()?;
+    Ok(())
+}
+
+/// `receive --file -` / `receive --stdin` (ML path).
+pub fn receive_stdin(
+    format: StdinFormat,
+    rate: u32,
+    channels: u16,
+    model: &Arc<CwModel>,
+    opts: &ReceiveOptions,
+) -> Result<()> {
+    let stdout = io::stdout();
+    let mut out = stdout.lock();
+    let mut sink = ReceiveSink::new(&mut out, opts);
+    receive_stdin_ml_impl(format, rate, channels, model, opts, &mut sink)?;
+    out.flush()?;
+    Ok(())
+}
+
+/// Core streaming-stdin driver (used by both `receive --file -` and `receive
+/// --stdin`).
+fn receive_stdin_ml_impl<W: Write>(
+    format: StdinFormat,
+    rate: u32,
+    channels: u16,
+    model: &Arc<CwModel>,
+    opts: &ReceiveOptions,
+    sink: &mut ReceiveSink<W>,
+) -> Result<()> {
+    let stdin = io::stdin();
+    let mut reader = BufReader::new(stdin.lock());
+
+    let is_wav = match format {
+        StdinFormat::Wav => true,
+        StdinFormat::S16le | StdinFormat::F32le => false,
+        StdinFormat::Auto => {
+            let buf = reader.fill_buf()?;
+            buf.len() >= 4 && &buf[0..4] == b"RIFF"
+        }
+    };
+
+    if is_wav {
+        let wav = RiffWavStream::open(reader)?;
+        log::info!("Sample rate: {} Hz", wav.sample_rate);
+        log::info!("Channels: {}", wav.channels);
+        let mut dec = receive::build_decoder(model, wav.sample_rate as f32, opts)?;
+        let mut wav = wav;
+        receive::drive_decoder(&mut dec, sink, |buf| wav.read_chunk(buf))?;
+    } else {
+        let (is_float, sample_rate, channels) = match format {
+            StdinFormat::F32le => (true, rate, channels),
+            StdinFormat::S16le => (false, rate, channels),
+            StdinFormat::Auto => (false, rate, channels),
+            StdinFormat::Wav => unreachable!(),
+        };
+        log::info!("Sample rate: {} Hz", sample_rate);
+        log::info!("Channels: {}", channels);
+        let mut raw = RawPcmStream::new(reader, is_float, channels as usize);
+        let mut dec = receive::build_decoder(model, sample_rate as f32, opts)?;
+        receive::drive_decoder(&mut dec, sink, |buf| raw.read_chunk(buf))?;
     }
     Ok(())
 }
 
+/// `receive --file PATH`.
+///
+/// Uses the ML decoder when `model` is `Some`, otherwise the legacy FFT
+/// decoder.  `opts` carries the ML-specific flags (`--json`, `--morse`,
+/// `--no-preview`, `--min-confidence`, `--min-snr-db`, `--idle-timeout`).
 #[allow(clippy::too_many_arguments)]
 pub fn listen_to_file(
     file_name: &str,
@@ -376,17 +710,18 @@ pub fn listen_to_file(
     _bandwidth: f32,
     threshold: f32,
     dot_duration: u32,
-    output_morse: bool,
-    tx: Option<Sender<String>>,
     model: Option<Arc<CwModel>>,
+    opts: &ReceiveOptions,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    // ML path (when a model is available and no --legacy-decoder was given).
     if let Some(model) = &model {
-        return decode_file_with_model(file_name, model, output_morse, &tx)
+        return receive_file_ml(file_name, model, opts)
             .map_err(|e| -> Box<dyn std::error::Error> { e.into() });
     }
 
     // Legacy FFT threshold decoder.
+    if file_name == "-" {
+        return Err(anyhow!("--file - (stdin) requires the ML decoder").into());
+    }
     println!("Opening file: {}", file_name);
     let mut reader = hound::WavReader::new(BufReader::new(File::open(file_name)?))?;
     let spec = reader.spec();
@@ -433,13 +768,6 @@ pub fn listen_to_file(
                 decoder.signal_event(duration as u16, last_signal_state);
                 let mut msg = decoder.message.as_str().to_string();
                 msg = whitespace_regex.replace_all(&msg, " ").to_string();
-
-                if let Some(tx) = &tx
-                    && !msg.trim().is_empty()
-                {
-                    let _ = tx.send(format!(":typing:{}", msg));
-                }
-
                 last_signal_state = tone_detected;
                 last_signal_change_sample = sample_clock;
             }
@@ -455,18 +783,12 @@ pub fn listen_to_file(
                 if !msg.is_empty() {
                     let m = Message {
                         timestamp: format!("{:.3} sec", sample_clock as f32 / sample_rate),
-                        content: if output_morse {
+                        content: if opts.morse {
                             text_to_morse(&msg)
                         } else {
                             msg.clone()
                         },
                     };
-
-                    if let Some(tx) = tx.as_ref()
-                        && !m.content.trim().is_empty()
-                    {
-                        let _ = tx.send(m.content.clone());
-                    }
 
                     println!("[{}] > {}", m.timestamp, m.content);
                     message_log.push(m.clone());
@@ -506,8 +828,6 @@ mod tests {
             .to_string()
     }
 
-    /// Batch reference: resample to 3200 Hz (like the pre-streaming code path)
-    /// and run the whole-clip `streaming_decode_text`.
     fn batch_reference(model: &CwModel, samples: &[f32], rate: u32) -> String {
         let mono_3200 = if (rate as f32 - 3200.0).abs() < 1.0 {
             samples.to_vec()
@@ -581,8 +901,6 @@ mod tests {
         assert_eq!(streamed, expected);
     }
 
-    /// Drive `TextStreamWriter` with a sequence of committed deltas plus the EOF
-    /// tail, then append the caller's trailing newline.
     fn writer_output(pushes: &[&str], tail: &str) -> String {
         let mut buf = Vec::new();
         {
@@ -612,5 +930,220 @@ mod tests {
     #[test]
     fn text_stream_writer_all_whitespace_is_empty() {
         assert_eq!(writer_output(&["   "], "  "), "\n");
+    }
+
+    // --------------------------------------------------------------------- //
+    // Streaming RIFF/WAV + raw PCM reader tests
+    // --------------------------------------------------------------------- //
+
+    fn wav_header_bytes(
+        sample_rate: u32,
+        channels: u16,
+        bits: u16,
+        is_float: bool,
+        data_len: u32,
+        unknown_data_len: bool,
+    ) -> Vec<u8> {
+        let audio_format: u16 = if is_float { 3 } else { 1 };
+        let block_align = channels * (bits / 8);
+        let byte_rate = sample_rate * block_align as u32;
+
+        let mut out = Vec::new();
+        out.extend_from_slice(b"RIFF");
+        let riff_size = if unknown_data_len {
+            0xFFFF_FFFFu32
+        } else {
+            36 + data_len
+        };
+        out.extend_from_slice(&riff_size.to_le_bytes());
+        out.extend_from_slice(b"WAVE");
+        out.extend_from_slice(b"fmt ");
+        out.extend_from_slice(&16u32.to_le_bytes());
+        out.extend_from_slice(&audio_format.to_le_bytes());
+        out.extend_from_slice(&channels.to_le_bytes());
+        out.extend_from_slice(&sample_rate.to_le_bytes());
+        out.extend_from_slice(&byte_rate.to_le_bytes());
+        out.extend_from_slice(&block_align.to_le_bytes());
+        out.extend_from_slice(&bits.to_le_bytes());
+        out.extend_from_slice(b"data");
+        let data_field = if unknown_data_len { 0xFFFF_FFFFu32 } else { data_len };
+        out.extend_from_slice(&data_field.to_le_bytes());
+        out
+    }
+
+    fn s16le_bytes(samples: &[i16]) -> Vec<u8> {
+        samples
+            .iter()
+            .flat_map(|s| s.to_le_bytes())
+            .collect()
+    }
+
+    #[test]
+    fn riff_wav_reader_16bit_mono_unknown_length() {
+        let data: Vec<i16> = (0..1000).map(|i| (i as f32).sin() as i16).collect();
+        let mut bytes = wav_header_bytes(16000, 1, 16, false, data.len() as u32 * 2, true);
+        bytes.extend_from_slice(&s16le_bytes(&data));
+
+        let mut reader = RiffWavStream::open(&bytes[..]).unwrap();
+        assert_eq!(reader.sample_rate, 16000);
+        assert_eq!(reader.channels, 1);
+        let mut out = Vec::new();
+        let mut total = 0usize;
+        loop {
+            let n = reader.read_chunk(&mut out).unwrap();
+            total += n;
+            if n == 0 {
+                break;
+            }
+        }
+        assert_eq!(total, 1000);
+        assert_eq!(out.len(), 1000);
+        // Spot-check a decoded sample.
+        assert!((out[0] - (data[0] as f32 / 32768.0)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn riff_wav_reader_16bit_stereo_downmix() {
+        // Left = 1000, right = 0 in each frame -> mono should be 500.
+        let data: Vec<i16> = (0..64).flat_map(|_| [1000i16, 0i16]).collect();
+        let mut bytes = wav_header_bytes(8000, 2, 16, false, data.len() as u32 * 2, true);
+        bytes.extend_from_slice(&s16le_bytes(&data));
+
+        let mut reader = RiffWavStream::open(&bytes[..]).unwrap();
+        assert_eq!(reader.channels, 2);
+        let mut out = Vec::new();
+        let mut n = 0usize;
+        loop {
+            let r = reader.read_chunk(&mut out).unwrap();
+            n += r;
+            if r == 0 {
+                break;
+            }
+        }
+        assert_eq!(n, 64);
+        assert_eq!(out.len(), 64);
+        assert!((out[0] - (500.0 / 32768.0)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn riff_wav_reader_f32() {
+        let data: Vec<f32> = (0..256).map(|i| (i as f32) * 0.001).collect();
+        let mut bytes = wav_header_bytes(48000, 1, 32, true, data.len() as u32 * 4, false);
+        for s in &data {
+            bytes.extend_from_slice(&s.to_le_bytes());
+        }
+
+        let mut reader = RiffWavStream::open(&bytes[..]).unwrap();
+        assert!(reader.is_float);
+        let mut out = Vec::new();
+        loop {
+            let r = reader.read_chunk(&mut out).unwrap();
+            if r == 0 {
+                break;
+            }
+        }
+        assert_eq!(out.len(), 256);
+        assert!((out[255] - data[255]).abs() < 1e-7);
+    }
+
+    #[test]
+    fn riff_wav_skips_junk_and_list_chunks() {
+        let data: Vec<i16> = (0..32).map(|_| 500i16).collect();
+        let bytes = wav_header_bytes(8000, 1, 16, false, data.len() as u32 * 2, false);
+        // Insert a JUNK chunk before the data chunk by re-building the header.
+        let mut full = Vec::new();
+        full.extend_from_slice(&bytes[..36]); // RIFF + fmt (through fmt chunk)
+        full.extend_from_slice(b"JUNK");
+        full.extend_from_slice(&4u32.to_le_bytes());
+        full.extend_from_slice(&[0u8; 4]);
+        full.extend_from_slice(b"data");
+        full.extend_from_slice(&(data.len() as u32 * 2).to_le_bytes());
+        full.extend_from_slice(&s16le_bytes(&data));
+
+        let mut reader = RiffWavStream::open(&full[..]).unwrap();
+        let mut out = Vec::new();
+        loop {
+            let r = reader.read_chunk(&mut out).unwrap();
+            if r == 0 {
+                break;
+            }
+        }
+        assert_eq!(out.len(), 32);
+    }
+
+    #[test]
+    fn raw_pcm_s16le_and_f32le() {
+        // s16le
+        let data: Vec<i16> = (0..64).map(|i| (i as f32).sin() as i16).collect();
+        let bytes = s16le_bytes(&data);
+        let mut raw = RawPcmStream::new(&bytes[..], false, 1);
+        let mut out = Vec::new();
+        loop {
+            let r = raw.read_chunk(&mut out).unwrap();
+            if r == 0 {
+                break;
+            }
+        }
+        assert_eq!(out.len(), 64);
+
+        // f32le
+        let fdata: Vec<f32> = (0..64).map(|i| i as f32 * 0.01).collect();
+        let mut fbytes = Vec::new();
+        for s in &fdata {
+            fbytes.extend_from_slice(&s.to_le_bytes());
+        }
+        let mut fraw = RawPcmStream::new(&fbytes[..], true, 1);
+        let mut fout = Vec::new();
+        loop {
+            let r = fraw.read_chunk(&mut fout).unwrap();
+            if r == 0 {
+                break;
+            }
+        }
+        assert_eq!(fout.len(), 64);
+        assert!((fout[5] - fdata[5]).abs() < 1e-7);
+    }
+
+    /// RST / `tone_hz` / `wpm` / `snr_db` estimation on the 20 WPM paddle
+    /// sample: tone near 660 Hz, WPM near 18–21, `rst` starts with `5` and ends
+    /// with `9`.
+    #[test]
+    fn rst_metrics_paddle_sample() {
+        let model = embedded_model();
+        let audio = read_audio_file(&paddle_sample_path()).unwrap();
+
+        let opts = ReceiveOptions::default();
+        let mut dec = crate::ml_decoder::StreamingCwDecoder::with_config(
+            model,
+            audio.sample_rate as f32,
+            6.0,
+            1.2,
+            0.4,
+            opts.decoder_config(),
+        )
+        .unwrap();
+        let chunk = ((audio.sample_rate as f32) * 0.5) as usize;
+        for c in audio.samples.chunks(chunk.max(1)) {
+            dec.push_audio(c);
+        }
+        dec.flush();
+
+        let metrics = dec.metrics().expect("paddle sample should yield signal metrics");
+        eprintln!(
+            "paddle metrics: tone={:?} snr={:?} wpm={:?} rst={:?}",
+            metrics.tone_hz, metrics.snr_db, metrics.wpm, metrics.rst
+        );
+
+        let tone = metrics.tone_hz.expect("tone_hz");
+        assert!(
+            (tone - 660.0).abs() < 60.0,
+            "tone_hz {tone} not near 660 Hz"
+        );
+        let wpm = metrics.wpm.expect("wpm");
+        assert!((18..=21).contains(&wpm), "wpm {wpm} not in 18..=21");
+        assert!(metrics.snr_db.is_some(), "snr_db should be estimated");
+        let rst = metrics.rst.as_deref().unwrap_or("");
+        assert!(rst.starts_with('5'), "rst {rst:?} should start with 5");
+        assert!(rst.ends_with('9'), "rst {rst:?} should end with 9");
     }
 }

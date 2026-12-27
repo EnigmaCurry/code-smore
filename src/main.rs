@@ -10,7 +10,7 @@ use std::sync::Arc;
 use code_smore::pipewire::ensure_pipewire;
 
 use code_smore::ml_decoder::CwModel;
-use code_smore::{alsa, cli, fecr_quiz, file, morse, pipewire};
+use code_smore::{alsa, cli, fecr_quiz, file, morse, pipewire, receive};
 use code_smore::{credits::print_credits, morse::text_to_morse};
 fn main() {
     let mut cmd = cli::app();
@@ -186,6 +186,10 @@ fn main() {
                 .get_one::<bool>("listen")
                 .copied()
                 .unwrap_or(false);
+            let stdin = sub_matches
+                .get_one::<bool>("stdin")
+                .copied()
+                .unwrap_or(false);
             let threshold = sub_matches
                 .get_one::<f32>("threshold")
                 .copied()
@@ -194,13 +198,25 @@ fn main() {
                 .get_one::<f32>("bandwidth")
                 .copied()
                 .unwrap_or(200.0);
+
+            // ML receive options.
+            let opts = receive::ReceiveOptions {
+                json: sub_matches.get_flag("json"),
+                morse: *morse,
+                no_preview: sub_matches.get_flag("no-preview"),
+                min_confidence: *sub_matches
+                    .get_one::<f32>("min-confidence")
+                    .expect("Missing --min-confidence default"),
+                min_snr_db: *sub_matches
+                    .get_one::<f32>("min-snr-db")
+                    .expect("Missing --min-snr-db default"),
+                idle_timeout_s: *sub_matches
+                    .get_one::<f32>("idle-timeout")
+                    .expect("Missing --idle-timeout default"),
+            };
+
             if listen {
-                // Receive from audio device
-                let file = sub_matches.get_one::<String>("file").map(|s| s.to_string());
-                if let Some(_file) = &file {
-                    error!("TODO. Audio file input is not supported yet.");
-                    std::process::exit(1);
-                }
+                // Receive from the PipeWire desktop audio monitor.
                 if cfg!(target_os = "linux") {
                     ensure_pipewire();
                     pipewire::listen(
@@ -208,12 +224,31 @@ fn main() {
                         bandwidth,
                         threshold,
                         dot_duration,
-                        *morse,
                         model.clone(),
+                        &opts,
                     )
                     .expect("pipewire::listen() failed");
                 } else {
                     error!("Sorry, the listen feature is only supported on Linux right now.");
+                    std::process::exit(1);
+                }
+            } else if stdin {
+                let format = sub_matches
+                    .get_one::<String>("stdin-format")
+                    .map(|s| file::StdinFormat::parse(s).expect("invalid --stdin-format"))
+                    .unwrap_or(file::StdinFormat::Auto);
+                let rate = *sub_matches
+                    .get_one::<u32>("stdin-rate")
+                    .expect("Missing --stdin-rate default");
+                let channels = *sub_matches
+                    .get_one::<u16>("stdin-channels")
+                    .expect("Missing --stdin-channels default");
+                if let Some(model) = &model {
+                    file::receive_stdin(format, rate, channels, model, &opts)
+                        .map_err(|e| -> Box<dyn std::error::Error> { e.into() })
+                        .expect("receive --stdin failed");
+                } else {
+                    eprintln!("Error: --stdin requires the ML decoder (drop --legacy-decoder).");
                     std::process::exit(1);
                 }
             } else if let Some(file_name) = sub_matches
@@ -226,11 +261,10 @@ fn main() {
                     bandwidth,
                     threshold,
                     dot_duration,
-                    *morse,
-                    None,
                     model.clone(),
+                    &opts,
                 )
-                .expect("alsa::listen_with_alsa() failed");
+                .expect("receive --file failed");
             } else if let Some(device_name) = sub_matches
                 .get_one::<String>("device")
                 .filter(|s| !s.is_empty())
@@ -243,8 +277,8 @@ fn main() {
                         bandwidth,
                         threshold,
                         dot_duration,
-                        *morse,
                         model.clone(),
+                        &opts,
                     )
                     .expect("alsa::listen_with_alsa() failed");
                 }
@@ -258,7 +292,8 @@ fn main() {
                 eprintln!("Error: You must specify an input method. Try one of:");
                 eprintln!("  --listen");
                 eprintln!("  --device <name>");
-                eprintln!("  --file <path>   (not implemented yet)");
+                eprintln!("  --file <path>");
+                eprintln!("  --stdin   (or --file -)");
                 println!();
                 cmd.find_subcommand_mut("receive")
                     .expect("Missing 'receive' subcommand")

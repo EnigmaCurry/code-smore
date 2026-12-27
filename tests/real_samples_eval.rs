@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use code_smore::file::read_audio_file;
 use code_smore::ml_decoder::{
-    CwModel, StreamingCwDecoder, EMBEDDED_MODEL_BYTES, N_CLASSES, SR,
+    CwModel, DecoderConfig, StreamingCwDecoder, EMBEDDED_MODEL_BYTES, N_CLASSES, SR,
 };
 
 fn sample_path(rel: &str) -> String {
@@ -99,10 +99,19 @@ fn cer(reference: &str, hypothesis: &str) -> f64 {
 // Decode helpers
 // --------------------------------------------------------------------------- //
 
-/// Run the streaming decoder over `samples` at their native sample rate.
+/// Run the streaming decoder over `samples` at their native sample rate, with
+/// the *default* receive gates (confidence 0.35, quiet-window skip 4 dB) so this
+/// test verifies those thresholds do not degrade real-sample accuracy.
 fn decode_pcm(model: &Arc<CwModel>, samples: &[f32], sample_rate: u32) -> String {
-    let mut decoder =
-        StreamingCwDecoder::new(Arc::clone(model), sample_rate as f32).expect("streaming decoder");
+    let mut decoder = StreamingCwDecoder::with_config(
+        Arc::clone(model),
+        sample_rate as f32,
+        6.0,
+        1.2,
+        0.4,
+        DecoderConfig::default(),
+    )
+    .expect("streaming decoder");
     let chunk = ((sample_rate as f32) * 0.5) as usize;
     for c in samples.chunks(chunk.max(1)) {
         let _update = decoder.push_audio(c);
