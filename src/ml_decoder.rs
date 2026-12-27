@@ -15,7 +15,7 @@
 //! * `ctc_greedy_decode` collapses repeats and drops the CTC blank.
 //! * `StreamingCwDecoder` stitches sliding-window posteriors exactly like
 //!   `spec.streaming_decode` and exposes a push/flush/reset interface for live
-//!   `receive` / `transceive`.
+//!   `receive`.
 
 use std::sync::Arc;
 
@@ -56,7 +56,7 @@ pub const VOCAB: [&str; N_CLASSES] = [
 ];
 
 /// The trained `smore_cw_v1.bin` model (f16 weights) compiled into the binary,
-/// so `receive` / `transceive` work out of the box with no external files.
+/// so `receive` works out of the box with no external files.
 pub const EMBEDDED_MODEL_BYTES: &[u8] = include_bytes!("../models/smore_cw_v1.bin");
 
 /// Default model search paths (after `--model` and the `CODE_SMORE_MODEL`
@@ -1143,8 +1143,8 @@ impl StreamingCwDecoder {
         &self.committed_text
     }
 
-    /// Reset the decoder (TX→RX transition in `transceive`): drops buffered
-    /// audio and re-arms the windowing from a clean slate.
+    /// Reset the decoder: drops buffered audio and re-arms the windowing from a
+    /// clean slate.
     pub fn reset(&mut self) {
         self.resampler.reset();
         self.buf.clear();
