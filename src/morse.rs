@@ -1,7 +1,9 @@
 #![allow(unused_imports)]
 use crate::prelude::*;
 use anyhow;
+#[cfg(feature = "audio")]
 use rodio::cpal::traits::HostTrait;
+#[cfg(feature = "audio")]
 use rodio::DeviceTrait;
 #[cfg(feature = "audio")]
 use rodio::{OutputStream, Sink, Source};
@@ -49,6 +51,7 @@ impl Iterator for Tone {
 /// Uses a 5 ms Hann ramp, clamped to at most half the tone's total duration so
 /// that very short tones (fast WPM) still have a complete, non-overlapping
 /// attack and release.
+#[allow(dead_code)]
 fn ramp_samples(duration: u32, sample_rate: u32) -> u32 {
     let total_samples = sample_rate * duration / 1000;
     if total_samples < 2 {
@@ -64,6 +67,7 @@ fn ramp_samples(duration: u32, sample_rate: u32) -> u32 {
 /// The attack rises from `0` at `sample_index == 0` to `1` at the end of the
 /// ramp, and the release falls symmetrically back to `0` at the final sample.
 /// `ramp_samples` must already be clamped to `<= total_samples / 2`.
+#[allow(dead_code)]
 fn raised_cosine_envelope(sample_index: u32, total_samples: u32, ramp_samples: u32) -> f32 {
     if ramp_samples == 0 || total_samples == 0 {
         return 1.0;
@@ -321,6 +325,12 @@ impl MorsePlayer {
             stream: Arc::new(stream),
             stream_handle: Arc::new(handle),
         })
+    }
+
+    #[cfg(not(feature = "audio"))]
+    pub fn new_with_device(_device_name: &str) -> anyhow::Result<Self> {
+        error!("Error: Audio feature is disabled. Cannot initialize audio device.");
+        Ok(Self {})
     }
 
     pub fn new() -> Self {
