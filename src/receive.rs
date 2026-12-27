@@ -41,6 +41,7 @@ impl ReceiveOptions {
             min_confidence: self.min_confidence,
             min_snr_db: self.min_snr_db,
             no_preview: self.no_preview,
+            prosigns: true,
         }
     }
 }
@@ -94,7 +95,7 @@ impl<W: Write> ReceiveSink<W> {
             if !update.committed.is_empty() {
                 let line = render_event(
                     dec.audio_time_s(),
-                    EventKind::Committed(&update.committed),
+                    EventKind::Committed(&update.committed, dec.released(), dec.stream_time_s() as f64),
                     update.confidence,
                     update.metrics.as_ref(),
                 );
@@ -140,7 +141,7 @@ impl<W: Write> ReceiveSink<W> {
             if !tail.is_empty() {
                 let line = render_event(
                     dec.audio_time_s(),
-                    EventKind::Committed(tail),
+                    EventKind::Committed(tail, dec.released(), dec.stream_time_s() as f64),
                     tail_confidence,
                     dec.metrics().as_ref(),
                 );
@@ -205,7 +206,7 @@ impl<W: Write> ReceiveSink<W> {
         if self.current_word.is_empty() {
             return Ok(());
         }
-        let morse = text_to_morse(&self.current_word);
+        let morse = crate::prosign::word_to_morse(&self.current_word, text_to_morse);
         if self.wrote_word {
             self.out.write_all(b" / ")?;
         }

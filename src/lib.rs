@@ -18,5 +18,6 @@ pub mod ml_decoder;
 pub mod morse;
 pub mod pipewire;
 pub mod prelude;
+pub mod prosign;
 pub mod receive;
 pub mod resampler;

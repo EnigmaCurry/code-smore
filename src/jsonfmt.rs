@@ -4,7 +4,7 @@
 //! module builds those lines without pulling in `serde_json`, keeping
 //! `Cargo.lock` untouched.
 
-use crate::ml_decoder::SignalMetrics;
+use crate::ml_decoder::{SignalMetrics, TimedToken};
 
 /// Escape a string for inclusion inside a JSON double-quoted string.
 pub fn json_escape(s: &str) -> String {
@@ -90,6 +90,16 @@ impl JsonObject {
         self.buf.push_str(if value { "true" } else { "false" });
     }
 
+    /// `[["C",1.25],["Q",1.81]]`
+    pub fn timed(&mut self, key: &str, tokens: &[TimedToken]) {
+        self.comma();
+        let list: Vec<String> = tokens
+            .iter()
+            .map(|(text, at)| format!("[\"{}\",{}]", json_escape(text), fmt_f64(*at, 2)))
+            .collect();
+        self.buf.push_str(&format!("\"{key}\":[{}]", list.join(",")));
+    }
+
     pub fn finish(self) -> String {
         let mut s = self.buf;
         s.push('}');
@@ -107,7 +117,9 @@ impl Default for JsonObject {
 #[derive(Clone, Copy, Debug)]
 pub enum EventKind<'a> {
     Preview(&'a str),
-    Committed(&'a str),
+    /// The text, its pieces with the time each was keyed, and the time of the
+    /// newest audio (so that a reader knows how long ago that was).
+    Committed(&'a str, &'a [TimedToken], f64),
     End,
 }
 
@@ -127,7 +139,11 @@ pub fn render_event(
     o.num("t", t as f64, 1);
     match kind {
         EventKind::Preview(s) => o.str("preview", s),
-        EventKind::Committed(s) => o.str("committed", s),
+        EventKind::Committed(s, tokens, now) => {
+            o.str("committed", s);
+            o.num("now", now, 2);
+            o.timed("tokens", tokens);
+        }
         EventKind::End => o.bool("end", true),
     }
     if let Some(c) = confidence {
@@ -182,6 +198,16 @@ mod tests {
         let metrics = SignalMetrics::default();
         let s = render_event(19.2, EventKind::End, None, Some(&metrics));
         assert_eq!(s, "{\"t\":19.2,\"end\":true}");
+    }
+
+    #[test]
+    fn committed_has_times() {
+        let tokens = [("K".to_string(), 1.254), ("<SK>".to_string(), 1.9)];
+        let s = render_event(7.2, EventKind::Committed("K<SK>", &tokens, 8.41), None, None);
+        assert_eq!(
+            s,
+            "{\"t\":7.2,\"committed\":\"K<SK>\",\"now\":8.41,\"tokens\":[[\"K\",1.25],[\"<SK>\",1.90]]}"
+        );
     }
 
     #[test]

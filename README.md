@@ -184,6 +184,9 @@ The built-in decoder's 46-class vocabulary recognises `A`–`Z`, `0`–`9`,
 punctuation (`.` `,` `?` `/` `-`), the prosigns `<BT>` (`=`) and `<AR>`
 (`+`), and the Brass Knuckle Gang proper Roger (`R~`, the long-dah `R`).
 
+The prosigns `<SK>`, `<KN>`, `<BK>` and `<AS>` are recognised by their timing:
+keyed as one character they are written `<BK>`, keyed as two letters `BK`.
+
 `--model PATH` or the `CODE_SMORE_MODEL` env var overrides the built-in
 model with a custom `smore_cw_v1.bin` (see [ml/README.md](ml/README.md)
 for training your own), and `--legacy-decoder` opts into the old FFT
@@ -200,6 +203,10 @@ terminal and watch it copy you, or by decoding one of the included
 
 ### Machine-readable JSON output (`receive --json`)
 
+A `committed` event has in `tokens` each character (or prosign) with the time
+its keying started, and in `now` the time of the newest audio: a character was
+heard `now` minus its time ago.
+
 `receive --json` emits one compact JSON object per line (NDJSON) to
 stdout, flushed immediately.  Each event carries the audio-clock time
 `t` (seconds), the decoded text (`preview` or `committed`), and — when
@@ -208,7 +215,7 @@ available — the RST signal report plus its estimators:
 ```
 $ code-smore receive --file sample/paddle-sample-20wpm.flac --json
 {"t":6.0,"preview":"HE ","confidence":0.98,"tone_hz":660.5,"snr_db":81.9,"wpm":20,"rst":"599"}
-{"t":7.2,"committed":"HE ","confidence":0.98,"tone_hz":660.5,"snr_db":81.9,"wpm":20,"rst":"599"}
+{"t":7.2,"committed":"HE ","now":8.45,"tokens":[["H",0.62],["E",1.34],[" ",1.61]],"confidence":0.98,"tone_hz":660.5,"snr_db":81.9,"wpm":20,"rst":"599"}
 ...
 {"t":54.5,"end":true,"confidence":0.98,"tone_hz":660.5,"snr_db":81.9,"wpm":20,"rst":"599"}
 ```

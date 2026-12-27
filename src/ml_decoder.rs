@@ -1023,7 +1023,13 @@ pub struct DecoderConfig {
     pub min_snr_db: f32,
     /// Skip the intermediate 0.4 s preview forward passes.
     pub no_preview: bool,
+    /// Recognise the prosigns the model has no class for (`<SK>`, `<BK>`, ...)
+    /// by their timing (see `prosign`).
+    pub prosigns: bool,
 }
+
+/// A piece of decoded text and when its keying started, in seconds of audio.
+pub type TimedToken = (String, f64);
 
 impl Default for DecoderConfig {
     fn default() -> Self {
@@ -1032,6 +1038,7 @@ impl Default for DecoderConfig {
             min_confidence: 0.35,
             min_snr_db: 4.0,
             no_preview: false,
+            prosigns: true,
         }
     }
 }
@@ -1046,12 +1053,15 @@ impl DecoderConfig {
             min_confidence: 0.0,
             min_snr_db: 0.0,
             no_preview: false,
+            prosigns: false,
         }
     }
 }
 
 /// An open (in-progress) CTC non-blank run during collapse.
 struct OpenRun {
+    /// When it started (seconds of audio).
+    at: f64,
     index: usize,
     max_logp: f32,
     blank_before_s: f32,
@@ -1060,6 +1070,7 @@ struct OpenRun {
 /// A candidate token awaiting an isolation decision (its trailing blank gap is
 /// still accumulating).
 struct Pending {
+    at: f64,
     index: usize,
     confidence: f32,
     blank_before_s: f32,
@@ -1534,6 +1545,14 @@ pub struct StreamingCwDecoder {
     in_message: bool,
     /// Full committed text (gated).
     committed_text: String,
+    /// Start time of the frame being collapsed (seconds of audio).
+    frame_at: f64,
+    /// Committed tokens not released yet: a prosign may still replace them.
+    held: Vec<TimedToken>,
+    /// Released by the last push (or flush).
+    released: Vec<TimedToken>,
+    /// Sample where the last prosign ended: it is not found again.
+    prosign_end: usize,
     /// Last preview string (kept for cheap no-op returns).
     preview_text: String,
     /// Absolute sample position of the last preview refresh.
@@ -1545,6 +1564,15 @@ pub struct StreamingCwDecoder {
     estimator: SignalEstimator,
     /// Number of forward passes skipped by the quiet-window gate.
     skipped_forward: usize,
+}
+
+/// Audio kept from before the left guard, in samples: the longest prosign, and
+/// the second before the first held token.
+const PROSIGN_BACK: usize = 5 * SR as usize;
+
+/// When output frame `i` of a window that starts at sample `s` is, in seconds.
+fn frame_time(s: usize, i: usize) -> f64 {
+    (s + i * OUT_HOP + N_FFT / 2) as f64 / SR as f64
 }
 
 /// The result of one committed window's forward pass.
@@ -1616,6 +1644,10 @@ impl StreamingCwDecoder {
             blank_audio_s: 0.0,
             in_message: false,
             committed_text: String::new(),
+            frame_at: 0.0,
+            held: Vec::new(),
+            released: Vec::new(),
+            prosign_end: 0,
             preview_text: String::new(),
             last_preview_sample: 0,
             conf_sum: 0.0,
@@ -1681,12 +1713,12 @@ impl StreamingCwDecoder {
     }
 
     /// Emit a finalized token (after confidence gating).  Returns its text.
-    fn emit_token(&mut self, index: usize, confidence: f32) -> String {
+    fn emit_token(&mut self, index: usize, confidence: f32, at: f64) -> String {
         self.conf_sum += confidence as f64;
         self.conf_count += 1;
-        let ch = self.model.token_text(index);
-        self.committed_text.push_str(ch);
-        ch.to_string()
+        let ch = self.model.token_text(index).to_string();
+        self.held.push((ch.clone(), at));
+        ch
     }
 
     /// Resolve the pending token once its trailing blank gap is known.  Returns
@@ -1703,7 +1735,7 @@ impl StreamingCwDecoder {
             // Suppress the isolated weak/uncertain character only.
             String::new()
         } else {
-            self.emit_token(p.index, p.confidence)
+            self.emit_token(p.index, p.confidence, p.at)
         }
     }
 
@@ -1755,6 +1787,7 @@ impl StreamingCwDecoder {
             let conf = o.max_logp.exp();
             if !(self.cfg.min_confidence > 0.0 && conf < self.cfg.min_confidence) {
                 self.pending = Some(Pending {
+                    at: o.at,
                     index: o.index,
                     confidence: conf,
                     blank_before_s: o.blank_before_s,
@@ -1770,6 +1803,7 @@ impl StreamingCwDecoder {
             self.blank_run_s = OUT_FRAME_S;
         } else {
             self.open = Some(OpenRun {
+                at: self.frame_at,
                 index: tok,
                 max_logp: lp,
                 blank_before_s: self.blank_run_s,
@@ -1791,6 +1825,7 @@ impl StreamingCwDecoder {
             let row = &region[i * n..(i + 1) * n];
             let (tok, lp) = argmax_step(row);
             self.on_frame(tok, lp, &mut text);
+            self.frame_at += OUT_FRAME_S as f64;
         }
 
         let mean = if self.conf_count > start_count {
@@ -1841,6 +1876,7 @@ impl StreamingCwDecoder {
             let t1 = pcm_to_out_idx(pos + self.step - s).min(win.tp);
             if t1 > t0 {
                 let n = self.model.n_classes();
+                self.frame_at = frame_time(s, t0);
                 let (text, conf) = self.commit_region(&win.logp[t0 * n..t1 * n]);
                 if !text.is_empty() {
                     new_text.push_str(&text);
@@ -1864,8 +1900,9 @@ impl StreamingCwDecoder {
                 message_end = true;
             }
 
-            // Trim the front: keep only the left guard needed for future windows.
-            let drop_until = self.committed_sample.saturating_sub(self.gs);
+            // Trim the front: keep the left guard needed for future windows, and
+            // what a prosign that ends in them can reach back to.
+            let drop_until = self.committed_sample.saturating_sub(self.gs + PROSIGN_BACK);
             if drop_until > self.base {
                 let n = (drop_until - self.base).min(self.buf.len());
                 self.buf.drain(..n);
@@ -1885,6 +1922,7 @@ impl StreamingCwDecoder {
     fn refresh_preview(&mut self) {
         if self.stream_len <= self.committed_sample {
             self.preview_text = self.committed_text.clone();
+            self.preview_text.extend(self.held.iter().map(|t| t.0.as_str()));
             self.last_preview_sample = self.stream_len;
             return;
         }
@@ -1894,6 +1932,7 @@ impl StreamingCwDecoder {
         let t0 = pcm_to_out_idx(self.committed_sample.saturating_sub(s)).min(win.tp);
         let mut prev = self.last_token;
         let mut text = self.committed_text.clone();
+        text.extend(self.held.iter().map(|t| t.0.as_str()));
         let n = self.model.n_classes();
         if win.tp > t0 {
             let toks = ctc_greedy_advance_n(&mut prev, &win.logp[t0 * n..win.tp * n], n);
@@ -1911,7 +1950,14 @@ impl StreamingCwDecoder {
         let resampled = self.resampler.push(samples);
         self.append_resampled(resampled);
 
-        let (committed, confidence, message_end) = self.commit_available();
+        let before = self.committed_sample;
+        let (_, confidence, message_end) = self.commit_available();
+        self.released.clear();
+        let committed = if self.committed_sample > before {
+            self.release(message_end)
+        } else {
+            String::new()
+        };
 
         let mut preview = String::new();
         if !self.cfg.no_preview {
@@ -1958,6 +2004,7 @@ impl StreamingCwDecoder {
             let t0 = pcm_to_out_idx(pos.saturating_sub(s)).min(win.tp);
             let n = self.model.n_classes();
             if win.tp > t0 {
+                self.frame_at = frame_time(s, t0);
                 let (text, c) = self.commit_region(&win.logp[t0 * n..win.tp * n]);
                 if !text.is_empty() {
                     new_text.push_str(&text);
@@ -1981,6 +2028,7 @@ impl StreamingCwDecoder {
             if !(self.cfg.min_confidence > 0.0 && conf < self.cfg.min_confidence) {
                 new_text.push_str(&self.resolve_pending());
                 self.pending = Some(Pending {
+                    at: o.at,
                     index: o.index,
                     confidence: conf,
                     blank_before_s: o.blank_before_s,
@@ -1988,6 +2036,9 @@ impl StreamingCwDecoder {
             }
         }
         new_text.push_str(&self.resolve_pending());
+        log::trace!("last tokens: {new_text}");
+        self.released.clear();
+        let new_text = self.release(true);
 
         // Final message_end on EOF if a message was still open.
         if self.in_message {
@@ -1999,6 +2050,74 @@ impl StreamingCwDecoder {
         self.preview_text = self.committed_text.clone();
         self.last_preview_sample = self.stream_len;
         (new_text, conf, message_end)
+    }
+
+    /// Release the committed tokens that are certain, with the prosigns among
+    /// them put in place of what the model made of them.  A token stays held
+    /// while its character may be (part of) a prosign that is not all decoded
+    /// yet; with `all`, nothing does.
+    fn release(&mut self, all: bool) -> String {
+        let sr = SR as f64;
+        let mut upto = f64::INFINITY; // tokens before this are certain
+        if self.cfg.prosigns && !self.held.is_empty() {
+            // Decoded up to here: a token still open belongs to an earlier time.
+            let mut decoded = self.committed_sample as f64 / sr;
+            for at in [self.pending.as_ref().map(|p| p.at), self.open.as_ref().map(|o| o.at)] {
+                decoded = decoded.min(at.unwrap_or(f64::INFINITY));
+            }
+            if all {
+                decoded = f64::INFINITY;
+            }
+            let first = (self.held[0].1 * sr) as usize;
+            let from = first.saturating_sub(SR as usize).max(self.base);
+            let search = crate::prosign::find(&self.buf[(from - self.base).min(self.buf.len())..]);
+            if let Some(start) = search.unfinished {
+                let start = (from + start) as f64 / sr;
+                if self.stream_len as f64 / sr - start < crate::prosign::MAX_S {
+                    upto = start - 0.06;
+                }
+            }
+            for f in search.found {
+                let (start, end) = (from + f.start, from + f.end);
+                if start < self.prosign_end {
+                    continue;
+                }
+                let unit = f.unit as f64 / sr;
+                let (a, b) = (start as f64 / sr - 1.5 * unit, end as f64 / sr + unit);
+                if b > decoded {
+                    upto = upto.min(a);
+                    break;
+                }
+                // What the model wrote goes, but for a space before or after it.
+                let middle = (a + b) / 2.0;
+                let i = self.held.iter().position(|t| t.1 >= a).unwrap_or(self.held.len());
+                let j = i + self.held[i..].iter().take_while(|t| t.1 <= b).count();
+                if self.held[i..j].iter().all(|t| t.0 == " ") {
+                    continue; // the model heard nothing there
+                }
+                let inside: Vec<TimedToken> = self.held.drain(i..j).collect();
+                let edge = |t: &&TimedToken| t.0 == " " && (t.1 < a + 2.0 * unit || t.1 > b - unit);
+                let mut put: Vec<TimedToken> =
+                    inside.iter().filter(edge).filter(|t| t.1 < middle).cloned().collect();
+                put.push((f.text.to_string(), start as f64 / sr));
+                put.extend(inside.iter().filter(edge).filter(|t| t.1 >= middle).cloned());
+                self.held.splice(i..i, put);
+                self.prosign_end = end;
+            }
+            if all {
+                upto = f64::INFINITY;
+            }
+        }
+        let n = self.held.iter().position(|t| t.1 >= upto).unwrap_or(self.held.len());
+        self.released.extend(self.held.drain(..n));
+        let text: String = self.released.iter().map(|t| t.0.as_str()).collect();
+        self.committed_text.push_str(&text);
+        text
+    }
+
+    /// What the last push (or flush) committed, piece by piece, with its times.
+    pub fn released(&self) -> &[TimedToken] {
+        &self.released
     }
 
     /// Full committed text decoded so far.
@@ -2054,6 +2173,10 @@ impl StreamingCwDecoder {
         self.blank_audio_s = 0.0;
         self.in_message = false;
         self.committed_text.clear();
+        self.frame_at = 0.0;
+        self.held.clear();
+        self.released.clear();
+        self.prosign_end = 0;
         self.preview_text.clear();
         self.last_preview_sample = 0;
         self.conf_sum = 0.0;
@@ -2170,6 +2293,64 @@ mod tests {
             }
             text.push_str(&dec.flush().0);
             assert_eq!(text.trim(), "QRL?", "after {lead_s} s of quiet");
+        }
+    }
+
+    /// Decode in small pieces, as live audio comes: the text and its times.
+    fn decode_live(model: &Arc<CwModel>, pcm: &[f32]) -> (String, Vec<TimedToken>) {
+        let cfg = DecoderConfig { no_preview: true, ..Default::default() };
+        let mut dec =
+            StreamingCwDecoder::with_config(Arc::clone(model), SR as f32, 6.0, 1.2, 0.4, cfg).unwrap();
+        let (mut text, mut tokens) = (String::new(), Vec::new());
+        for chunk in pcm.chunks(320) {
+            text.push_str(&dec.push_audio(chunk).committed);
+            tokens.extend_from_slice(dec.released());
+        }
+        text.push_str(&dec.flush().0);
+        tokens.extend_from_slice(dec.released());
+        assert_eq!(text, dec.committed_text());
+        assert_eq!(text, tokens.iter().map(|t| t.0.as_str()).collect::<String>());
+        (text, tokens)
+    }
+
+    #[test]
+    fn prosigns_and_the_same_letters_are_told_apart() {
+        let model = Arc::new(CwModel::embedded().unwrap());
+        let (t, u) = ("-", "..-");
+        for lead_s in [0.5, 1.4, 2.3, 3.2, 4.1, 5.0] {
+            for (keys, name) in [
+                (vec!["-...-.-"], "<BK>"), (vec!["-...", "-.-"], "BK"),
+                (vec!["-.--."], "<KN>"), (vec!["-.-", "-."], "KN"),
+                (vec!["...-.-"], "<SK>"), (vec!["...", "-.-"], "SK"),
+                (vec![".-..."], "<AS>"), (vec![".-", "..."], "AS"),
+                (vec![".-.-."], "+"), (vec![".-", ".-."], "AR"),
+                (vec!["-...-"], "="), (vec!["-...", "-"], "BT"),
+            ] {
+                let mut all = vec![t, u];
+                all.extend(&keys);
+                all.extend([t, u]);
+                let (text, _) = decode_live(&model, &keyed(&all, lead_s));
+                assert_eq!(text.replace(' ', ""), format!("TU{name}TU"), "after {lead_s} s");
+                // and at the end of a transmission
+                all.truncate(2 + keys.len());
+                let (text, _) = decode_live(&model, &keyed(&all, lead_s));
+                assert_eq!(text.replace(' ', ""), format!("TU{name}"), "after {lead_s} s, at the end");
+            }
+        }
+    }
+
+    #[test]
+    fn times_are_those_of_the_keying() {
+        let model = Arc::new(CwModel::embedded().unwrap());
+        // C Q SK: C is 11 units long and Q 13, with 3 between characters
+        for lead_s in [0.5, 2.0, 3.5, 5.0, 8.0] {
+            let (_, tokens) = decode_live(&model, &keyed(&["-.-.", "--.-", "...-.-", "-.-."], lead_s));
+            let tokens: Vec<_> = tokens.iter().filter(|t| t.0 != " ").collect();
+            let starts = [0.0, 14.0, 30.0, 48.0].map(|units| lead_s as f64 + units * 0.06);
+            assert_eq!(tokens.len(), 4, "{tokens:?}");
+            for (t, start) in tokens.iter().zip(starts) {
+                assert!((t.1 - start).abs() < 0.25, "{tokens:?}, keyed at {starts:?}");
+            }
         }
     }
 
