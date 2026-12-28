@@ -307,6 +307,12 @@ pub fn app() -> Command {
                         .long("no-preview")
                         .help("Skip the intermediate preview forward passes (lower live CPU use)")
                         .action(clap::ArgAction::SetTrue),
+                )
+                .arg(
+                    Arg::new("click-filter")
+                        .long("click-filter")
+                        .help("Apply a per-window tonal-gated +/-150 Hz carrier bandpass to suppress broadband key clicks")
+                        .action(clap::ArgAction::SetTrue),
                 ),
         )
         .subcommand(

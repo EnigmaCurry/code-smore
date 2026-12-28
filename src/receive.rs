@@ -19,6 +19,7 @@ pub struct ReceiveOptions {
     pub min_confidence: f32,
     pub min_snr_db: f32,
     pub idle_timeout_s: f32,
+    pub click_filter: bool,
 }
 
 impl Default for ReceiveOptions {
@@ -30,6 +31,7 @@ impl Default for ReceiveOptions {
             min_confidence: 0.35,
             min_snr_db: 4.0,
             idle_timeout_s: 3.0,
+            click_filter: false,
         }
     }
 }
@@ -42,6 +44,7 @@ impl ReceiveOptions {
             min_snr_db: self.min_snr_db,
             no_preview: self.no_preview,
             prosigns: true,
+            click_filter: self.click_filter,
         }
     }
 }

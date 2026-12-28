@@ -224,6 +224,7 @@ fn main() {
                 idle_timeout_s: *sub_matches
                     .get_one::<f32>("idle-timeout")
                     .expect("Missing --idle-timeout default"),
+                click_filter: sub_matches.get_flag("click-filter"),
             };
 
             if listen {
