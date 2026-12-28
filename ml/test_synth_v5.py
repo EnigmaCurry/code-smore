@@ -16,12 +16,15 @@ same dependencies as ``ml/synth.py``).
 
 from __future__ import annotations
 
+import os
 import unittest
 from unittest import mock
 
 import numpy as np
+from scipy import signal as sps
+import torch
 
-from ml import spec, synth
+from ml import eval as eval_mod, metrics, spec, synth, train
 
 SR = spec.SR
 
@@ -376,10 +379,196 @@ class TestSynthV5(unittest.TestCase):
             synth._timing_units(20.0, rng, farnsworth=True, eff_wpm=-5.0)
         with self.assertRaises(ValueError):
             synth._timing_units(0.0, rng, farnsworth=False)
-        # Extreme ratio capped at 3.0
+        # Auto Farnsworth (eff_wpm=None) stays in [1.3, 2.0]
+        for _ in range(100):
+            _, farn_auto = synth._timing_units(22.0, rng, farnsworth=True, eff_wpm=None)
+            self.assertGreaterEqual(farn_auto, 1.3)
+            self.assertLessEqual(farn_auto, 2.0)
+        # Explicit extreme ratio capped at 3.0
         _, farn = synth._timing_units(45.0, rng, farnsworth=True, eff_wpm=5.0)
         self.assertLessEqual(farn, 3.0)
         self.assertGreaterEqual(farn, 1.0)
+
+    def test_v5b_clean_bucket_and_augmentation_rates(self):
+        rng = np.random.default_rng(2026)
+        n_draws = 1200
+        n_clean = 0
+        clean_leaks = 0
+        nc_click = 0
+        nc_bleed = 0
+        nc_chirp = 0
+        nc_farn = 0
+        nc_two = 0
+        for _ in range(n_draws):
+            _, _, info = synth.generate_sample(
+                rng, 0.5, max_duration_s=5.0, return_info=True
+            )
+            if info["clean"]:
+                n_clean += 1
+                if (
+                    info["click_train"]
+                    or info["bleed_db"] > 0.0
+                    or info["onset_chirp_hz"] > 0.0
+                    or info["farnsworth"]
+                    or info["two_station"]
+                ):
+                    clean_leaks += 1
+            else:
+                if info["click_train"]:
+                    nc_click += 1
+                if info["bleed_db"] > 0.0:
+                    nc_bleed += 1
+                    self.assertGreaterEqual(info["bleed_db"], 20.0)
+                    self.assertLessEqual(info["bleed_db"], 40.0)
+                if info["onset_chirp_hz"] > 0.0:
+                    nc_chirp += 1
+                    self.assertGreaterEqual(info["onset_chirp_hz"], 8.0)
+                    self.assertLessEqual(info["onset_chirp_hz"], 22.0)
+                if info["farnsworth"]:
+                    nc_farn += 1
+                    self.assertGreaterEqual(info["farn"], 1.3)
+                    self.assertLessEqual(info["farn"], 2.0)
+                if info["two_station"]:
+                    nc_two += 1
+
+        clean_frac = n_clean / n_draws
+        self.assertGreaterEqual(clean_frac, 0.16)
+        self.assertLessEqual(clean_frac, 0.24)
+        self.assertEqual(clean_leaks, 0, "v5b augmentations leaked into clean bucket")
+
+        n_nc = n_draws - n_clean
+        self.assertGreater(n_nc, 800)
+        # Target non-clean rates: click 18-22%, bleed ~15%, chirp 12-15%, farn 6-8%, two_station 6-8%
+        self.assertTrue(0.16 <= nc_click / n_nc <= 0.24, f"click={nc_click/n_nc:.3f}")
+        self.assertTrue(0.11 <= nc_bleed / n_nc <= 0.19, f"bleed={nc_bleed/n_nc:.3f}")
+        self.assertTrue(0.10 <= nc_chirp / n_nc <= 0.18, f"chirp={nc_chirp/n_nc:.3f}")
+        self.assertTrue(0.04 <= nc_farn / n_nc <= 0.10, f"farn={nc_farn/n_nc:.3f}")
+        self.assertTrue(0.04 <= nc_two / n_nc <= 0.10, f"two_station={nc_two/n_nc:.3f}")
+
+        # Corpus single-char space-separated strings stay rare (<1% overall, ~10-15% of extreme)
+        rng_c = np.random.default_rng(777)
+        single_sets = set(synth._EXTREME_SINGLE_SETS)
+        n_tok = 10000
+        overall_single = sum(1 for _ in range(n_tok) if synth._random_token(rng_c) in single_sets)
+        extreme_single = sum(1 for _ in range(n_tok) if synth._extreme_token(rng_c) in single_sets)
+        self.assertLess(overall_single / n_tok, 0.012, f"overall single_sets={overall_single/n_tok:.4f}")
+        self.assertTrue(0.08 <= extreme_single / n_tok <= 0.16, f"extreme single_sets={extreme_single/n_tok:.3f}")
+
+    def test_make_val_buckets_no_v5_leaks(self):
+        base = dict(
+            fade_depth=0.0, qrm_prob=0.0, hum_prob=0.0, squelch_prob=0.0,
+            reverb_prob=0.0, hangover_ms=0.0, noise_kind="white", bandpass=True,
+            narrow_cw=False, steady=True, drift_hz=0.0, chirp_hz_s=0.0,
+        )
+        bucket_defs = [
+            ("ultra-clean", dict(snr_db=45.0, fist="paddle", corpus="english_qso", bandpass=False)),
+            ("clean", dict(snr_db=25.0)),
+            ("indirect", dict(snr_db=24.0, hangover_ms=45.0, hum_prob=1.0, drift_hz=2.0, reverb_prob=0.5)),
+            ("straight-key", dict(snr_db=20.0, fist="straight")),
+            ("qsb", dict(snr_db=12.0, fade_depth=1.0)),
+            ("fm-hiss", dict(snr_db=8.0, noise_kind="highpass")),
+            ("qrm", dict(snr_db=10.0, qrm_prob=1.0)),
+            ("noisy", dict(snr_db=0.0, noise_kind="white")),
+        ]
+        for bi, (name, kw) in enumerate(bucket_defs):
+            merged = {**base, **kw}
+            for i in range(8):
+                rng = np.random.default_rng(bi * 101 + i)
+                pcm, text, info = synth.generate_sample(
+                    rng, 0.5, min_duration_s=2.0, max_duration_s=10.0,
+                    return_info=True, **merged,
+                )
+                self.assertFalse(info["click_train"], f"click leak in {name}[{i}]")
+                self.assertEqual(info["bleed_db"], 0.0, f"bleed leak in {name}[{i}]")
+                self.assertEqual(info["onset_chirp_hz"], 0.0, f"chirp leak in {name}[{i}]")
+                self.assertFalse(info["farnsworth"], f"farnsworth leak in {name}[{i}]")
+                self.assertFalse(info["two_station"], f"two_station leak in {name}[{i}]")
+                self.assertTrue(synth.ctc_feasible(pcm, text))
+
+        # Full make_val_buckets smoke check (all 10 buckets valid & finite)
+        buckets = train.make_val_buckets(seed=0, n_per=4)
+        self.assertEqual(len(buckets), 10)
+        for name, samps in buckets:
+            for pcm, text in samps:
+                self.assertTrue(np.isfinite(pcm).all(), f"non-finite in {name}")
+                self.assertTrue(synth.ctc_feasible(pcm, text), f"infeasible in {name}")
+
+    def test_adversarial_click_calibration_v4_best(self):
+        model_path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "models",
+            "smore_cw_v1.bin",
+        )
+        if not os.path.exists(model_path):
+            self.skipTest(f"baseline model not found at {model_path}")
+
+        phrases = [
+            "SO HPE THINGS START WARMING",
+            "OUR WARMEST MONTH IS JUNE",
+            "SEVERE WEATHER THIS SEASON",
+            "SKED TO HAY FIELD TOMORROW",
+            "THINGS TO DO THIS SEASON",
+            "HPE TO SEE YOU IN JUNE",
+            "WARMING SOONER THAN LATER",
+            "SEVERE RAIN THIS SUMMER",
+            "HAY BARN SKED AT SEVEN",
+            "THINGS START IN JUNE",
+            "TO THE SEVERE SEASON",
+            "SKED FOR JUNE THINGS",
+            "SO HPE TO HEAR YOU",
+            "HAY AND THINGS TO SEND",
+        ]
+
+        def bp_150(pcm: np.ndarray, f0: float) -> np.ndarray:
+            lo = max(30.0, f0 - 150.0)
+            hi = min(SR / 2.0 - 30.0, f0 + 150.0)
+            sos = sps.butter(2, [lo, hi], btype="band", fs=SR, output="sos")
+            return sps.sosfilt(sos, pcm).astype(np.float32)
+
+        def decode_batch(model, pcms: list[np.ndarray]) -> list[str]:
+            feats = [spec.compute_spectrogram(p) for p in pcms]
+            tmax = max(f.shape[0] for f in feats)
+            x = torch.zeros(len(feats), 1, tmax, spec.N_FBIN, dtype=torch.float32)
+            lens = []
+            for i, f in enumerate(feats):
+                x[i, 0, : f.shape[0], :] = torch.from_numpy(f)
+                lens.append(spec.feat_out_len(f.shape[0]))
+            with torch.no_grad():
+                lp = model(x).numpy()
+            return [spec.ctc_greedy_decode_text(lp[i, : lens[i]]) for i in range(len(feats))]
+
+        pcms_clean, pcms_click, pcms_bp = [], [], []
+        for i, ph in enumerate(phrases):
+            tone_hz = float(np.random.default_rng(700 + i).uniform(450.0, 850.0))
+            common = dict(
+                wpm=20.0, tone_hz=tone_hz, ratio=3.0, rise_ms=5.0, snr_db=20.0,
+                fist="paddle", fade_depth=0.0, noise_kind="white", hangover_ms=0.0,
+                qrm_prob=0.0, hum_prob=0.0, squelch_prob=0.0, reverb_prob=0.0,
+                bandpass=True, narrow_cw=False, bleed_db=0.0,
+            )
+            pc = synth.generate(ph, rng=np.random.default_rng(1000 + i), click_train=False, **common)
+            pk = synth.generate(ph, rng=np.random.default_rng(1000 + i), click_train=True, **common)
+            pcms_clean.append(pc)
+            pcms_click.append(pk)
+            pcms_bp.append(bp_150(pk, tone_hz))
+
+        model = eval_mod.load_model(model_path, "cpu")
+        hc = decode_batch(model, pcms_clean)
+        hk = decode_batch(model, pcms_click)
+        hb = decode_batch(model, pcms_bp)
+
+        clean_cer = float(np.mean([metrics.cer(p, h) for p, h in zip(phrases, hc)]))
+        click_cer = float(np.mean([metrics.cer(p, h) for p, h in zip(phrases, hk)]))
+        bp_cer = float(np.mean([metrics.cer(p, h) for p, h in zip(phrases, hb)]))
+
+        self.assertLessEqual(clean_cer, 0.02, f"clean CER too high: {clean_cer:.4f}")
+        self.assertGreaterEqual(click_cer, 0.08, f"click CER too low (model ignored clicks): {click_cer:.4f}")
+        self.assertLessEqual(click_cer, 0.45, f"click CER too destructive: {click_cer:.4f}")
+        self.assertLessEqual(bp_cer, 0.04, f"bp+-150 CER did not recover: {bp_cer:.4f}")
+        self.assertLessEqual(
+            bp_cer, click_cer * 0.35,
+            f"bp+-150 did not drop sharply: click={click_cer:.4f} -> bp={bp_cer:.4f}",
+        )
 
 
 if __name__ == "__main__":
