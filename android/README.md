@@ -1,7 +1,8 @@
 # Code-Smore for Android
 
 Live CW copy on a phone, with code-smore's own decoder: from the phone's
-microphone held near a radio, or from a USB sound adapter. Everything is
+microphone held near a radio, from a USB sound adapter, or from what another
+app plays. Everything is
 decoded on the phone; the app has no network permission.
 
 - **Waterfall**: 300 to 1200 Hz, the newest on top. Tap a signal to lock the
@@ -14,6 +15,11 @@ decoded on the phone; the app has no network permission.
   decoding goes on. The last hour of sound is there.
 - **Bookmarks**: keep a transmission with its sound, for later. Under History,
   with the text of the last 500 others.
+
+Choose **System audio** as the source to copy what other apps play, such as a web
+receiver in the browser (Android 10 or later). Android asks for consent each time, in words about
+recording the screen: only the sound is taken. Some apps do not let theirs be
+captured, and calls never are.
 
 Replay goes to headphones or the phone's speaker, and never to a USB device: an
 adapter such as a Digirig keys the radio when sound is played to it. The phone's

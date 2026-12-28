@@ -1,5 +1,6 @@
 package com.enigmacurry.code_smore
 
+import android.app.Activity
 import android.app.Application
 import android.app.Notification
 import android.app.NotificationChannel
@@ -9,10 +10,13 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.media.projection.MediaProjectionManager
+import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.IntentCompat
 
 class App : Application() {
     /** For as long as the process lives, whatever becomes of the screen. */
@@ -31,11 +35,18 @@ class ReceiveService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == STOP) session.stop()
-        if (!session.live) { stopSelf(); return START_NOT_STICKY }
+        val grant = intent?.let { IntentCompat.getParcelableExtra(it, GRANT, Intent::class.java) }
+        if (!session.live && grant == null) { stopSelf(); return START_NOT_STICKY }
         try {
-            ServiceCompat.startForeground(this, RECEIVING, receiving(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            if (grant != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ServiceCompat.startForeground(this, RECEIVING, receiving(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+                getSystemService(MediaProjectionManager::class.java).getMediaProjection(Activity.RESULT_OK, grant)?.let(session::startSystem)
+                if (!session.live) { stopSelf(); return START_NOT_STICKY }
+            } else {
+                ServiceCompat.startForeground(this, RECEIVING, receiving(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            }
         } catch (e: RuntimeException) {         // SecurityException, or not allowed from the background
-            session.problem = "Receiving will stop when the screen goes off: ${e.message}"
+            session.problem = if (grant == null) "Receiving will stop when the screen goes off: ${e.message}" else "Android would not give the system audio: ${e.message}"
             stopSelf()
             return START_NOT_STICKY
         }
@@ -63,6 +74,7 @@ class ReceiveService : Service() {
 
     companion object {
         private const val STOP = "stop"
+        private const val GRANT = "grant"
         private const val RECEIVING = 1
         private const val STOPPED = 2
 
@@ -74,10 +86,10 @@ class ReceiveService : Service() {
             return NotificationCompat.Builder(context, "receiving").setSmallIcon(R.drawable.ic_fg).setContentIntent(open)
         }
 
-        /** The app is in sight. */
-        fun start(context: Context) {
+        /** The app is in sight. [grant]: the user's consent to capture the system audio, which then starts too. */
+        fun start(context: Context, grant: Intent? = null) {
             context.getSystemService(NotificationManager::class.java).cancel(STOPPED)
-            context.startService(Intent(context, ReceiveService::class.java))
+            context.startService(Intent(context, ReceiveService::class.java).putExtra(GRANT, grant))
         }
 
         fun stop(context: Context) { context.stopService(Intent(context, ReceiveService::class.java)) }

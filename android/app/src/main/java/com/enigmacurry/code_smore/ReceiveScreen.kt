@@ -55,7 +55,7 @@ fun ReceiveScreen(session: Session, toggle: () -> Unit) {
     Column(Modifier.fillMaxSize()) {
         Header(session.live, toggle) { settings = true }
         HorizontalDivider(color = LINE)
-        SourceRow(session)
+        SourceRow(session, toggle)
         HorizontalDivider(color = LINE)
         WaterfallView(session)
         HorizontalDivider(color = LINE)
@@ -90,20 +90,32 @@ private fun Header(live: Boolean, toggle: () -> Unit, settings: () -> Unit) {
 }
 
 @Composable
-private fun SourceRow(session: Session) {
+private fun SourceRow(session: Session, toggle: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
-    var warn by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { while (true) { now = SystemClock.elapsedRealtime(); warn = session.mayKeyRadio(); delay(500) } }
+    var warn by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) { while (true) { now = SystemClock.elapsedRealtime(); 
+        warn = when {
+            session.source == Source.System && session.playsToAdapter() -> "Unplug the USB adapter: the sound of other apps goes to it, and can key the radio."
+            session.mayKeyRadio() -> "Turn on Do Not Disturb: a sound of the phone can go to the USB adapter and key the radio."
+            else -> null
+        }
+        delay(500)
+     } }
     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f)) {
             Row(Modifier.clickable { open = true }.padding(vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.mic, null, Modifier.size(20.dp))
+                Icon(if (session.source == Source.System) Icons.speaker else Icons.mic, null, Modifier.size(20.dp))
                 Text(session.source?.let(session::name) ?: "No microphone", Modifier.weight(1f, fill = false).padding(start = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Icon(Icons.down, "Choose", Modifier.size(20.dp))
             }
             DropdownMenu(open, { open = false }) {
-                for (s in session.sources) DropdownMenuItem({ Text(session.name(s)) }, { open = false; session.choose(s) })
+                for (s in session.sources) DropdownMenuItem({ Text(session.name(s)) }, {
+                    open = false
+                    val again = session.live
+                    session.choose(s)
+                    if (again) toggle()
+                })
             }
         }
         if (session.live) {
@@ -113,10 +125,9 @@ private fun SourceRow(session: Session) {
             Text("%02d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60), fontFamily = FontFamily.Monospace)
         }
     }
-    if (warn) Text(
-        "Turn on Do Not Disturb: a sound of the phone can go to the USB adapter and key the radio.",
-        Modifier.fillMaxWidth().background(Color(0xFF3A2A08)).padding(horizontal = 14.dp, vertical = 6.dp), color = AMBER, fontSize = 13.sp,
-    )
+    warn?.let { Text(
+        it, Modifier.fillMaxWidth().background(Color(0xFF3A2A08)).padding(horizontal = 14.dp, vertical = 6.dp), color = AMBER, fontSize = 13.sp,
+    ) }
 }
 
 /** Of the sound: too quiet at the left, too loud when red. */
@@ -222,7 +233,15 @@ private fun LiveCopy(session: Session, toggle: () -> Unit, modifier: Modifier) {
         }
         HorizontalDivider(Modifier.padding(horizontal = 12.dp), color = LINE)
         if (copy.messages.isEmpty() && copy.guess.isBlank()) Column(Modifier.fillMaxSize().padding(24.dp), Arrangement.Center, Alignment.CenterHorizontally) {
-            Text(if (session.live) "Listening…" else "Hold the phone near a radio, or plug in a USB sound adapter.", color = DIM)
+            Text(
+                when {
+                    session.source == Source.System && !session.live -> "Copy what another app plays, such as a web receiver in the browser. Android asks for your consent; only the sound is taken."
+                    session.source == Source.System && session.level < -95 -> "No sound yet. Play something in another app. Some apps do not let their sound be captured."
+                    session.live -> "Listening…"
+                    else -> "Hold the phone near a radio, or plug in a USB sound adapter."
+                },
+                color = DIM,
+            )
             if (!session.live) Button(toggle, Modifier.padding(top = 14.dp)) { Text("START RECEIVING") }
         }
         LazyColumn(Modifier.fillMaxSize(), list, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {

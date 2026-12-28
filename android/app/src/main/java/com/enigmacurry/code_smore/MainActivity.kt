@@ -2,6 +2,8 @@ package com.enigmacurry.code_smore
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionConfig
+import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
@@ -38,12 +40,29 @@ class MainActivity : ComponentActivity() {
     private val session get() = (application as App).session
     private val askToRecord = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { yes ->
         // without the other one, for notifications, it works too
-        if (yes[Manifest.permission.RECORD_AUDIO] == true) session.start() else session.problem = "Android has not allowed this app to record: allow the microphone in its settings"
+        if (yes[Manifest.permission.RECORD_AUDIO] == true) begin() else session.problem = "Android has not allowed this app to record: allow the microphone in its settings"
+    }
+
+    private val askForSystem = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { answer ->
+        val grant = answer.data
+        if (answer.resultCode == RESULT_OK && grant != null) ReceiveService.start(this, grant)
+        else session.problem = "System audio needs your consent each time. Only the sound is taken, not the picture"
+    }
+
+    /** There is the permission to record. */
+    private fun begin() {
+        if (session.source != Source.System) return session.start()
+        val manager = getSystemService(MediaProjectionManager::class.java)
+        askForSystem.launch(
+            // of everything: the sound of one app would be the only other choice
+            if (Build.VERSION.SDK_INT >= 34) manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+            else manager.createScreenCaptureIntent(),
+        )
     }
 
     private fun toggle() {
         if (session.live) session.stop()
-        else if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) session.start()
+        else if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) begin()
         else askToRecord.launch(
             listOfNotNull(Manifest.permission.RECORD_AUDIO, if (Build.VERSION.SDK_INT >= 33) Manifest.permission.POST_NOTIFICATIONS else null).toTypedArray(),
         )

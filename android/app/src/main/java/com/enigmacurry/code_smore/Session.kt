@@ -4,15 +4,21 @@ import android.annotation.SuppressLint
 import android.app.Application
 import android.app.NotificationManager
 import android.content.Context
+import android.media.AudioAttributes
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioPlaybackCaptureConfiguration
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.projection.MediaProjection
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
 import android.os.SystemClock
+import androidx.annotation.RequiresApi
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -29,6 +35,13 @@ import kotlin.concurrent.thread
 data class Clip(val message: Message, val word: Word?, val pcm: ShortArray) {
     val title get() = word?.text ?: message.text
     val seconds get() = pcm.size.toFloat() / RATE
+}
+
+/** Where the sound comes from. */
+sealed interface Source {
+    data class Device(val info: AudioDeviceInfo) : Source
+    /** What the other apps play. Android asks the user each time. */
+    data object System : Source
 }
 
 /** Everything the screens show. Its state, and all that is not private, is for the UI thread. */
@@ -61,8 +74,8 @@ class Session(private val app: Application) {
     var pending by mutableStateOf(setOf<Long>()); private set
     var clip by mutableStateOf<Clip?>(null); private set
 
-    var sources by mutableStateOf(listOf<AudioDeviceInfo>()); private set
-    var source by mutableStateOf<AudioDeviceInfo?>(null); private set
+    var sources by mutableStateOf(listOf<Source>()); private set
+    var source by mutableStateOf<Source?>(null); private set
 
     private var widthState by mutableIntStateOf(prefs.getInt("width", 120))
     var width: Int
@@ -93,41 +106,66 @@ class Session(private val app: Application) {
     // -- where the sound comes from --
 
     private fun findSources() {
-        sources = audio.getDevices(AudioManager.GET_DEVICES_INPUTS).filter { it.type in SOURCES }.distinctBy { it.type to it.productName.toString() }
-            .sortedBy { SOURCES.indexOf(it.type) }
+        val devices = audio.getDevices(AudioManager.GET_DEVICES_INPUTS).filter { it.type in SOURCES }.distinctBy { it.type to it.productName.toString() }
+            .sortedBy { SOURCES.indexOf(it.type) }.map(Source::Device)
+        sources = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) devices + Source.System else devices
         if (live) return                    // what it listens to does not change by itself
         val wanted = prefs.getString("source", null)
-        source = sources.firstOrNull { key(it) == wanted } ?: sources.firstOrNull { it.type in USB } ?: sources.firstOrNull()
+        source = sources.firstOrNull { key(it) == wanted } ?: sources.firstOrNull { it is Source.Device && it.info.type in USB } ?: sources.firstOrNull()
     }
 
-    private fun key(d: AudioDeviceInfo) = "${d.type} ${d.productName}"
+    private fun key(s: Source) = when (s) {
+        is Source.Device -> "${s.info.type} ${s.info.productName}"
+        Source.System -> "system"
+    }
 
-    fun name(d: AudioDeviceInfo) = if (d.type == AudioDeviceInfo.TYPE_BUILTIN_MIC) "Phone mic" else if (d.type in USB) "USB: ${d.productName}" else "Headset mic"
+    fun name(s: Source) = when {
+        s !is Source.Device -> "System audio"
+        s.info.type == AudioDeviceInfo.TYPE_BUILTIN_MIC -> "Phone mic"
+        s.info.type in USB -> "USB: ${s.info.productName}"
+        else -> "Headset mic"
+    }
 
-    fun choose(d: AudioDeviceInfo) {
-        prefs.edit { putString("source", key(d)) }
-        val again = live
+    /** Stops receiving; the caller may start again. */
+    fun choose(s: Source) {
+        prefs.edit { putString("source", key(s)) }
         stop()
-        source = d
-        if (again) start()
+        source = s
     }
+
+    /** Is a sound adapter, perhaps of a radio, where the phone's sound goes? */
+    fun playsToAdapter() = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { it.type in USB }
 
     /** With an adapter plugged in, a notification of the phone can key the radio, unless Do Not Disturb is on. */
-    fun mayKeyRadio() = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { it.type in USB } &&
+    fun mayKeyRadio() = playsToAdapter() &&
         notifications.currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_ALL
 
     // -- receiving --
 
     /** The caller has the permission to record. */
     fun start() {
+        val from = source as? Source.Device ?: return run { problem = "No microphone or adapter" }
+        begin(from) { open(from.info) }
+        if (live) ReceiveService.start(app)
+    }
+
+    /** By [ReceiveService], which Android wants to be running before it gives out the [projection]. */
+    @RequiresApi(Build.VERSION_CODES.Q)
+    fun startSystem(projection: MediaProjection) {
+        projection.registerCallback(object : MediaProjection.Callback() {
+            override fun onStop() { if (live && source == Source.System) stop("Android ended the capture of system audio") }
+        }, ui)
+        begin(Source.System) { open(projection) }
+        if (live) receiving?.projection = projection else projection.stop()
+    }
+
+    private fun begin(from: Source, open: () -> AudioRecord?) {
         if (live) return
-        val from = source ?: return run { problem = "No microphone or adapter" }
-        val record = try { open(from) } catch (_: Exception) { null } ?: return run { problem = "Android would not let the app record from ${name(from)}" }
+        val record = try { open() } catch (_: Exception) { null } ?: return run { problem = "Android would not let the app record from ${name(from)}" }
         problem = null
         live = true
         started = SystemClock.elapsedRealtime()
         receiving = Receiving(record, from).also { it.begin() }
-        ReceiveService.start(app)
     }
 
     fun stop(why: String? = null) {
@@ -135,14 +173,31 @@ class Session(private val app: Application) {
             ReceiveService.stop(app)
             if (why != null && !visible) ReceiveService.tell(app, why)
         }
-        receiving?.stopping = true
+        val was = receiving
+        was?.stopping = true
         receiving = null
         live = false; signal = false; level = -100f
+        was?.projection?.stop()
         if (why != null) problem = why
         findSources()
     }
 
     fun lock(hz: Float?) { lock = hz }
+
+    @SuppressLint("MissingPermission")
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private fun open(projection: MediaProjection): AudioRecord? {
+        val what = AudioPlaybackCaptureConfiguration.Builder(projection)
+            .addMatchingUsage(AudioAttributes.USAGE_MEDIA).addMatchingUsage(AudioAttributes.USAGE_GAME).addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+            .excludeUid(Process.myUid())            // a replay was received before
+            .build()
+        val format = AudioFormat.Builder().setSampleRate(RATE).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_IN_MONO).build()
+        val record = AudioRecord.Builder().setAudioPlaybackCaptureConfig(what).setAudioFormat(format).setBufferSizeInBytes(RATE * 2).build()
+        record.startRecording()
+        if (record.recordingState == AudioRecord.RECORDSTATE_RECORDING) return record
+        record.release()
+        return null
+    }
 
     @SuppressLint("MissingPermission")
     private fun open(from: AudioDeviceInfo): AudioRecord? {
@@ -161,7 +216,9 @@ class Session(private val app: Application) {
     }
 
     /** From one press of Start to its end. One thread takes in the sound, so that none is lost while the other decodes. */
-    private inner class Receiving(val record: AudioRecord, val from: AudioDeviceInfo) {
+    private inner class Receiving(val record: AudioRecord, val from: Source) {
+        var projection: MediaProjection? = null
+        private val type = (from as? Source.Device)?.info?.type
         @Volatile var stopping = false
         private val pieces = LinkedBlockingQueue<ShortArray>()
         private val offset = recording.seconds
@@ -185,7 +242,7 @@ class Session(private val app: Application) {
                 if (got < 0) { fail("The sound stopped (error $got)"); break }
                 pieces += if (got == PIECE) piece else piece.copyOf(got)
                 // unplugged, Android goes on with the phone's microphone: not what was asked for
-                if (++n % 5 == 0 && record.routedDevice.let { it != null && it.type != from.type }) {
+                if (type != null && ++n % 5 == 0 && record.routedDevice.let { it != null && it.type != type }) {
                     fail("${name(from)} is gone, or Android does not let the app listen to it")
                 }
                 if (pieces.size > 300) fail("This phone is too slow to decode")
@@ -207,7 +264,7 @@ class Session(private val app: Application) {
                     all.fold(0) { at, p -> p.copyInto(pcm, at); at + p.size }
                     recording.write(pcm)
                     // the microphone hears what the phone plays: that was received before
-                    if (from.type == AudioDeviceInfo.TYPE_BUILTIN_MIC && SystemClock.elapsedRealtime() < player.audibleUntil) pcm.fill(0)
+                    if (type == AudioDeviceInfo.TYPE_BUILTIN_MIC && SystemClock.elapsedRealtime() < player.audibleUntil) pcm.fill(0)
                     val want = lock?.let { it to width }
                     if (want != locked) { Decoder.lock(handle, want?.first ?: 0f, (want?.second ?: 0).toFloat()); locked = want }
                     val copy = Copy.parse(Decoder.push(handle, pcm, pcm.size))
