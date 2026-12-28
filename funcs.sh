@@ -130,9 +130,18 @@ build_license() {
     local sum
     sum=$(sha256sum Cargo.toml | cut -d' ' -f1)
     if ! [[ -f .Cargo-sha256 && $(<.Cargo-sha256) == "$sum" ]]; then
-        echo "$sum" > .Cargo-sha256
         echo "Building LICENSE ..."
-        cargo about generate about.hbs > licenses.txt
-        cargo about generate --format json > licenses.json
+        # Replace the files only once both are made: a failure must not empty them.
+        if cargo about generate about.hbs > licenses.txt.new &&
+                cargo about generate --format json > licenses.json.new &&
+                [[ -s licenses.txt.new && -s licenses.json.new ]]; then
+            mv licenses.txt.new licenses.txt
+            mv licenses.json.new licenses.json
+            echo "$sum" > .Cargo-sha256
+        else
+            rm -f licenses.txt.new licenses.json.new
+            echo "Could not generate the licenses; licenses.txt is unchanged. Is cargo-about installed? (just bin-deps, or nix develop)" >&2
+            return 1
+        fi
     fi
 }
