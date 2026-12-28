@@ -1,0 +1,101 @@
+package com.enigmacurry.code_smore
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Bundle
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+
+val BACK = Color(0xFF0B0C0E)
+val PANEL = Color(0xFF15181B)
+val LINE = Color(0xFF34383C)
+val GREEN = Color(0xFF90F5B0)
+val CYAN = Color(0xFF22E5F5)
+val AMBER = Color(0xFFFFB31A)
+val DIM = Color(0xFF9AA0A6)
+
+class MainActivity : ComponentActivity() {
+    private val session: Session by viewModels()
+    private val askToRecord = registerForActivityResult(ActivityResultContracts.RequestPermission()) { yes ->
+        if (yes) session.start() else session.problem = "Android has not allowed this app to record: allow the microphone in its settings"
+    }
+
+    private fun toggle() {
+        if (session.live) session.stop()
+        else if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) session.start()
+        else askToRecord.launch(Manifest.permission.RECORD_AUDIO)
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val dark = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        enableEdgeToEdge(dark, dark)
+        setContent {
+            MaterialTheme(darkColorScheme(primary = GREEN, onPrimary = BACK, background = BACK, surface = BACK, onSurface = Color.White, surfaceVariant = PANEL, onSurfaceVariant = DIM, secondaryContainer = Color(0xFF1C3326), onSecondaryContainer = GREEN)) {
+                Surface(Modifier.fillMaxSize(), color = BACK) { Main(session, ::toggle) }
+            }
+            LaunchedEffect(session.live) {
+                val on = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                if (session.live) window.addFlags(on) else window.clearFlags(on)
+            }
+        }
+    }
+
+    /** Android gives no sound to an app that is out of sight. */
+    override fun onStop() {
+        if (session.live) session.stop("Stopped receiving when the app was left")
+        session.player.stop()
+        super.onStop()
+    }
+}
+
+@Composable
+private fun Main(session: Session, toggle: () -> Unit) {
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+        Box(Modifier.weight(1f)) { if (tab == 0) ReceiveScreen(session, toggle) else HistoryScreen(session) }
+        session.problem?.let { text ->
+            Row(Modifier.fillMaxWidth().background(Color(0xFF3A2A08)).padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(text, Modifier.weight(1f).padding(vertical = 8.dp), color = AMBER, fontSize = 14.sp)
+                IconButton({ session.problem = null }) { Icon(Icons.close, "Dismiss", tint = AMBER) }
+            }
+        }
+        session.clip?.let { PlayerBar(session, it) }
+        HorizontalDivider(color = LINE)
+        Row(Modifier.fillMaxWidth().padding(6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Tab(Icons.receive, "Receive", tab == 0, Modifier.weight(1f)) { tab = 0 }
+            Tab(Icons.clock, "History", tab == 1, Modifier.weight(1f)) { tab = 1 }
+        }
+    }
+}
+
+@Composable
+private fun Tab(icon: ImageVector, name: String, on: Boolean, modifier: Modifier, select: () -> Unit) {
+    Column(
+        modifier.clip(RoundedCornerShape(14.dp)).background(if (on) Color(0xFF1C3326) else Color.Transparent).clickable(onClick = select).padding(vertical = 7.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(icon, null, tint = if (on) GREEN else Color.White)
+        Text(name, color = if (on) GREEN else Color.White, fontSize = 13.sp)
+    }
+}

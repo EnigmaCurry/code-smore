@@ -1,0 +1,25 @@
+[package]
+name = "code_smore_android"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "code-smore's receiver for its Android app, over JNI"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+code-smore = { path = "../..", default-features = false }     # no sound output: the app records and plays
+jni = "0.21"
+rustfft = "6.3.0"
+serde_json = "1"
+
+[dev-dependencies]
+hound = "3.5.1"
+
+[profile.release]
+strip = true
+lto = "thin"
+
+[workspace]

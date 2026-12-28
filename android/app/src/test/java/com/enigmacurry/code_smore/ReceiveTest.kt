@@ -1,0 +1,98 @@
+package com.enigmacurry.code_smore
+
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+
+class ReceiveTest {
+    @get:Rule val folder = TemporaryFolder()
+
+    private fun copy(vararg tokens: Pair<String, Double>, end: Boolean = false, guess: String = "", wpm: Int? = 20) =
+        Copy(tokens.map { Token(it.first, it.second) }, guess, end, true, -20f, Telemetry(wpm = wpm))
+
+    @Test fun `words and when they were keyed`() {
+        var t = Transcript().add(copy(" " to 0.9, "D" to 1.0), 100.0, 5_000, 1)
+        t = t.add(copy("E" to 1.6, " " to 1.9, guess = "K"), 100.0, 5_000, 1)
+        assertTrue(t.open && t.spaced)
+        t = t.add(copy("K" to 2.1, end = true), 100.0, 5_000, 1)
+        assertFalse(t.open)
+        val m = t.messages.single()
+        assertEquals("DE K", m.text)
+        assertEquals(6_000, m.id)
+        assertEquals(101.0, m.words[0].from, 1e-9)
+        assertEquals(101.6 + 0.12, m.words[0].to, 1e-9)          // to the end of its last character
+        assertEquals(102.1, m.words[1].from, 1e-9)
+        assertEquals(20, m.telemetry.wpm)
+        t = t.add(copy("E" to 9.0, "E" to 9.2, end = true, wpm = null), 100.0, 5_000, 1)
+        assertEquals(listOf("DE K", "EE"), t.messages.map { it.text })
+    }
+
+    @Test fun `prosigns are words of their own`() {
+        val t = Transcript().add(copy("K" to 1.0, "1" to 1.5, "A" to 2.0, "<SK>" to 2.5, "E" to 3.5, "E" to 3.6), 0.0, 0, 1)
+        assertEquals("K1A <SK> EE", t.messages.single().text)
+    }
+
+    @Test fun `callsigns`() {
+        for (c in listOf("AI7XP", "WA7PGE", "W1AW", "2E0ABC", "9A1AA", "K1A", "W1AW/P", "VE3/W1AW")) assertTrue(c, Word(c, 0.0, 1.0).isCall)
+        for (c in listOf("CQ", "599", "5NN", "R~", "73", "<SK>", "QTH", "OREGON", "TU73")) assertFalse(c, Word(c, 0.0, 1.0).isCall)
+    }
+
+    @Test fun `what the decoder says`() {
+        val c = Copy.parse("""{"tokens":[["C",1.25],["<BK>",2.5]],"guess":"Q","end":false,"signal":true,"level":-20.5,"wpm":18,"snr":20.6,"hz":649.7,"rst":"579","confidence":0.956}""")
+        assertEquals(listOf(Token("C", 1.25), Token("<BK>", 2.5)), c.tokens)
+        assertEquals(Telemetry(18, 21, 650, "579", 96), c.telemetry)
+        val quiet = Copy.parse("""{"tokens":[],"guess":"","end":true,"signal":false,"level":-100.0,"wpm":null,"snr":null,"hz":null,"rst":null,"confidence":null}""")
+        assertEquals(Telemetry(), quiet.telemetry)
+    }
+
+    @Test fun `the recording goes round`() {
+        val r = Recording(folder.newFile(), 3L * RATE)
+        val all = ShortArray(5 * RATE) { (it % 30011).toShort() }
+        for (from in all.indices step 1601) all.copyOfRange(from, minOf(from + 1601, all.size)).let { r.write(it) }
+        assertEquals(5.0, r.seconds, 1e-9)
+        assertArrayEquals(all.copyOfRange(RATE * 5 / 2, RATE * 7 / 2), r.read(2.5, 3.5))
+        assertArrayEquals(all.copyOfRange(2 * RATE, RATE * 5 / 2), r.read(1.0, 2.5))        // the first second of it is gone
+        assertArrayEquals(all.copyOfRange(RATE * 9 / 2, 5 * RATE), r.read(4.5, 9.0))
+        assertNull(r.read(0.5, 1.5))
+    }
+
+    @Test fun `bookmarks keep their sound`() {
+        val at = File(folder.root, "history")
+        val m = Message(7, listOf(Word("CQ", 10.0, 11.0), Word("K", 12.0, 12.5)), 1, Telemetry(20, 15, 700, "599", 99))
+        val pcm = ShortArray(3 * RATE) { (it % 1000).toShort() }
+        Library(at, keep = 2).run {
+            bookmark(m, pcm, 9.5)
+            for (id in 10L..14L) add(m.copy(id = id))
+        }
+        val l = Library(at, keep = 2)
+        assertEquals(listOf(14L, 13L, 7L), l.messages.map { it.id })
+        val kept = l.get(7)!!
+        assertEquals(m.copy(audio = "7.wav", audioFrom = 9.5), kept)
+        assertArrayEquals(pcm.copyOfRange(RATE / 2, RATE), l.sound(kept, 10.0, 10.5))
+        assertNull(l.sound(l.get(13)!!, 10.0, 10.5))
+        l.unbookmark(7)
+        assertNull(l.get(7))                // now one of the old ones, which go
+        assertFalse(File(at, "7.wav").exists())
+        l.delete(14)
+        assertEquals(listOf(13L), Library(at).messages.map { it.id })
+    }
+
+    @Test fun `a damaged history is not written over`() {
+        val at = folder.newFolder("h")
+        File(at, "history.json").writeText("[{")
+        assertTrue(Library(at).messages.isEmpty())
+        assertEquals("[{", File(at, "history.damaged.json").readText())
+    }
+
+    @Test fun `a tap finds the signal beside it`() {
+        val w = Waterfall()
+        val row = ByteArray(Waterfall.WIDTH) { 20 }
+        row[Waterfall.column(650f)] = -1        // 255, the brightest
+        repeat(50) { w.add(row) }
+        assertEquals(650f, w.nearest(675f), 4f)
+        assertEquals(900f, w.nearest(900f), 4f)     // nothing there: just where it was tapped
+        w.add(ByteArray(Waterfall.WIDTH * 500))     // more than fits
+    }
+}

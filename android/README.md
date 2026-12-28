@@ -1,0 +1,40 @@
+# Code-Smore for Android
+
+Live CW copy on a phone, with code-smore's own decoder: from the phone's
+microphone held near a radio, or from a USB sound adapter. Everything is
+decoded on the phone; the app has no network permission.
+
+- **Waterfall**: 300 to 1200 Hz, the newest on top. Tap a signal to lock the
+  decoder on to it, tap it again to let go. Without a lock the decoder copies
+  whatever is loudest.
+- **Live telemetry**: speed, SNR, estimated RST and the decoder's confidence.
+- **Live copy**: callsigns in cyan. The dim text at the end may still change;
+  it settles after three to five seconds.
+- **Touch to replay**: tap a word to hear it as it was received, while
+  decoding goes on. The last hour of sound is there.
+- **Bookmarks**: keep a transmission with its sound, for later. Under History,
+  with the text of the last 500 others.
+
+Replay goes to headphones or the phone's speaker, and never to a USB device: an
+adapter such as a Digirig keys the radio when sound is played to it. The phone's
+other sounds are not the app's to stop: turn on Do Not Disturb (the app says so when
+an adapter is plugged in). With the phone's microphone as the source, the
+decoder is deaf while a replay plays, so as not to copy it again.
+
+It receives while it is on the screen, and stops when you leave it.
+
+## Build
+
+Needs the Android SDK (platform 37) and NDK (`ANDROID_NDK_HOME`), JDK 17 or
+later, `cargo-ndk` and `rustup target add aarch64-linux-android`. For 64 bit ARM
+phones with Android 8 or later.
+
+```
+./gradlew assembleDebug       # app/build/outputs/apk/debug/app-debug.apk
+./gradlew testDebugUnitTest lintDebug
+cd native && cargo test --release
+```
+
+`native/` is the receiver, over the code-smore in the directory above, and its
+JNI face. `cargo run --release --example decode [--lock HZ] FILE.wav` there prints what the
+app would copy from a recording.

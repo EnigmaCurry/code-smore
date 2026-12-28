@@ -32,6 +32,11 @@ cargo install code-smore --features pipewire
 Note: pipewire libraries are only required for the `receive --listen`
 option, otherwise ALSA is used for everything else.
 
+## Android app
+
+There is a receiver for Android phones, with a waterfall and live copy, in
+[android/](android/README.md).
+
 ## Usage
 
 `code-smore` is a CLI program to run in your terminal (command window):
