@@ -31,7 +31,7 @@ jobs:
 
     # Cache cargo registry (source code artifacts only):
     - name: Cache cargo registry
-      uses: actions/cache@v3
+      uses: actions/cache@v4
       with:
         path: ~/.cargo/registry
         key: ${{ runner.os }}-cargo-registry-${{ hashFiles('**/Cargo.lock.no-version') }}
@@ -40,7 +40,7 @@ jobs:
 
     # Restore target cache
     - name: Restore third-party dependencies cache
-      uses: actions/cache@v3
+      uses: actions/cache@v4
       with:
         path: target
         key: ${{ runner.os }}-cargo-deps-${{ hashFiles('**/Cargo.lock.no-version') }}
@@ -107,3 +107,44 @@ jobs:
       run: |
         PROJECT_NAME=$(grep '^name' Cargo.toml | sed 's/name = "\(.*\)"/\1/')
         find target/ | grep "${PROJECT_NAME}" | xargs -iXX rm -rf XX
+
+  build-windows:
+    name: Build - Windows-x86_64
+    runs-on: windows-latest
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Update Rust stable
+      shell: bash
+      run: |
+        rustup toolchain install stable
+        rustup default stable
+        rustup target add x86_64-pc-windows-msvc
+
+    # Preprocess Cargo.lock to ignore version fields for cache id hashing purposes:
+    - name: Prepare Cargo.lock for caching (ignore code-smore version)
+      shell: bash
+      run: |
+        PROJECT_NAME=$(awk -F'"' '/^name =/{print $2; exit}' Cargo.toml)
+        awk '/\[\[package\]\]/{p=0} /name = "'"${PROJECT_NAME}"'"/{p=1} p && /version = /{next} 1' Cargo.lock > Cargo.lock.no-version
+
+    # Cache cargo registry (source code artifacts only):
+    - name: Cache cargo registry
+      uses: actions/cache@v4
+      with:
+        path: ~/.cargo/registry
+        key: ${{ runner.os }}-cargo-registry-${{ hashFiles('Cargo.lock.no-version') }}
+        restore-keys: |
+          ${{ runner.os }}-cargo-registry-
+
+    - name: Build Windows release binary
+      shell: bash
+      run: cargo build --target x86_64-pc-windows-msvc --bin code-smore --locked --release
+
+    - name: Package Windows archive (smoke check)
+      shell: pwsh
+      run: |
+        Compress-Archive -Path target\x86_64-pc-windows-msvc\release\code-smore.exe -DestinationPath code-smore-Windows-x86_64.zip -Force
+        Get-Item code-smore-Windows-x86_64.zip
