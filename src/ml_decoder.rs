@@ -1495,8 +1495,11 @@ fn first_key_down(mag: &[f32]) -> Option<usize> {
     let mut sorted = smooth.clone();
     sorted.sort_by(|a, b| a.total_cmp(b));
     let loud = sorted[(sorted.len() - 1) * 98 / 100];
-    // Keying gaps can be digitally silent: 40 dB of range is plenty.
-    let quiet = sorted[(sorted.len() - 1) / 10].max(loud * 1e-4);
+    // Keying gaps can be digitally silent, and a transceiver that mutes its
+    // receiver while it sends was hearing band noise until then: noise that is
+    // louder than those gaps must not count as keying.  So the threshold is
+    // never more than 10 dB under the loud frames.
+    let quiet = sorted[(sorted.len() - 1) / 10].max(loud * 1e-2);
     if loud < quiet * 4.0 {
         return None;
     }
@@ -2412,6 +2415,30 @@ mod tests {
             for (t, start) in tokens.iter().zip(starts) {
                 assert!((t.1 - start).abs() < 0.25, "{tokens:?}, keyed at {starts:?}");
             }
+        }
+    }
+
+    /// A transceiver hears band noise until it transmits, and is then muted: the
+    /// gaps in its own keying are far quieter than what came before it.
+    #[test]
+    fn first_character_after_noise_louder_than_the_gaps() {
+        let model = Arc::new(CwModel::embedded().unwrap());
+        let qst = ["--.-", "...", "-"];
+        for lead_s in [4.0, 4.6, 5.2, 5.8, 6.4, 7.0, 7.6, 8.2] {
+            let mut pcm = keyed(&qst, lead_s);
+            let mut noise = 7u32;
+            for (i, sample) in pcm.iter_mut().enumerate() {
+                if (i as f32) < lead_s * SR as f32 {
+                    noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    *sample = 0.12 * (noise as f32 / u32::MAX as f32 - 0.5);
+                } else if sample.abs() <= 0.005 {
+                    *sample = 0.0;
+                }
+            }
+            let (text, tokens) = decode_live(&model, &pcm);
+            assert_eq!(text.trim(), "QST", "after {lead_s} s of noise");
+            let at = tokens.iter().find(|t| t.0 == "Q").unwrap().1;
+            assert!((at - lead_s as f64).abs() < 0.3, "Q at {at}, keyed at {lead_s}");
         }
     }
 
