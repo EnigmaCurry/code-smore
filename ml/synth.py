@@ -9,11 +9,11 @@ use ``seed=`` (or pass an ``rng``) only when you need a repeatable clip, e.g.
 for the parity fixture or the fixed validation buckets.
 
 The training distribution is deliberately broad (see ``_sample_condition``):
-~15% ultra-clean crystal-locked clips (+30..+60 dB), ~45% good-to-moderate
-(+8..+30 dB), ~40% challenging (-5..+8 dB with QSB / FM hiss / QRM / QRN /
-reverb / hangover).  This mirrors the real IC-7300 / IC-705 recordings from
-40 dB down to noisy pickups, so the model is not over-fit to clean synthetic
-audio.
+~18% ultra-clean crystal-locked clips (+30..+60 dB, zero augmentation leaks),
+~12% crisp VHF line-of-sight (+8..+22 dB), ~43% good-to-moderate (+8..+30 dB),
+~27% challenging (-5..+8 dB with QSB / FM hiss / QRM / QRN / reverb /
+hangover).  This mirrors the real IC-7300 / IC-705 recordings from 40 dB down
+to noisy pickups, so the model is not over-fit to clean synthetic audio.
 """
 
 from __future__ import annotations
@@ -211,28 +211,31 @@ def _random_seq_token(rng: np.random.Generator) -> str:
     return "".join(rng.choice(chars) for _ in range(n))
 
 
-# Extreme / non-English-style Morse corpus (v5): repeated single/short-element
-# runs, merge-trap minimal pairs, space-separated single characters, and random
-# 5-char alphanumeric groups.  Every generated character is a single spec.VOCAB
-# token, so text_to_indices never drops anything.
+# Extreme / non-English-style Morse corpus (v5c): repeated single/short-element
+# runs, merge-trap minimal pairs, and 5-char random alphanumeric groups.
+# Space-separated single-character strings (e.g. "E I S H 5") are omitted from
+# training draws because they inflated 1-char words (+33% vs v4) and biased CTC
+# toward inserting bogus spaces inside real 13-19 WPM words; the non-spaced
+# runs, merge traps, and 5-char groups preserve extreme-Morse accuracy without
+# shifting the word-space prior.  Every generated character is a single
+# spec.VOCAB token, so text_to_indices never drops anything.
 _EXTREME_RUNS = ["EEEE", "TTTT", "IIII", "MMMM", "SSSS", "HHHH", "OOOO"]
 _EXTREME_PAIRS = [
-    "ET A", "EE I", "TT M", "TTT O", "EEEE H", "TE N",
-    "ET", "A", "EE", "I", "TT", "M", "TTT", "O", "EEEE", "H",
+    "ETET", "EET", "TTM", "TTTO", "EEEEH", "TEN",
+    "ET AA", "EE II", "TT MM", "TTT OO", "EEEE HH", "TE NN",
 ]
 _EXTREME_SINGLE_SETS = ["E I S H 5", "T M O 0"]
 
 
 def _extreme_token(rng: np.random.Generator) -> str:
-    """One extreme-corpus token: repeated short-element runs, merge-trap
-    minimal pairs, space-separated single characters, or a 5-char alnum group."""
+    """One extreme-corpus token: 45% repeated short-element runs, 30% merge-trap
+    minimal pairs, and 25% 5-char random alnum groups (0% space-separated
+    single-character sets)."""
     r = rng.random()
-    if r < 0.35:
+    if r < 0.45:
         return rng.choice(_EXTREME_RUNS)
-    if r < 0.65:
+    if r < 0.75:
         return rng.choice(_EXTREME_PAIRS)
-    if r < 0.80:
-        return rng.choice(_EXTREME_SINGLE_SETS)
     return "".join(rng.choice(_ALNUM) for _ in range(5))
 
 
@@ -241,8 +244,8 @@ def _random_token(
 ) -> str:
     """One message token drawn from the balanced corpus mix.
 
-    Default mix: 40% prose, 27% QSO, 13% callsigns/groups, 10% random, 10%
-    extreme (single-element runs / merge-trap pairs / single-char spacing).  The
+    Default mix: 44% prose, 28% QSO, 13% callsigns/groups, 10% random, 5%
+    extreme (single-element runs / merge-trap pairs / 5-char groups).  The
     ``corpus`` hint narrows it (e.g. ``"english_qso"`` for prose + QSO only).
     ``difficulty`` is accepted for API compatibility but no longer skews the
     mix (the SNR / impairment distribution handles difficulty separately).
@@ -252,13 +255,13 @@ def _random_token(
             return _prose_token(rng)
         return _qso_token(rng)
     r = rng.random()
-    if r < 0.40:
+    if r < 0.44:
         return _prose_token(rng)
-    if r < 0.67:
+    if r < 0.72:
         return _qso_token(rng)
-    if r < 0.80:
+    if r < 0.85:
         return _callsign_or_group(rng)
-    if r < 0.90:
+    if r < 0.95:
         return _random_seq_token(rng)
     return _extreme_token(rng)
 
@@ -338,9 +341,29 @@ _FIST_JITTER = {"straight": 0.22, "bug": 0.12, "paddle": 0.05, "sideswiper": 0.1
 # (measured 24 ms on the SKCC file); electronic keys are essentially jitter-free.
 _FIST_DIT_JITTER_S = {"straight": 0.025, "bug": 0.0, "paddle": 0.0, "sideswiper": 0.0}
 
-# Farnsworth: fraction of clips rendered at a fast character speed (18-30 WPM)
-# with char/word gaps stretched to a slower effective speed (10-18 WPM).
-_FARNSWORTH_PROB = 0.15
+# v5c augmentation probabilities (applied ONLY on non-clean auto-sampled clips;
+# the ~18% ultra-clean bucket and fixed validation buckets have zero leaks).
+_CLEAN_PROB = 0.18
+# Click trains are mutually exclusive with room reverb and heavy hangover
+# (>= 10 ms) so reverberant echoes are never confused with key clicks.
+# Eligible non-reverb / non-hangover clips are ~65% of non-clean, so 0.215
+# conditional rate yields ~14% click_train share of non-clean clips (~11.5% overall).
+_CLICK_TRAIN_COND_PROB = 0.215
+# Residual bleed marginal rate on non-clean clips (~13%):
+# ~14% * 0.35 + ~86% * 0.095 ≈ 0.131, coupling ~35% of click clips with bleed.
+_BLEED_PROB_WITH_CLICK = 0.35
+_BLEED_PROB_BASE = 0.095
+_ONSET_CHIRP_PROB = 0.13
+_ONSET_CHIRP_RANGE_HZ = (8.0, 22.0)
+_TWO_STATION_PROB = 0.07
+
+# Farnsworth: applied across ALL speeds <= 30 WPM (including 12-18 WPM,
+# matching v4) with char and word gaps scaled together by farn in [1.2, 1.75]
+# so word_gap / char_gap stays >= 7/3 nominally while the model sees realistic
+# 4.0-5.0 dit-unit inter-character gaps at 13-20 WPM without over-splitting.
+_FARNSWORTH_PROB = 0.14
+_FARNSWORTH_MIN = 1.2
+_FARNSWORTH_MAX = 1.75
 
 
 def _pick_fist(rng: np.random.Generator) -> str:
@@ -363,10 +386,11 @@ def _timing_units(
 
     Farnsworth-style gap stretching (``farnsworth`` forced True, or auto-sampled
     at ``_FARNSWORTH_PROB`` when ``wpm <= 30``): elements run at the character
-    speed ``wpm`` (the caller draws 18-30 WPM on the auto path) while char/word
-    gaps are stretched by the speed ratio ``farn = min(wpm / eff_wpm, 3.0)``
-    (a simple ratio stretch rather than the ARRL PARIS formula).  ``eff_wpm``
-    must be positive and is clamped to ``<= wpm``, so ``1.0 <= farn <= 3.0``.
+    speed ``wpm`` while char/word gaps are stretched by ``farn``.  When
+    ``eff_wpm`` is omitted, ``farn`` is sampled directly in ``[1.3, 2.0]`` so
+    inter-char gaps stay clearly shorter than word gaps.  When ``eff_wpm`` is
+    given explicitly, ``farn = min(wpm / eff_wpm, 3.0)`` (clamped to
+    ``1.0 <= farn <= 3.0``).
     """
     if wpm <= 0.0:
         raise ValueError(f"wpm must be > 0, got {wpm}")
@@ -374,12 +398,12 @@ def _timing_units(
         farnsworth = (wpm <= 30.0) and (rng.random() < _FARNSWORTH_PROB)
     if not farnsworth:
         return 1.2 / wpm, 1.0
+    unit0 = 1.2 / wpm
     if eff_wpm is None:
-        eff_wpm = float(rng.uniform(10.0, 18.0))
+        return unit0, float(rng.uniform(_FARNSWORTH_MIN, _FARNSWORTH_MAX))
     if eff_wpm <= 0.0:
         raise ValueError(f"eff_wpm must be > 0, got {eff_wpm}")
     eff_wpm = min(float(eff_wpm), float(wpm))
-    unit0 = 1.2 / wpm
     return unit0, min(float(wpm) / eff_wpm, 3.0)
 
 
@@ -398,7 +422,8 @@ def _char_gap_seconds(
 ) -> float:
     """Character gap (nominal 3 units): normal jitter 2.3..3.8 units, with a
     rare rushed 1.8..2.3 units on ~8% of straight-key clips.  Sideswipers run
-    slightly compressed 2.1..2.9 units (still < the 4.8-unit min word gap)."""
+    slightly compressed 2.1..2.9 units (still well below the 5.2-unit min word
+    gap)."""
     if fist == "sideswiper":
         return float(rng.uniform(2.1, 2.9)) * unit0 * farn
     if fist == "straight" and rng.random() < 0.08:
@@ -410,19 +435,19 @@ def _char_gap_seconds(
 def _word_gap_seconds(
     unit0: float, farn: float, rng: np.random.Generator, fist: str
 ) -> float:
-    """Word gap (nominal 7 units): normal jitter 5.5..9.0 units.  Sideswipers
-    run 4.8..6.8 units.  Straight keys (SKCC-style) run word gaps together on
-    ~40% of gaps: 1.75..2.3x the (nominal 3-unit) char gap == 5.25..6.9 units,
-    alongside the normal 7-unit gaps elsewhere.  Always clearly longer than any
-    character gap (char gap max 3.8 < run-on word gap min 5.25, and both are
-    scaled together by ``farn``)."""
+    """Word gap (nominal 7 units): normal jitter 5.8..9.5 units (mean ~7.1).
+    Sideswipers run 5.2..7.5 units (matching measured WA7PGE 5.2..8.1u while
+    keeping a >2.3-unit margin above sideswiper's 2.9u max char gap).
+    Straight keys occasionally rush word gaps (~12% of gaps: 5.4..6.2 units),
+    staying strictly separated from char gaps (max 3.8u) so the model's
+    <space> boundary never collapses into the 4.0..5.0u human char-gap band.
+    Both char and word gaps scale together by ``farn``, preserving the >= 7/3
+    nominal word/char ratio on every clip."""
     if fist == "sideswiper":
-        return float(rng.uniform(4.8, 6.8)) * unit0 * farn
-    if fist == "straight" and rng.random() < 0.40:
-        # run-on word gap: 1.75..2.3x a 3-unit char gap (measured Farnsworth
-        # word/char gap ratio ~1.75 on the SKCC file).
-        return float(rng.uniform(1.75, 2.3) * 3.0) * unit0 * farn
-    base = float(np.clip(rng.normal(7.0, 0.7), 5.5, 9.0))
+        return float(rng.uniform(5.2, 7.5)) * unit0 * farn
+    if fist == "straight" and rng.random() < 0.12:
+        return float(rng.uniform(5.4, 6.2)) * unit0 * farn
+    base = float(np.clip(rng.normal(7.1, 0.7), 5.8, 9.5))
     return base * unit0 * farn
 
 
@@ -695,47 +720,147 @@ def _envelope(
 
 
 def _add_broadband_clicks(
-    sig: np.ndarray, env: np.ndarray, rng: np.random.Generator, amp: float
+    sig: np.ndarray,
+    env: np.ndarray,
+    rng: np.random.Generator,
+    amp: float,
+    tone_hz: float = 700.0,
 ) -> np.ndarray:
-    """Add trains of broadband key-click transients at key edges.
+    """Add AC2K-calibrated trains of broadband / off-carrier key-click bursts
+    in key-up gaps before key-down edges.
 
-    Real transmitters/recordings show dense 4-40 ms *broadband* click trains in
-    key-up gaps (spectral energy across 300-1200 Hz and up, off-carrier -- the
-    measured ``broad/tone ~ 1.74`` gap signature).  Each click is a short
-    decaying white-noise burst (short time == wide bandwidth) placed just before
-    a key-down edge (in the preceding key-up gap) or just after a key-up edge,
-    at amplitude ``amp`` relative to the (unit-amplitude) carrier.  A handful of
-    edges get a train of 1-8 clicks, so the cost is a few dozen short bursts per
-    clip -- negligible for the DataLoader.
+    Empirically calibrated against real AC2K click failures (``THINGS`` ->
+    ``4HINGS``, ``JUNE`` -> ``H2UNE``, ``SKED`` -> ``5KED``, ``HAY`` -> ``5AY``):
+    multi-pulse trains (2-7 discrete 22-52 ms bursts spaced 55-95 ms apart
+    across the 140-420 ms leading up to a key-down edge) carrying predominantly
+    off-carrier sideband energy (outside ``tone_hz +- 230..450 Hz``, 80-180 Hz
+    bandwidth plus a 50% wobbled off-carrier ring) mixed with 8% full-passband
+    (310-1170 Hz) broadband click splatter.
+
+    Because the dominant click energy sits off-carrier in the 300-1187.5 Hz
+    spectrogram band, the CW tone remains human-copyable and recovers sharply
+    under a +-150 Hz 2nd-order Butterworth bandpass, while causing extra-dit /
+    digit-substitution failures on uncalibrated models (e.g. v4_best).
+    Whole-track filtering keeps cost to ~3 ms per 5 s clip.
     """
     n = env.shape[0]
     out = np.asarray(sig, dtype=np.float32).copy()
-    on = env > 0.5
-    up = np.zeros(n, dtype=bool)
-    up[1:] = on[1:] & ~on[:-1]
-    down = np.zeros(n, dtype=bool)
-    down[1:] = ~on[1:] & on[:-1]
-    edges = np.flatnonzero(up | down)
-    if edges.size == 0 or amp <= 0.0:
+    if n < 32 or amp <= 0.0:
         return out
-    for idx in edges:
-        if rng.random() > 0.4:
+
+    on = env > 0.5
+    up = np.flatnonzero(on[1:] & ~on[:-1]) + 1
+    down = np.flatnonzero(~on[1:] & on[:-1]) + 1
+    if up.size == 0:
+        return out
+
+    # Collect INTERNAL key-up gaps >= 90 ms strictly AFTER the first key-down.
+    # Never stamp clicks in lead-in silence (0, up[0]): real AC2K key clicks
+    # arise from prior key-up / relay chatter inside an ongoing transmission,
+    # and lead-in clicks taught the model to drop/corrupt the first character
+    # after silence (THEN->BHEN, ONE->MNE, OUR->MUR, RST->NST).
+    min_gap = int(round(0.090 * SR))
+    gaps: list[tuple[int, int]] = []
+    di = 0
+    for u in up:
+        while di + 1 < down.size and down[di + 1] < u:
+            di += 1
+        if di < down.size and down[di] < u:
+            g0 = int(down[di])
+            g1 = int(u)
+            if (g1 - g0) >= min_gap:
+                gaps.append((g0, g1))
+    if not gaps:
+        return out
+
+    click_env = np.zeros(n, dtype=np.float32)
+
+    def _stamp_gap(g0: int, g1: int) -> bool:
+        gap_s = (g1 - g0) / SR
+        train_span_s = min(gap_s - 0.015, float(rng.uniform(0.14, 0.42)))
+        if train_span_s < 0.055:
+            return False
+        spacing_s = float(rng.uniform(0.055, 0.095))
+        n_pulses = min(7, max(2, int(round(train_span_s / spacing_s))))
+        t_end = g1 - int(round(rng.uniform(0.015, 0.045) * SR))
+        gap_gain = float(rng.uniform(0.75, 1.25))
+        stamped = False
+        for pi in range(n_pulses):
+            dur_s = float(rng.uniform(0.022, 0.052))
+            dur = max(8, int(round(dur_s * SR)))
+            center = t_end - int(round((pi * spacing_s + rng.uniform(-0.012, 0.012)) * SR))
+            pos = max(g0 + 4, min(center - dur // 2, g1 - dur - 2))
+            if pos < 0 or pos + dur > n:
+                continue
+            win = np.hanning(dur).astype(np.float32) * (gap_gain * float(rng.uniform(0.65, 1.20)))
+            click_env[pos : pos + dur] = np.maximum(click_env[pos : pos + dur], win)
+            stamped = True
+        return stamped
+
+    # Uniform probability across eligible internal gaps (no fixed 250 ms step
+    # threshold that asymmetrically biases char-gap vs word-gap at 13-18 WPM).
+    any_click = False
+    for g0, g1 in gaps:
+        if rng.random() > 0.65:
             continue
-        n_clicks = int(rng.integers(1, 9))
-        for _ in range(n_clicks):
-            dur = min(n, max(1, int(round(rng.uniform(0.004, 0.040) * SR))))
-            # key-down clicks sit in the gap just *before* the element; key-up
-            # clicks just after it, so clicks stay out of the key-down energy.
-            if up[idx]:
-                pos = idx - int(round(rng.uniform(0.0, 0.080) * SR))
-            else:
-                pos = idx + int(round(rng.uniform(0.0, 0.040) * SR))
-            pos = max(0, min(pos, n - dur))
-            burst = rng.standard_normal(dur).astype(np.float32)
-            decay = np.exp(-np.arange(dur) / max(1.0, dur * 0.3)).astype(np.float32)
-            burst = burst * decay
-            burst = burst / (float(np.sqrt(np.mean(burst.astype(np.float64) ** 2))) + 1e-9)
-            out[pos : pos + dur] += burst * amp
+        if _stamp_gap(g0, g1):
+            any_click = True
+
+    if not any_click:
+        # Ensure explicit click_train=True always stamps at least the longest gap.
+        g0, g1 = max(gaps, key=lambda g: g[1] - g[0])
+        if not _stamp_gap(g0, g1):
+            return out
+
+    # Off-carrier click sideband(s) well outside tone_hz +- 150 Hz so +-150 Hz
+    # Butterworth bandpass strips them cleanly, bounded inside [305, 1185] Hz.
+    off_lo_cfg, off_hi_cfg = 230.0, 450.0
+    can_hi = (tone_hz + off_lo_cfg) < 1130.0
+    can_lo = (tone_hz - off_lo_cfg) > 340.0
+    if can_hi and can_lo:
+        r_s = rng.random()
+        if r_s < 0.30:
+            sides = [1.0, -1.0]
+        elif r_s < 0.65:
+            sides = [1.0]
+        else:
+            sides = [-1.0]
+    elif can_hi:
+        sides = [1.0]
+    else:
+        sides = [-1.0]
+
+    raw_noise = rng.standard_normal(n).astype(np.float32)
+    oob = np.zeros(n, dtype=np.float32)
+    for sgn in sides:
+        max_off = (1130.0 - tone_hz) if sgn > 0 else (tone_hz - 340.0)
+        lo_off = min(off_lo_cfg, max_off)
+        hi_off = min(off_hi_cfg, max_off)
+        off = float(rng.uniform(lo_off, max(lo_off + 1.0, hi_off)))
+        fc = float(np.clip(tone_hz + sgn * off, 340.0, 1130.0))
+        bw = float(rng.uniform(80.0, 180.0))
+        lo = max(305.0, fc - bw / 2.0)
+        hi = min(1185.0, fc + bw / 2.0)
+        if hi <= lo + 30.0:
+            hi = min(1190.0, lo + 40.0)
+        sos_sb = sps.butter(3, [lo, hi], btype="band", fs=SR, output="sos")
+        sb_n = sps.sosfilt(sos_sb, raw_noise).astype(np.float32)
+        sb_n /= float(np.sqrt(np.mean(sb_n.astype(np.float64) ** 2))) + 1e-9
+        drift = _slow_signal(rng, n, 18.0).astype(np.float64)
+        ph = 2.0 * np.pi * np.cumsum(fc + drift) / SR + float(rng.uniform(0.0, 2.0 * np.pi))
+        sb_t = np.cos(ph).astype(np.float32)
+        sb_t /= float(np.sqrt(np.mean(sb_t.astype(np.float64) ** 2))) + 1e-9
+        oob += 0.50 * sb_n + 0.50 * sb_t
+    oob /= float(np.sqrt(np.mean(oob.astype(np.float64) ** 2))) + 1e-9
+
+    # Small broadband component across 310-1170 Hz for realistic key-click skirts.
+    sos_br = sps.butter(2, [310.0, 1170.0], btype="band", fs=SR, output="sos")
+    br = sps.sosfilt(sos_br, raw_noise).astype(np.float32)
+    br /= float(np.sqrt(np.mean(br.astype(np.float64) ** 2))) + 1e-9
+    src = 0.92 * oob + 0.08 * br
+    src /= float(np.sqrt(np.mean(src.astype(np.float64) ** 2))) + 1e-9
+
+    out = out + (src * click_env * float(amp * 1.4)).astype(np.float32)
     return out
 
 
@@ -893,11 +1018,12 @@ def _soft_clip(sig: np.ndarray, rng: np.random.Generator) -> np.ndarray:
 
 
 def _reverb(sig: np.ndarray, rng: np.random.Generator) -> np.ndarray:
-    """Short room reverb (a couple of feedback combs) + mic coloration."""
+    """Short room reverb (1-3 feedback combs up to 75 ms, covering acoustic
+    speaker-to-mic room reflections like indirect-sample.flac) + mic coloration."""
     out = sig.astype(np.float64)
     for _ in range(int(rng.integers(1, 4))):
-        d = int(rng.uniform(0.005, 0.06) * SR)
-        g = float(rng.uniform(0.1, 0.4))
+        d = int(rng.uniform(0.005, 0.075) * SR)
+        g = float(rng.uniform(0.1, 0.42))
         a = np.zeros(d + 1)
         a[0] = 1.0
         a[d] = -g
@@ -938,14 +1064,15 @@ def _pick_keying(rng: np.random.Generator) -> dict:
 def _sample_condition(rng: np.random.Generator) -> dict:
     """Sample one clip's SNR + impairment condition (the sim-to-real split).
 
-    ~15% ultra-clean (+30..+60 dB, crystal-locked, zero impairments), ~13% crisp
-    VHF line-of-sight (narrow CW filter noise +8..+22 dB, tiny fading/hangover,
-    gentle linear VFO drift), ~45% good-to-moderate (+8..+30 dB), ~27%
-    challenging (-5..+8 dB with QSB, colored FM hiss, QRM, QRN, reverb/hangover).
-    The hangover tail (10-55 ms) is only applied on ~20% of non-ultra-clean clips.
+    ~18% ultra-clean (+30..+60 dB, crystal-locked, zero impairments and zero
+    v5c augmentation leaks), ~12% crisp VHF line-of-sight (narrow CW filter
+    noise +8..+22 dB, tiny fading/hangover, gentle linear VFO drift), ~43%
+    good-to-moderate (+8..+30 dB), ~27% challenging (-5..+8 dB with QSB,
+    colored FM hiss, QRM, QRN, reverb/hangover — matching v4's challenging and
+    reverb/hangover shares so reverberant/indirect audio never drifts).
     """
     r = rng.random()
-    if r < 0.15:
+    if r < _CLEAN_PROB:
         return dict(
             snr_db=float(rng.uniform(30.0, 60.0)),
             fade_depth=0.0,
@@ -960,10 +1087,9 @@ def _sample_condition(rng: np.random.Generator) -> dict:
             steady=True,
             clean=True,
         )
-    # ~15% of the remaining (non-ultra-clean) clips: crisp VHF CW/SSB
-    # line-of-sight channel — narrow CW-filter noise, low QSB/hangover, gentle
-    # linear VFO drift, soft key shaping.
-    if r < 0.15 + 0.85 * 0.15:
+    # 12% overall: crisp VHF CW/SSB line-of-sight channel — narrow CW-filter
+    # noise, low QSB/hangover, gentle linear VFO drift, soft key shaping.
+    if r < _CLEAN_PROB + 0.12:
         return dict(
             snr_db=float(rng.uniform(8.0, 22.0)),
             fade_depth=float(rng.uniform(0.0, 0.1)),
@@ -978,16 +1104,16 @@ def _sample_condition(rng: np.random.Generator) -> dict:
             steady=True,
             crisp=True,
         )
-    if r < 0.15 + 0.85 * 0.15 + 0.45:
+    if r < _CLEAN_PROB + 0.12 + 0.43:
         return dict(
             snr_db=float(rng.uniform(8.0, 30.0)),
             fade_depth=float(rng.uniform(0.0, 0.5)),
             noise_kind=rng.choice(["white", "white", "highpass"]),
-            hangover_ms=float(rng.uniform(10.0, 55.0)) if rng.random() < 0.20 else 0.0,
+            hangover_ms=float(rng.uniform(10.0, 55.0)) if rng.random() < 0.22 else 0.0,
             qrm_prob=float(rng.uniform(0.0, 0.3)),
             hum_prob=float(rng.uniform(0.0, 0.3)),
             squelch_prob=float(rng.uniform(0.0, 0.2)),
-            reverb_prob=float(rng.uniform(0.0, 0.2)),
+            reverb_prob=float(rng.uniform(0.0, 0.24)),
             bandpass=True,
             narrow_cw=bool(rng.random() < 0.20),
             steady=rng.random() < 0.5,
@@ -996,11 +1122,11 @@ def _sample_condition(rng: np.random.Generator) -> dict:
         snr_db=float(rng.uniform(-5.0, 8.0)),
         fade_depth=float(rng.uniform(0.3, 1.0)),
         noise_kind=rng.choice(["white", "highpass", "bandpass", "tilt"]),
-        hangover_ms=float(rng.uniform(10.0, 55.0)) if rng.random() < 0.35 else 0.0,
+        hangover_ms=float(rng.uniform(10.0, 55.0)) if rng.random() < 0.38 else 0.0,
         qrm_prob=float(rng.uniform(0.1, 0.6)),
         hum_prob=float(rng.uniform(0.0, 0.4)),
         squelch_prob=float(rng.uniform(0.1, 0.5)),
-        reverb_prob=float(rng.uniform(0.1, 0.5)),
+        reverb_prob=float(rng.uniform(0.12, 0.54)),
         bandpass=True,
         narrow_cw=bool(rng.random() < 0.20),
         steady=rng.random() < 0.5,
@@ -1099,10 +1225,12 @@ def _render(
             eff_env = np.where(tx, np.maximum(env, bleed_amp), env).astype(np.float32)
             clean = (carrier * eff_env).astype(np.float32)
 
-    # Broadband key-click trains at key edges (the dense 4-40 ms off-carrier
-    # transients that the model currently misreads as dits).
+    # AC2K-calibrated broadband / off-carrier key-click trains in key-up gaps
+    # (mix of moderate 0.38..0.55 and strong 0.55..0.78 relative amplitudes).
     if click_train:
-        clean = _add_broadband_clicks(clean, env, rng, float(rng.uniform(0.02, 0.15)))
+        clean = _add_broadband_clicks(
+            clean, env, rng, float(rng.uniform(0.38, 0.78)), tone_hz=tone_hz
+        )
 
     # Target tone through the channel (fading + bandpass), so the SNR reference
     # is the signal *actually present* (fading included), measured BEFORE gain.
@@ -1267,15 +1395,16 @@ def generate(
     click_train: bool = False,
     onset_chirp_hz: float = 0.0,
     onset_decay_ms: float = 15.0,
-    farnsworth: Optional[bool] = None,
+    farnsworth: Optional[bool] = False,
     eff_wpm: Optional[float] = None,
 ) -> np.ndarray:
     """Synthesize one CW clip for an EXPLICIT ``text`` (rendered in full, never
     truncated).  ``difficulty`` maps SNR from +25 dB (0) to -6 dB (1) when
     ``snr_db`` is not given explicitly.  By default the carrier is steady
     (``drift_hz=0``, ``chirp_hz_s=0``); pass non-zero values for drift/chirp.
-    The v5 augmentations (``bleed_db`` / ``click_train`` / ``onset_chirp_hz``)
-    default off so explicit clips (parity fixture, buckets) stay pristine.
+    The v5/v5b augmentations (``bleed_db`` / ``click_train`` / ``onset_chirp_hz``
+    / ``farnsworth``) default off so explicit clips (parity fixture, buckets)
+    stay pristine.
     """
     if rng is None:
         rng = np.random.default_rng(seed)
@@ -1365,10 +1494,11 @@ def generate_sample(
     ``noise_kind`` / ``hangover_ms`` / ``qrm_prob`` / ``hum_prob`` /
     ``squelch_prob`` / ``reverb_prob`` / ``bandpass`` / ``steady`` / ``drift_hz``
     / ``chirp_hz_s`` argument overrides the sampled value (used by the fixed
-    validation buckets).  The v5 augmentations (``bleed_db`` / ``click_train`` /
-    ``onset_chirp_hz``) auto-sample only on the non-clean *auto-sampling* path
-    (no explicit ``snr_db``), so the fixed buckets and the ~15% ultra-clean clips
-    stay pristine.  Returns ``(pcm, text)`` or ``(pcm, text, info)``.
+    validation buckets).  The v5/v5b augmentations (``bleed_db`` /
+    ``click_train`` / ``onset_chirp_hz`` / ``farnsworth`` / ``two_station``)
+    auto-sample ONLY on the non-clean *auto-sampling* path (no explicit
+    ``snr_db``), so the fixed buckets and the ~20% ultra-clean clips stay
+    pristine with zero leaks.  Returns ``(pcm, text)`` or ``(pcm, text, info)``.
     """
     k = _pick_keying(rng)
     if fist != "auto":
@@ -1413,34 +1543,58 @@ def generate_sample(
         # Soft 6-12 ms key shaping for the crisp channel.
         k["rise_ms"] = float(rng.uniform(6.0, 12.0))
 
-    # v5 signal augmentations (broadband clicks / residual bleed / onset chirp).
-    # Auto-sample only on the non-clean auto path; explicit overrides (buckets)
-    # and ultra-clean clips keep the pristine signal.
-    auto_aug = snr_db is None and not bool(cond.get("clean", False))
-    if bleed_db is None:
-        bleed_db = float(rng.uniform(20.0, 40.0)) if (auto_aug and rng.random() < 0.22) else 0.0
+    # v5c signal & timing augmentations (broadband clicks / residual bleed /
+    # onset chirp / Farnsworth / two-station).
+    # Auto-sample ONLY on the non-clean auto path (snr_db is None and not clean);
+    # explicit overrides (fixed validation buckets) and the ~18% ultra-clean
+    # bucket draw ZERO extra random features and keep the signal pristine.
+    is_clean = bool(cond.get("clean", False)) and snr_db is None
+    auto_aug = (snr_db is None) and (not is_clean)
+    # Resolve reverb on the auto-aug path so click_train is strictly mutually
+    # exclusive with room reverb and heavy hangover (>= 10 ms).
+    has_reverb = False
+    if auto_aug:
+        has_reverb = bool(cond["reverb_prob"] > 0.0 and rng.random() < cond["reverb_prob"])
+        cond["reverb_prob"] = 1.0 if has_reverb else 0.0
+    is_reverberant = has_reverb or (cond["hangover_ms"] >= 10.0)
     if click_train is None:
-        click_train = bool(auto_aug and rng.random() < 0.25)
+        click_train = bool(
+            auto_aug and (not is_reverberant) and (rng.random() < _CLICK_TRAIN_COND_PROB)
+        )
+    if bleed_db is None:
+        if auto_aug:
+            bleed_p = _BLEED_PROB_WITH_CLICK if click_train else _BLEED_PROB_BASE
+            bleed_db = float(rng.uniform(20.0, 40.0)) if (rng.random() < bleed_p) else 0.0
+        else:
+            bleed_db = 0.0
     if onset_chirp_hz is None:
-        onset_chirp_hz = float(rng.uniform(10.0, 40.0)) if (auto_aug and rng.random() < 0.6) else 0.0
+        onset_chirp_hz = (
+            float(rng.uniform(*_ONSET_CHIRP_RANGE_HZ))
+            if (auto_aug and rng.random() < _ONSET_CHIRP_PROB)
+            else 0.0
+        )
     onset_decay_ms = float(rng.uniform(10.0, 30.0)) if onset_chirp_hz > 0.0 else 15.0
 
-    # Farnsworth-style gap stretching: character speed 18-30 WPM with gaps
-    # stretched toward 10-18 WPM effective speed.  When snr_db is explicit
-    # (fixed validation buckets), only enable when wpm <= 30 so farn stays sane.
+    # Farnsworth-style gap stretching across ALL speeds <= 30 WPM (including
+    # 12-18 WPM, matching v4) with char/word gaps scaled together by farn in
+    # [1.2, 1.75].  Disabled (with zero RNG draws) on ultra-clean clips and
+    # fixed validation buckets (explicit snr_db).
     if farnsworth is not None:
         use_farnsworth = bool(farnsworth)
-    elif snr_db is None:
-        use_farnsworth = rng.random() < _FARNSWORTH_PROB
+    elif auto_aug:
+        use_farnsworth = bool((k["wpm"] <= 30.0) and (rng.random() < _FARNSWORTH_PROB))
     else:
-        use_farnsworth = (k["wpm"] <= 30.0) and (rng.random() < _FARNSWORTH_PROB)
-    if use_farnsworth and snr_db is None:
-        k["wpm"] = float(rng.uniform(18.0, 30.0))
+        use_farnsworth = False
+    farn_ratio = 1.0
+    if use_farnsworth:
         if eff_wpm is None:
-            eff_wpm = float(rng.uniform(10.0, 18.0))
+            farn_ratio = float(rng.uniform(_FARNSWORTH_MIN, _FARNSWORTH_MAX))
+            eff_wpm = k["wpm"] / farn_ratio
+        else:
+            farn_ratio = min(float(k["wpm"]) / min(float(eff_wpm), float(k["wpm"])), 3.0)
 
-    # Two-station mid-clip pitch/WPM switch: only on the pure auto-sampling path
-    # so the fixed validation buckets stay deterministic.
+    # Two-station mid-clip pitch/WPM switch: only on the pure non-clean
+    # auto-sampling path so clean clips and fixed validation buckets stay clean.
     if two_station is None:
         pure_auto = (
             snr_db is None and fade_depth is None and noise_kind is None
@@ -1449,10 +1603,16 @@ def generate_sample(
             and narrow_cw is None and steady is None and drift_hz is None
             and chirp_hz_s is None and fist == "auto"
         )
-        two_station = bool(pure_auto and not bool(cond.get("clean", False)) and rng.random() < 0.12)
+        two_station = bool(pure_auto and not is_clean and rng.random() < _TWO_STATION_PROB)
 
-    # Random leading (0.05..0.5 s) and trailing (0.15..0.5 s) silence.
-    lead_s = float(rng.uniform(0.05, 0.5))
+    # Random leading and trailing silence.  On auto-sampled clips (including
+    # clean clips), 15% start near t=0 (lead_s in [0.0, 0.05] s) so the model
+    # never drops/corrupts the first element when real recordings or streaming
+    # windows begin right on key-down (causal hangover keeps t=0 safe).
+    if snr_db is None and rng.random() < 0.15:
+        lead_s = float(rng.uniform(0.0, 0.05))
+    else:
+        lead_s = float(rng.uniform(0.05, 0.5))
     trail_s = float(rng.uniform(0.15, 0.5)) if tail_s is None else float(tail_s)
 
     # ~15% of active CW clips get a long quiet noise-only prefix or suffix, so a
@@ -1504,15 +1664,28 @@ def generate_sample(
         db, cb = _sample_drift_chirp(condb, rng, crisp_b)
         if crisp_b:
             kb["rise_ms"] = float(rng.uniform(6.0, 12.0))
-        bd_b = float(rng.uniform(20.0, 40.0)) if (not condb.get("clean", False) and rng.random() < 0.22) else 0.0
-        ct_b = bool(not condb.get("clean", False) and rng.random() < 0.25)
-        on_b = float(rng.uniform(10.0, 40.0)) if (not condb.get("clean", False) and rng.random() < 0.6) else 0.0
+        auto_aug_b = not bool(condb.get("clean", False))
+        has_reverb_b = False
+        if auto_aug_b:
+            has_reverb_b = bool(condb["reverb_prob"] > 0.0 and rng.random() < condb["reverb_prob"])
+            condb["reverb_prob"] = 1.0 if has_reverb_b else 0.0
+        is_rev_b = has_reverb_b or (condb["hangover_ms"] >= 10.0)
+        ct_b = bool(auto_aug_b and (not is_rev_b) and (rng.random() < _CLICK_TRAIN_COND_PROB))
+        if auto_aug_b:
+            bleed_p_b = _BLEED_PROB_WITH_CLICK if ct_b else _BLEED_PROB_BASE
+            bd_b = float(rng.uniform(20.0, 40.0)) if (rng.random() < bleed_p_b) else 0.0
+        else:
+            bd_b = 0.0
+        on_b = (
+            float(rng.uniform(*_ONSET_CHIRP_RANGE_HZ))
+            if (auto_aug_b and rng.random() < _ONSET_CHIRP_PROB)
+            else 0.0
+        )
         od_b = float(rng.uniform(10.0, 30.0)) if on_b > 0.0 else 15.0
-        fb = rng.random() < _FARNSWORTH_PROB
+        fb = bool(auto_aug_b and (kb["wpm"] <= 30.0) and (rng.random() < _FARNSWORTH_PROB))
         eff_b: Optional[float] = None
         if fb:
-            kb["wpm"] = float(rng.uniform(18.0, 30.0))
-            eff_b = float(rng.uniform(10.0, 18.0))
+            eff_b = kb["wpm"] / float(rng.uniform(_FARNSWORTH_MIN, _FARNSWORTH_MAX))
 
         pause_s = float(rng.uniform(0.5, 2.0))
         half_pause = pause_s / 2.0
@@ -1558,12 +1731,16 @@ def generate_sample(
             info = dict(
                 text=text, wpm=k["wpm"], tone_hz=k["tone_hz"], fist=k["fist"],
                 snr_db=cond["snr_db"], steady=cond["steady"],
+                clean=is_clean,
                 narrow_cw=bool(cond.get("narrow_cw", False)),
                 crisp=crisp, noise_pad_s=noise_pad_s, drift_hz=d, chirp_hz_s=c,
                 two_station=True, tone_hz_b=kb["tone_hz"], wpm_b=kb["wpm"],
                 snr_db_b=condb["snr_db"], fist_b=kb["fist"], pause_s=pause_s,
                 bleed_db=bleed_db, click_train=click_train,
                 onset_chirp_hz=onset_chirp_hz, onset_decay_ms=onset_decay_ms,
+                farnsworth=use_farnsworth, farn=farn_ratio,
+                reverb=has_reverb, hangover_ms=cond["hangover_ms"],
+                lead_s=lead_s,
             )
             return pcm, text, info
         return pcm, text
@@ -1587,12 +1764,18 @@ def generate_sample(
         info["tone_hz"] = k["tone_hz"]
         info["fist"] = k["fist"]
         info["steady"] = cond["steady"]
+        info["clean"] = is_clean
         info["narrow_cw"] = bool(cond.get("narrow_cw", False))
         info["crisp"] = crisp
         info["noise_pad_s"] = noise_pad_s
         info["drift_hz"] = d
         info["chirp_hz_s"] = c
         info["two_station"] = False
+        info["farnsworth"] = use_farnsworth
+        info["farn"] = farn_ratio
+        info["reverb"] = has_reverb
+        info["hangover_ms"] = cond["hangover_ms"]
+        info["lead_s"] = lead_s
         return pcm, text, info
     pcm = _render(segs, min_duration_s=min_duration_s, tail_s=trail_s, **kw)
     if noise_pad_s > 0:
