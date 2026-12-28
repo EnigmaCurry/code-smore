@@ -597,32 +597,39 @@ fn conv2d(
     let w_out = (w_in + 2 * pw - kw) / sw + 1;
     let mut out = vec![0.0f32; c_out * h_out * w_out];
 
+    // One weight at a time over a whole row, which the compiler can vectorise.
+    // The terms of each output are added in the order of the plain loops
+    // (input channel, kernel row, kernel column), so the result is the same.
     for oc in 0..c_out {
-        let b = bias[oc];
-        for oh in 0..h_out {
-            for ow in 0..w_out {
-                let mut acc = b;
-                for ic in 0..c_in {
-                    let w_base = ((oc * c_in + ic) * kh) * kw;
-                    let in_base = ic * h_in * w_in;
-                    for i in 0..kh {
-                        let ih = oh * sh + i;
-                        if ih < ph || ih - ph >= h_in {
+        let plane = &mut out[oc * h_out * w_out..(oc + 1) * h_out * w_out];
+        plane.fill(bias[oc]);
+        for (oh, row) in plane.chunks_exact_mut(w_out).enumerate() {
+            for ic in 0..c_in {
+                for i in 0..kh {
+                    let Some(ih) = (oh * sh + i).checked_sub(ph).filter(|&ih| ih < h_in) else {
+                        continue;
+                    };
+                    let start = (ic * h_in + ih) * w_in;
+                    let source = &input[start..start + w_in];
+                    for j in 0..kw {
+                        let w = weight[((oc * c_in + ic) * kh + i) * kw + j];
+                        // the outputs whose input column, ow * sw + j - pw, exists
+                        let first = pw.saturating_sub(j).div_ceil(sw);
+                        let from = first * sw + j - pw;
+                        if first >= w_out || from >= w_in {
                             continue;
                         }
-                        let ih = ih - ph;
-                        for j in 0..kw {
-                            let iw = ow * sw + j;
-                            if iw < pw || iw - pw >= w_in {
-                                continue;
+                        if sw == 1 {
+                            for (o, x) in row[first..].iter_mut().zip(&source[from..]) {
+                                *o += w * x;
                             }
-                            let iw = iw - pw;
-                            acc += weight[w_base + i * kw + j]
-                                * input[in_base + ih * w_in + iw];
+                        } else {
+                            for (o, x) in row[first..].iter_mut().zip(source[from..].iter().step_by(sw)) {
+                                *o += w * x;
+                            }
                         }
                     }
                 }
-                out[(oc * h_out + oh) * w_out + ow] = acc;
             }
         }
     }

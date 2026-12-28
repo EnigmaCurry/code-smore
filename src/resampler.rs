@@ -63,6 +63,10 @@ pub struct Resampler {
     /// True when input rate == output rate (no filtering, straight copy).
     pass_through: bool,
 
+    /// The kernel at every lag, when the ratio is a whole number: then every
+    /// output sample falls on an input sample and the weights never change.
+    weights: Vec<f64>,
+
     /// Buffered input samples not yet dropped.
     buf: Vec<f32>,
     /// Absolute input-sample index of `buf[0]`.
@@ -112,19 +116,48 @@ impl Resampler {
         };
         let inv_i0_beta = 1.0 / bessel_i0(beta);
 
-        Self {
+        let mut resampler = Self {
             ratio,
             fc: if pass_through { 0.0 } else { fc },
             half: if pass_through { 0 } else { half },
             beta,
             inv_i0_beta,
             pass_through,
+            weights: Vec::new(),
             buf: Vec::new(),
             base: 0,
             total_in: 0,
             pos: 0.0,
             out: Vec::new(),
+        };
+        if !pass_through && ratio.fract() == 0.0 {
+            let half = half as i64;
+            resampler.weights = (1 - half..=half).map(|i| resampler.kernel(-i as f64)).collect();
         }
+        resampler
+    }
+
+    /// The output sample at input time `t`.
+    fn output_at(&self, t: f64) -> f32 {
+        let n0 = t.floor() as i64;
+        let lo = n0 - self.half as i64 + 1;
+        let hi = n0 + self.half as i64;
+        let mut acc = 0.0f64;
+        if self.weights.is_empty() {
+            for i in lo..=hi {
+                acc += self.sample_at(i) * self.kernel(t - i as f64);
+            }
+        } else if lo >= self.base && hi < self.total_in {
+            let from = (lo - self.base) as usize;
+            for (x, w) in self.buf[from..from + self.weights.len()].iter().zip(&self.weights) {
+                acc += *x as f64 * w;
+            }
+        } else {
+            for (i, w) in (lo..=hi).zip(&self.weights) {
+                acc += self.sample_at(i) * w;
+            }
+        }
+        acc as f32
     }
 
     /// Value of the windowed-sinc kernel at lag `d` (in input samples).
@@ -172,19 +205,14 @@ impl Resampler {
         }
         loop {
             let t = self.pos;
-            let n0 = t.floor() as i64;
-            let lo = n0 - self.half as i64 + 1;
-            let hi = n0 + self.half as i64;
+            let hi = t.floor() as i64 + self.half as i64;
             // Wait for enough real input at the tail (zero-padding is only used
             // for the warm-up on the left and during `flush` on the right).
             if hi >= self.total_in {
                 break;
             }
-            let mut acc = 0.0f64;
-            for i in lo..=hi {
-                acc += self.sample_at(i) * self.kernel(t - i as f64);
-            }
-            self.out.push(acc as f32);
+            let y = self.output_at(t);
+            self.out.push(y);
             self.pos += self.ratio;
         }
         // Drop input samples no longer reachable by any future output sample.
@@ -217,14 +245,8 @@ impl Resampler {
         }
         while self.pos < self.total_in as f64 {
             let t = self.pos;
-            let n0 = t.floor() as i64;
-            let lo = n0 - self.half as i64 + 1;
-            let hi = n0 + self.half as i64;
-            let mut acc = 0.0f64;
-            for i in lo..=hi {
-                acc += self.sample_at(i) * self.kernel(t - i as f64);
-            }
-            self.out.push(acc as f32);
+            let y = self.output_at(t);
+            self.out.push(y);
             self.pos += self.ratio;
         }
         std::mem::take(&mut self.out)
