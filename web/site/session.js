@@ -1,0 +1,417 @@
+// Everything the page shows, and what can be done. After Session.kt of the Android app.
+import { Library } from './library.js'
+import { Player } from './player.js'
+import { RATE } from './recording.js'
+import { add, EMPTY, textOf } from './transcript.js'
+import { Waterfall } from './waterfall.js'
+
+const MARGIN = 0.5
+const BEFORE = 0.08
+const GONE = 'The sound of this one is gone: only bookmarks keep theirs'
+/** Sound adapters, as the ones between a radio and a computer are called. */
+const ADAPTER = /usb|digirig|codec|signalink|rigblaster|interface/i
+
+export const DISPLAY = 'display'
+export const FILE = 'file'
+const END = { tokens: [], guess: '', pitch: null, end: true, signal: false, level: -100, telemetry: {} }
+
+const DEFAULTS = { width: 120, size: 22, screenOn: true, deaf: true, source: '', output: '' }
+
+export class Session {
+  /** Called when anything here has changed. */
+  onchange = () => {}
+  waterfall = new Waterfall()
+  player = new Player()
+  library = new Library()
+  settings = { ...DEFAULTS }
+
+  live = false
+  /** While it gets the microphone or reads the file. */
+  starting = false
+  /** performance.now() when it began. */
+  started = 0
+  /** Of a file that is being decoded, 0 to 1; else null. */
+  progress = null
+  /** {text, action?, act?} */
+  problem = null
+  transcript = EMPTY
+  telemetry = {}
+  signal = false
+  level = -100
+  /** The pitch that is locked, or null. */
+  lock = null
+  /** Bookmarked before they are complete: to be bookmarked again, whole, when they are. */
+  pending = new Set()
+  /** What was chosen for playing: {message, word, pcm}. */
+  clip = null
+
+  inputs = []
+  outputs = []
+  source = ''
+
+  #run = Date.now()
+  #worker
+  #receivings = new Map()
+  #receiving = null
+  #asks = new Map()
+  #count = 0
+  #saved = 0
+  #allowed = new Set()
+  #wake = null
+
+  constructor() {
+    try { Object.assign(this.settings, JSON.parse(localStorage.getItem('settings') ?? '{}')) } catch { /* the defaults */ }
+    this.source = this.settings.source
+    this.#worker = new Worker(new URL('worker.js', import.meta.url), { type: 'module' })
+    this.#worker.onmessage = ({ data }) => this.#on[data.type](data)
+    this.#worker.onerror = (e) => { this.#ended(`The decoder does not run in this browser: ${e.message ?? 'it did not load'}`) }
+    this.player.onchange = () => { this.#deafen(); this.onchange() }
+    navigator.mediaDevices?.addEventListener?.('devicechange', () => this.findDevices())
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'visible') return
+      this.#stayAwake()
+      this.#receiving?.context?.resume()
+    })
+    this.findDevices()
+    this.library.open().catch((e) => this.#say(`The history cannot be kept: ${e.message}`)).finally(() => this.onchange())
+  }
+
+  set(name, value) {
+    this.settings[name] = value
+    try { localStorage.setItem('settings', JSON.stringify(this.settings)) } catch { /* for this time only */ }
+    if (name === 'width') this.#tellLock()
+    if (name === 'screenOn') this.#stayAwake()
+    if (name === 'deaf') this.#deafen()
+    this.onchange()
+  }
+
+  #say(text, action = null, act = null) { this.problem = text ? { text, action, act } : null; this.onchange() }
+  dismiss() { this.#say(null) }
+
+  // -- where the sound comes from --
+
+  static get canDisplay() {
+    // the others have getDisplayMedia, but no sound with it
+    return !!navigator.mediaDevices?.getDisplayMedia && 'CaptureController' in globalThis
+  }
+
+  async findDevices() {
+    const all = await navigator.mediaDevices?.enumerateDevices?.().catch(() => []) ?? []
+    const known = all.filter((d) => d.deviceId && d.deviceId !== 'communications')
+    this.inputs = known.filter((d) => d.kind === 'audioinput')
+    this.outputs = known.filter((d) => d.kind === 'audiooutput')
+    this.onchange()
+  }
+
+  /** The caller may start again. */
+  choose(source) {
+    this.stop()
+    this.source = source
+    if (source !== FILE) this.set('source', source)
+    this.onchange()
+  }
+
+  // -- receiving --
+
+  async start() {
+    if (this.live || this.starting) return
+    if (!navigator.mediaDevices) return this.#say('The browser gives the microphone only to pages with https')
+    this.dismiss()
+    this.starting = true
+    this.onchange()
+    let stream
+    const display = this.source === DISPLAY
+    try {
+      stream = display ? await this.#captureDisplay() : await this.#captureInput()
+      const track = stream.getAudioTracks()[0]
+      if (!track) throw new Error('No sound came with it: choose a tab, or a screen, and turn on “Also share audio”')
+      await this.#listen(stream, track, display)
+      this.findDevices()                // now with their names
+    } catch (e) {
+      stream?.getTracks().forEach((t) => t.stop())
+      const said = {
+        NotAllowedError: display ? 'Sharing sound needs your consent each time. Only the sound is used, not the picture' : 'The browser has not let this page use the microphone: allow it in the settings of the site',
+        NotFoundError: 'No microphone or adapter',
+        OverconstrainedError: 'That microphone or adapter is not there',
+        NotReadableError: 'The microphone or adapter is in use, or does not work',
+      }
+      this.#say(said[e.name] ?? e.message)
+    } finally {
+      this.starting = false
+      this.onchange()
+    }
+  }
+
+  #captureInput() {
+    // without the noise reduction and gain control meant for voices
+    const audio = { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+    if (this.source) audio.deviceId = { exact: this.source }
+    return navigator.mediaDevices.getUserMedia({ audio })
+  }
+
+  #captureDisplay() {
+    const audio = { echoCancellation: false, noiseSuppression: false, autoGainControl: false, suppressLocalAudioPlayback: false, restrictOwnAudio: true }
+    // there is no sound without a picture; make it a small one
+    return navigator.mediaDevices.getDisplayMedia({ audio, video: { frameRate: 1, width: 160 }, systemAudio: 'include', selfBrowserSurface: 'exclude' })
+  }
+
+  async #listen(stream, track, display) {
+    let context = this.#context(RATE)
+    let input
+    try { input = context.createMediaStreamSource(stream) } catch {
+      // Firefox: only at the rate of the device. The worker resamples then
+      context.close()
+      context = this.#context()
+      input = context.createMediaStreamSource(stream)
+    }
+    try {
+      await context.audioWorklet.addModule(new URL('capture.js', import.meta.url))
+      await context.resume()
+    } catch (e) { context.close(); throw e }
+    const node = new AudioWorkletNode(context, 'capture')
+    const pipe = new MessageChannel()
+    node.port.postMessage(pipe.port1, [pipe.port1])
+    input.connect(node).connect(context.destination)        // silence: a node that leads nowhere may not run
+    const settings = track.getSettings()
+    const hearsPage = display
+      ? stream.getVideoTracks()[0]?.getSettings().displaySurface !== 'browser' && settings.restrictOwnAudio !== true
+      : !ADAPTER.test(track.label)
+    const receiving = this.#begin({ stream, context, hearsPage, group: display ? null : settings.groupId })
+    track.onended = () => { if (this.#receiving === receiving) this.stop(display ? 'The sharing of sound has ended' : 'The sound stopped: the microphone or adapter is gone') }
+    this.#worker.postMessage({ type: 'open', id: receiving.id, rate: context.sampleRate, port: pipe.port2 }, [pipe.port2])
+  }
+
+  #context(rate) {
+    const options = { latencyHint: 'playback', ...rate && { sampleRate: rate } }
+    // where it can be, without an output: that could be a radio's
+    try { return new AudioContext({ ...options, sinkId: { type: 'none' } }) } catch { return new AudioContext(options) }
+  }
+
+  #begin(more) {
+    const receiving = { id: ++this.#count, epoch: Date.now(), after: this.#lastId(), ...more }
+    this.#receivings.set(receiving.id, receiving)
+    this.#receiving = receiving
+    this.live = true
+    this.started = performance.now()
+    this.#tellLock()
+    this.#deafen()
+    this.#stayAwake()
+    this.onchange()
+    return receiving
+  }
+
+  #lastId() { return Math.max(0, this.library.messages[0]?.id ?? 0, this.transcript.messages.at(-1)?.id ?? 0) }
+
+  /** Decodes a recording. */
+  async open(file) {
+    this.stop()
+    if (this.starting) return
+    this.dismiss()
+    this.starting = true
+    this.source = FILE
+    this.onchange()
+    try {
+      const context = new OfflineAudioContext(1, 1, RATE)
+      const sound = await context.decodeAudioData(await file.arrayBuffer()).catch(() => { throw new Error(`The browser cannot read ${file.name} as sound`) })
+      const samples = new Float32Array(sound.length)
+      for (let c = 0; c < sound.numberOfChannels; c++) {
+        const channel = sound.getChannelData(c)
+        for (let i = 0; i < samples.length; i++) samples[i] += channel[i] / sound.numberOfChannels
+      }
+      const receiving = this.#begin({ file: file.name })
+      this.progress = 0
+      this.#worker.postMessage({ type: 'open', id: receiving.id, rate: RATE, samples }, [samples.buffer])
+    } catch (e) { this.#say(e.message) } finally {
+      this.starting = false
+      this.onchange()
+    }
+  }
+
+  stop(why = null) {
+    if (this.live) this.#worker.postMessage({ type: 'stop', id: this.#receiving.id })
+    this.#ended(why)
+  }
+
+  #ended(why) {
+    const was = this.#receiving
+    this.#receiving = null
+    was?.stream?.getTracks().forEach((t) => t.stop())
+    was?.context?.close()
+    this.live = false
+    this.signal = false
+    this.level = -100
+    this.progress = null
+    this.#stayAwake()
+    if (why) this.#say(why)
+    this.onchange()
+  }
+
+  setLock(hz) { this.lock = hz; this.#tellLock(); this.onchange() }
+  #tellLock() { this.#worker.postMessage({ type: 'lock', hz: this.lock, width: this.settings.width }) }
+
+  /** The microphone hears what the page plays: that was received before. */
+  #deafen() {
+    clearTimeout(this.deafening)
+    const on = this.player.playing && this.settings.deaf && !!this.#receiving?.hearsPage
+    if (on) this.#worker.postMessage({ type: 'deaf', on })
+    else this.deafening = setTimeout(() => this.#worker.postMessage({ type: 'deaf', on }), 700)       // until it has died away
+  }
+
+  async #stayAwake() {
+    const want = this.live && this.settings.screenOn && document.visibilityState === 'visible'
+    if (!want) { this.#wake?.release(); this.#wake = null; return }
+    if (this.#wake && !this.#wake.released) return
+    try {
+      const wake = await navigator.wakeLock?.request('screen')
+      if (this.live && this.settings.screenOn) this.#wake = wake
+      else wake?.release()
+    } catch { /* low on battery, say */ }
+  }
+
+  #on = {
+    copy: ({ id, offset, copy, rows }) => {
+      this.#take(id, offset, copy)
+      this.waterfall.add(rows)
+      if (this.#receiving?.id === id) {
+        this.signal = copy.signal
+        this.level = copy.level
+        if (copy.telemetry.wpm != null || copy.telemetry.hz != null) this.telemetry = copy.telemetry
+      }
+      this.onchange()
+    },
+    progress: ({ id, done }) => { if (this.#receiving?.id === id) this.progress = done; this.onchange() },
+    closed: ({ id, offset, copy, finished }) => {
+      this.#take(id, offset, copy)
+      this.#receivings.delete(id)
+      if (finished && this.#receiving?.id === id) this.#ended(null)
+      this.onchange()
+    },
+    failed: ({ id, why }) => {
+      this.#take(id, 0, END)
+      this.#receivings.delete(id)
+      if (this.#receiving?.id === id) this.#ended(why)
+    },
+    sound: ({ ask, pcm }) => { this.#asks.get(ask)(pcm); this.#asks.delete(ask) },
+  }
+
+  #take(id, offset, copy) {
+    const from = this.#receivings.get(id)
+    if (!from) return
+    const was = this.transcript
+    const now = add(was, copy, { offset, epoch: from.epoch, run: this.#run, after: from.after, file: from.file })
+    this.transcript = now
+    // those that were open, or are new, and are not open any more
+    const open = now.open ? now.messages.at(-1) : null
+    const before = was.messages.at(-1)?.id ?? 0
+    for (const m of now.messages) if (m !== open && (m.id > before || was.open && m.id === before)) this.#complete(m)
+    if (open && copy.tokens.length && performance.now() - this.#saved > 10_000) {
+      this.#saved = performance.now()       // while it is being received, so that it is not lost with the page
+      this.#keep(this.library.add(open))
+    }
+  }
+
+  #complete(message) {
+    this.#keep(this.library.add(message))
+    if (this.pending.delete(message.id)) this.#bookmark(message)
+  }
+
+  async #keep(change) {
+    this.onchange()
+    try { await change } catch (e) { this.#say(`Could not save: ${e.message}`) }
+    this.onchange()
+  }
+
+  // -- bookmarks and replay --
+
+  isBookmarked(m) { return this.pending.has(m.id) || !!this.library.get(m.id)?.audio }
+  hasSound(m) { return m.run === this.#run || !!this.library.get(m.id)?.audio }
+
+  toggleBookmark(m) {
+    if (this.isBookmarked(m)) {
+      this.pending.delete(m.id)
+      return this.#keep(this.library.unbookmark(m.id))
+    }
+    if (this.transcript.open && this.transcript.messages.at(-1).id === m.id) this.pending.add(m.id)
+    return this.#bookmark(m)
+  }
+
+  async #bookmark(m) {
+    const from = Math.max(0, m.words[0].from - MARGIN)
+    const pcm = m.run === this.#run ? await this.#read(from, m.words.at(-1).to + MARGIN) : null
+    if (!pcm) { this.pending.delete(m.id); return this.#say(GONE) }
+    // what was asked for when it was still open is not to undo what came after
+    const now = this.library.get(m.id)
+    if (now && now.words.length > m.words.length) return
+    return this.#keep(this.library.bookmark(m, pcm, from))
+  }
+
+  delete(m) {
+    if (this.clip?.message.id === m.id) this.closeClip()
+    this.pending.delete(m.id)
+    return this.#keep(this.library.delete(m.id))
+  }
+
+  clearCopy() {
+    const t = this.transcript
+    this.transcript = t.open ? { ...t, messages: t.messages.slice(-1) } : EMPTY
+    this.onchange()
+  }
+
+  #read(from, to) {
+    const ask = ++this.#count
+    return new Promise((yes) => { this.#asks.set(ask, yes); this.#worker.postMessage({ type: 'read', ask, from, to }) })
+  }
+
+  /** Of a message, all of it if there is no word; or null. */
+  async sound(message, word = null) {
+    const from = (word ?? message.words[0]).from - BEFORE
+    const to = (word ?? message.words.at(-1)).to + BEFORE
+    const m = this.library.get(message.id)
+    const own = await this.library.sound(message.id).catch(() => null)
+    if (own) {
+      const at = (t) => Math.max(0, Math.min(own.length, Math.trunc((t - m.audioFrom) * RATE)))
+      if (at(to) > at(from)) return own.slice(at(from), at(to))
+    }
+    return message.run === this.#run ? this.#read(from, to) : null
+  }
+
+  async replay(message, word = null) {
+    const pcm = await this.sound(message, word)
+    if (!pcm) return this.#say(GONE)
+    this.player.stop()
+    this.clip = { message, word, pcm, title: word?.text ?? textOf(message) }
+    this.onchange()
+    await this.playClip()
+  }
+
+  async playClip() {
+    if (this.player.playing) return this.player.stop()
+    if (!this.clip) return
+    const { sink, name, risk } = this.#output()
+    if (risk && !this.#allowed.has(name)) {
+      return this.#say(`Not played: ${risk}. If that is an adapter to a radio, playing would key it.${Player.canChoose ? ' Another output can be chosen in the settings.' : ''}`,
+        'Play anyway', () => { this.#allowed.add(name); this.dismiss(); this.playClip() })
+    }
+    try { await this.player.play(this.clip.pcm, sink) } catch (e) { this.#say(`Could not play it: ${e.message}`) }
+  }
+
+  closeClip() { this.player.stop(); this.clip = null; this.onchange() }
+
+  /**
+   * Where a replay would go. An adapter to a radio, such as a Digirig, transmits what is played to it. The Android app
+   * can keep off it; a page can only look at what the browser tells, and ask.
+   */
+  #output() {
+    const chosen = Player.canChoose ? this.settings.output : ''
+    const there = chosen && this.outputs.find((d) => d.deviceId === chosen)
+    const sink = there ? chosen : ''
+    const out = there || this.outputs.find((d) => d.deviceId === 'default')
+    if (out?.label) {
+      const same = out.groupId && out.groupId === this.#receiving?.group
+      const risk = same ? `the sound would go to “${out.label}”, which is also what it listens to` : ADAPTER.test(out.label) ? `the sound would go to “${out.label}”` : null
+      return { sink, name: out.label, risk }
+    }
+    const adapter = [...this.outputs, ...this.inputs].find((d) => ADAPTER.test(d.label))
+    return { sink, name: '', risk: adapter ? `“${adapter.label}” is plugged in, and the browser does not tell where the sound would go` : null }
+  }
+}

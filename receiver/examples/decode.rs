@@ -1,5 +1,5 @@
 //! What the app would copy from a recording: cargo run --release --example decode [--lock HZ] FILE.wav...
-use code_smore_android::Receiver;
+use code_smore_receiver::Receiver;
 
 fn main() {
     let mut args = std::env::args().skip(1).peekable();

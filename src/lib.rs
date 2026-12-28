@@ -2,20 +2,26 @@
 //!
 //! Split from the `main.rs` binary so the pure-Rust ML CW decoder
 //! (`ml_decoder`), anti-aliased resampler (`resampler`) and audio-file readers
-//! (`file`) are usable from integration tests.
+//! (`file`) are usable from integration tests. On WebAssembly there is only the
+//! decoder and what it needs.
 
 #[cfg(target_os = "linux")]
 pub mod alsa;
+#[cfg(not(target_family = "wasm"))]
 pub mod cli;
+#[cfg(not(target_family = "wasm"))]
 pub mod credits;
+#[cfg(not(target_family = "wasm"))]
 pub mod fecr_quiz;
 pub mod fft;
+#[cfg(not(target_family = "wasm"))]
 pub mod file;
 pub mod filter;
 pub mod jsonfmt;
 pub mod message;
 pub mod ml_decoder;
 pub mod morse;
+#[cfg(not(target_family = "wasm"))]
 pub mod pipewire;
 pub mod prelude;
 pub mod prosign;

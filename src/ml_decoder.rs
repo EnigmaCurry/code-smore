@@ -646,6 +646,27 @@ fn layer_norm(x: &mut [f32], weight: &[f32], bias: &[f32], eps: f32) {
     }
 }
 
+/// A `[rows, cols]` matrix by columns, as `add_product` wants it.
+fn transposed(weight: &[f32], cols: usize) -> Vec<f32> {
+    let rows = weight.len() / cols;
+    let mut out = Vec::with_capacity(weight.len());
+    for c in 0..cols {
+        out.extend((0..rows).map(|r| weight[r * cols + c]));
+    }
+    out
+}
+
+/// `acc += W x`, with the columns of `W` one after the other. One column at a
+/// time over all outputs, which the compiler can vectorise; the terms of each
+/// output are added in the order of a plain dot product, so the result is the same.
+fn add_product(acc: &mut [f32], columns: &[f32], x: &[f32]) {
+    for (column, x) in columns.chunks_exact(acc.len()).zip(x) {
+        for (a, w) in acc.iter_mut().zip(column) {
+            *a += w * x;
+        }
+    }
+}
+
 /// One direction of one GRU layer (PyTorch `r,z,n` gate order).
 #[allow(clippy::too_many_arguments)]
 fn gru_direction(
@@ -662,6 +683,10 @@ fn gru_direction(
     let t_steps = xs.len() / h_in;
     let mut h = vec![0.0f32; hidden];
     let mut new_h = vec![0.0f32; hidden];
+    let mut acc = vec![0.0f32; 3 * hidden];
+    let mut ih_n = vec![0.0f32; hidden];
+    let w_ih = transposed(w_ih, h_in);
+    let w_hh = transposed(w_hh, hidden);
 
     let range: Box<dyn Iterator<Item = usize>> = if reverse {
         Box::new((0..t_steps).rev())
@@ -671,35 +696,18 @@ fn gru_direction(
 
     for t in range {
         let x = &xs[t * h_in..(t + 1) * h_in];
+        // r and z: both products in one sum; n: apart, as r scales the second
+        for (j, a) in acc.iter_mut().enumerate() {
+            *a = if j < 2 * hidden { b_ih[j] + b_hh[j] } else { b_ih[j] };
+        }
+        add_product(&mut acc, &w_ih, x);
+        ih_n.copy_from_slice(&acc[2 * hidden..]);
+        acc[2 * hidden..].copy_from_slice(&b_hh[2 * hidden..]);
+        add_product(&mut acc, &w_hh, &h);
         for j in 0..hidden {
-            let mut r = b_ih[j] + b_hh[j];
-            let mut z = b_ih[hidden + j] + b_hh[hidden + j];
-            let mut ih_n = b_ih[2 * hidden + j];
-            let mut hh_n = b_hh[2 * hidden + j];
-
-            let r_ih = j * h_in;
-            let z_ih = (hidden + j) * h_in;
-            let n_ih = (2 * hidden + j) * h_in;
-            for k in 0..h_in {
-                let xk = x[k];
-                r += w_ih[r_ih + k] * xk;
-                z += w_ih[z_ih + k] * xk;
-                ih_n += w_ih[n_ih + k] * xk;
-            }
-
-            let r_hh = j * hidden;
-            let z_hh = (hidden + j) * hidden;
-            let n_hh = (2 * hidden + j) * hidden;
-            for k in 0..hidden {
-                let hk = h[k];
-                r += w_hh[r_hh + k] * hk;
-                z += w_hh[z_hh + k] * hk;
-                hh_n += w_hh[n_hh + k] * hk;
-            }
-
-            let r = sigmoid(r);
-            let z = sigmoid(z);
-            let n = (ih_n + r * hh_n).tanh();
+            let r = sigmoid(acc[j]);
+            let z = sigmoid(acc[hidden + j]);
+            let n = (ih_n[j] + r * acc[2 * hidden + j]).tanh();
             new_h[j] = (1.0 - z) * n + z * h[j];
         }
         h.copy_from_slice(&new_h);
@@ -755,20 +763,14 @@ fn forward_impl(feat: &[f32], t: usize, tensors: &[Tensor], n_classes: usize) ->
     }
 
     // ---- fc (576->128) ----
-    let w_fc = get("fc.weight")?;
+    let w_fc = transposed(get("fc.weight")?, FC_IN);
     let b_fc = get("fc.bias")?;
     let mut fc_out = vec![0.0f32; t_out * 128];
     for tt in 0..t_out {
         let row = &flat[tt * FC_IN..(tt + 1) * FC_IN];
         let out_row = &mut fc_out[tt * 128..(tt + 1) * 128];
-        for o in 0..128 {
-            let mut acc = b_fc[o];
-            let w_row = &w_fc[o * FC_IN..(o + 1) * FC_IN];
-            for (i, &x) in row.iter().enumerate() {
-                acc += w_row[i] * x;
-            }
-            out_row[o] = acc;
-        }
+        out_row.copy_from_slice(&b_fc[..128]);
+        add_product(out_row, &w_fc, row);
     }
 
     // ---- LayerNorm(128, eps=1e-5) + SiLU ----
@@ -786,20 +788,14 @@ fn forward_impl(feat: &[f32], t: usize, tensors: &[Tensor], n_classes: usize) ->
     let gru_out = bigru(fc_out.as_slice(), t_out, tensors)?;
 
     // ---- head (192->n_classes) + LogSoftmax ----
-    let w_head = get("head.weight")?;
+    let w_head = transposed(get("head.weight")?, 192);
     let b_head = get("head.bias")?;
     let mut logits = vec![0.0f32; t_out * n_classes];
     for tt in 0..t_out {
         let row = &gru_out[tt * 192..(tt + 1) * 192];
         let out_row = &mut logits[tt * n_classes..(tt + 1) * n_classes];
-        for o in 0..n_classes {
-            let mut acc = b_head[o];
-            let w_row = &w_head[o * 192..(o + 1) * 192];
-            for (i, &x) in row.iter().enumerate() {
-                acc += w_row[i] * x;
-            }
-            out_row[o] = acc;
-        }
+        out_row.copy_from_slice(&b_head[..n_classes]);
+        add_product(out_row, &w_head, row);
         log_softmax_inplace(out_row);
     }
 

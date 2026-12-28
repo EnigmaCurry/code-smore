@@ -46,9 +46,9 @@ phones with Android 8 or later.
 ```
 ./gradlew assembleDebug       # app/build/outputs/apk/debug/app-debug.apk
 ./gradlew testDebugUnitTest lintDebug
-cd native && cargo test --release
+cd ../receiver && cargo test --release
 ```
 
-`native/` is the receiver, over the code-smore in the directory above, and its
-JNI face. `cargo run --release --example decode [--lock HZ] FILE.wav` there prints what the
-app would copy from a recording.
+`native/` is the JNI face of the receiver, which is in [../receiver](../receiver) and
+is the web app's too. `cargo run --release --example decode [--lock HZ] FILE.wav` there
+prints what the apps would copy from a recording.

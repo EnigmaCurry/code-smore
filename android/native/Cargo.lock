@@ -249,9 +249,15 @@ dependencies = [
 name = "code_smore_android"
 version = "0.1.0"
 dependencies = [
- "code-smore",
- "hound",
+ "code_smore_receiver",
  "jni",
+]
+
+[[package]]
+name = "code_smore_receiver"
+version = "0.1.0"
+dependencies = [
+ "code-smore",
  "rustfft",
  "serde_json",
 ]

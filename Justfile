@@ -130,6 +130,20 @@ release:
     git tag "v${CURRENT_VERSION}"; \
     git push "${GIT_REMOTE}" tag "v${CURRENT_VERSION}";
 
+# Build the web app: web/site is then a static site
+web-build:
+    rustup target add wasm32-unknown-unknown
+    cd web/native && cargo build --release --locked
+    cp web/native/target/wasm32-unknown-unknown/release/code_smore_web.wasm web/site/code_smore.wasm
+
+# Test the web app (needs node)
+web-test: web-build
+    node --test web/test/*.mjs
+
+# Serve the web app on localhost (needs node)
+web-serve port="8080": web-build
+    node web/serve.mjs {{port}}
+
 # Clean all artifacts
 clean *args: clean-profile
     cargo clean {{args}}

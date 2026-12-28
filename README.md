@@ -37,6 +37,11 @@ option, otherwise ALSA is used for everything else.
 There is a receiver for Android phones, with a waterfall and live copy, in
 [android/](android/README.md).
 
+## Web app
+
+[The same receiver runs in a browser](https://EnigmaCurry.github.io/code-smore/app/),
+all of it on your own device: see [web/](web/README.md).
+
 ## Usage
 
 `code-smore` is a CLI program to run in your terminal (command window):

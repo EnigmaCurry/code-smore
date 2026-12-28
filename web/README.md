@@ -1,0 +1,61 @@
+# Code-Smore for the web
+
+Live CW copy in a browser, with code-smore's own decoder as WebAssembly. It is a
+static site: everything is decoded on your own device, and the page is not even
+allowed to send anything anywhere. Once opened, it also works without a network.
+
+It does what the [Android app](../android/README.md) does:
+
+- **Waterfall**: 300 to 1200 Hz, the newest on top. Tap a signal to lock the
+  decoder on to it, tap it again to let go; or use the arrow keys and Escape.
+- **Live telemetry**: speed, SNR, estimated RST and the decoder's confidence.
+- **Live copy**: callsigns in cyan. The dim text at the end may still change.
+- **Two lanes**: two stations that take turns at different pitches, told apart.
+- **Touch to replay**: tap a word to hear it as it was received. The last hour of
+  sound is there while the page is open.
+- **Bookmarks**: keep a transmission with its sound, and save it as a WAV file.
+  Under History, with the text of the last 500 others. All of it is in the browser's own
+  storage, and is gone when that is cleared.
+
+The sound comes from:
+
+- a **microphone or sound adapter**. The browser's noise reduction, echo cancellation and gain control are turned off.
+- **a tab or the system**, such as a web receiver in another tab: in Chrome, Edge and other
+  Chromium browsers on a computer. Turn on "Also share audio" when it asks.
+- **a recording**: choose or drop a file. It is decoded faster than real time.
+
+## Before you replay with a radio connected
+
+An adapter such as a Digirig keys the radio when sound is played to it. The Android
+app never plays to one, but a web page cannot promise that. It asks first when the
+output looks like an adapter, by its name or because it is also the source, and when an
+adapter is plugged in and the browser does not tell where the sound goes. In Chromium
+browsers the output for replays can be chosen in the settings. Other pages and programs
+are not its to stop: do not leave the adapter as the computer's usual output.
+
+With a microphone as the source, the decoder is deaf while a replay plays, so as not to
+copy it again. Turn this off in the settings if you listen with headphones.
+
+A phone's browser stops the page when the screen is off or another app is in front. The
+screen stays on by itself while receiving; to go on in the background, use the Android app.
+
+## Build
+
+Needs Rust with `rustup`; node is only for the tests and for serving it locally.
+
+```
+just web-build      # makes web/site/code_smore.wasm
+just web-test
+just web-serve      # http://localhost:8080
+```
+
+`site/` is then the whole site, for any web server, in any directory of it. Browsers
+give the microphone only to pages with https, or from localhost.
+
+Each push to master publishes it at <https://EnigmaCurry.github.io/code-smore/app/>
+(`.github/workflows/web.yml`). `root/` is the front page of that site, which leads there.
+
+`native/` is the WebAssembly face of the receiver, which is in [../receiver](../receiver)
+and is the Android app's too. There is no framework and no bundler: `worker.js` decodes and keeps the
+recording, `capture.js` hands it the sound, `session.js` has the state and `app.js`
+draws it.

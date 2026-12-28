@@ -10,7 +10,7 @@ keywords = []
 categories = ["command-line-utilities"]
 readme = "README.md"
 documentation = "https://docs.rs/code-smore"
-exclude = ["ml/", "sample/"]
+exclude = ["ml/", "sample/", "web/"]
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(coverage,coverage_nightly)'] }
@@ -18,28 +18,32 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(coverage,coverage_nightly)
 [dependencies]
 #audrey = "0.3.0"
 bytemuck = "1.20.0"
+#dasp = "0.11.0"
+dirs = "5.0.1"
+iir_filters = "0.1.3"
+log = "0.4.22"
+regex = "1.11.1"
+anyhow = "1.0.98"
+#hound = "3.5.1"
+rustfft = "6.3.0"
+num-complex = "0.4.6"
+
+# The terminal, the sound devices and the files: not for the web app in web/,
+# which has only the decoder.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
 chrono = "0.4.38"
 clap = "4.5.17"
 clap_complete = "4.5.29"
 crossterm = "0.28.1"
-#dasp = "0.11.0"
-dirs = "5.0.1"
 env_logger = "0.11.5"
-#hound = "3.5.1"
-iir_filters = "0.1.3"
 is-terminal = "0.4.13"
-log = "0.4.22"
 morse-codec = "0.4.30"
 rand = "0.8.6"
-regex = "1.11.1"
 tabled = "0.17.0"
 term_size = "0.3.2"
 textwrap = "0.16.1"
 rodio = {version = "0.20.1", optional = true }
-anyhow = "1.0.98"
 hound = "3.5.1"
-rustfft = "6.3.0"
-num-complex = "0.4.6"
 symphonia = { version = "0.5.5", default-features = false, features = ["flac"] }
 
 [features]

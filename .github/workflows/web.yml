@@ -1,0 +1,54 @@
+name: Web app
+
+on:
+  push:
+    branches: [ "master" ]
+  pull_request:
+    branches: [ "master" ]
+
+permissions:
+  contents: write     # to push to the gh-pages branch
+
+# One at a time, or an older build could be published over a newer one
+concurrency:
+  group: web-${{ github.ref }}
+
+jobs:
+  web:
+    runs-on: ubuntu-24.04
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Update Rust stable
+      run: rustup toolchain install stable && rustup default stable
+
+    - name: Install node
+      uses: actions/setup-node@v4
+      with:
+        node-version: 24
+
+    - name: Install Just
+      run: sudo apt-get update && sudo apt-get install -y just
+
+    - name: Build and test
+      run: just web-test
+
+    # Only its own directory: the coverage report is on the same site
+    - name: Publish to github pages
+      if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+      uses: peaceiris/actions-gh-pages@v4
+      with:
+        github_token: ${{ secrets.GITHUB_TOKEN }}
+        publish_dir: ./web/site
+        destination_dir: app
+
+    # The front page of the site, which leads to the app; all else there stays
+    - name: Publish the redirect to the app
+      if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+      uses: peaceiris/actions-gh-pages@v4
+      with:
+        github_token: ${{ secrets.GITHUB_TOKEN }}
+        publish_dir: ./web/root
+        keep_files: true
