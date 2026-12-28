@@ -1,0 +1,11 @@
+{
+  "name": "Code-Smore",
+  "short_name": "Code-Smore",
+  "description": "Live copy of morse code, decoded on your own device",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0b0c0e",
+  "theme_color": "#0b0c0e",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}

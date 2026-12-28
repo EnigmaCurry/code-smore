@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<!-- nothing from elsewhere, and nothing to elsewhere -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'">
+<title>Code-Smore</title>
+<meta name="description" content="Live copy of morse code in the browser. Everything is decoded on your own device.">
+<meta name="theme-color" content="#0b0c0e">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<main>
+  <section id="receive" aria-label="Receive">
+    <header>
+      <svg class="logo" viewBox="0 0 38 8" aria-hidden="true"><path d="M4 4h.01M14 4h10M34 4h.01"/></svg>
+      <h1>Code-Smore</h1>
+      <button id="toggle" class="pill"></button>
+      <button id="open-settings" class="icon" data-icon="settings" aria-label="Settings"></button>
+    </header>
+    <div class="row" id="source-row">
+      <span data-icon="mic" id="source-icon"></span>
+      <select id="source" aria-label="Where the sound comes from"></select>
+      <input type="file" id="file" accept="audio/*,.flac,.wav,.ogg,.mp3,.m4a" hidden>
+      <span id="live">
+        <span class="level" title="Level of the sound"><i id="level"></i></span>
+        <span class="rec"></span><time id="time"></time>
+      </span>
+    </div>
+    <div id="scale" aria-hidden="true"></div>
+    <div id="waterfall" tabindex="0" role="slider" aria-label="Pitch to lock on to" aria-valuemin="300" aria-valuemax="1200">
+      <canvas id="picture"></canvas>
+      <p id="hint">Tap a signal to lock on to it</p>
+      <div id="band" hidden></div>
+      <button id="unlock" tabindex="-1" hidden></button>
+    </div>
+    <dl id="telemetry">
+      <div><dt>Speed</dt><dd id="wpm"></dd></div><div><dt>SNR</dt><dd id="snr"></dd></div>
+      <div><dt>RST</dt><dd id="rst"></dd></div><div><dt>Conf</dt><dd id="confidence"></dd></div>
+    </dl>
+    <div class="bar">
+      <h2>Live copy</h2>
+      <button id="clear" class="text">Clear</button>
+      <button id="copy" class="icon" data-icon="copy" aria-label="Copy the text"></button>
+      <button id="mark" class="icon" data-icon="bookmark" aria-label="Bookmark"></button>
+    </div>
+    <div id="transcript">
+      <div id="empty"><p id="advice"></p><button id="begin" class="main">Start receiving</button></div>
+      <div id="messages"></div>
+      <p id="guess" hidden></p>
+    </div>
+  </section>
+  <section id="history" aria-label="History">
+    <div class="bar">
+      <h2>History</h2>
+      <button id="all" class="chip" aria-pressed="true">All</button>
+      <button id="bookmarks" class="chip" aria-pressed="false">Bookmarks</button>
+    </div>
+    <div id="past"></div>
+  </section>
+</main>
+<footer>
+  <div id="problem" role="alert" hidden><span></span><button class="text" id="act"></button><button class="icon" data-icon="close" id="dismiss" aria-label="Dismiss"></button></div>
+  <div id="player" hidden>
+    <button id="play" class="round" aria-label="Play"></button>
+    <div><p><span id="title"></span><span id="seconds"></span></p><canvas id="bars"></canvas></div>
+    <button id="close-clip" class="icon" data-icon="close" aria-label="Close"></button>
+  </div>
+  <nav>
+    <button data-tab="receive"><span data-icon="receive"></span>Receive</button>
+    <button data-tab="history"><span data-icon="clock"></span>History</button>
+  </nav>
+</footer>
+<dialog id="settings">
+  <h2>Settings</h2>
+  <fieldset data-setting="width"><legend>How much a lock lets through</legend>
+    <button class="chip" value="80">80 Hz</button><button class="chip" value="120">120 Hz</button><button class="chip" value="200">200 Hz</button></fieldset>
+  <fieldset data-setting="size"><legend>Size of the copy</legend>
+    <button class="chip" value="18">Small</button><button class="chip" value="22">Medium</button><button class="chip" value="28">Large</button></fieldset>
+  <label><span>Keep the screen on while receiving</span><input type="checkbox" data-setting="screenOn"></label>
+  <label><span>Do not copy a replay that the microphone hears. Turn this off if you listen with headphones</span><input type="checkbox" data-setting="deaf"></label>
+  <label id="output-row"><span>Replay plays on</span><select id="output"></select></label>
+  <p class="dim">Everything is decoded on this device; nothing is sent anywhere. The last hour of sound is kept while the page is open, and bookmarks keep theirs in this browser.</p>
+  <p class="dim"><a href="https://github.com/EnigmaCurry/code-smore" target="_blank" rel="noopener">github.com/EnigmaCurry/code-smore</a>, MIT license</p>
+  <button class="main" data-close>Done</button>
+</dialog>
+<dialog id="delete">
+  <h2>Delete this?</h2>
+  <p id="delete-text"></p>
+  <div class="ends"><button class="text" data-close>Keep</button><button class="main" id="delete-yes">Delete</button></div>
+</dialog>
+</body>
+</html>
