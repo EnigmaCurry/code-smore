@@ -266,6 +266,9 @@ downmixes 8/16/24/32-bit integer or 32-bit float audio to mono.
   which a transmission is considered ended (independent of `--dot`).
 * `--no-preview` skips the intermediate 0.4 s preview forward passes,
   reducing CPU when live previews are not needed.
+* `--click-filter` applies a per-window tonal-gated ±150 Hz carrier
+  bandpass before the spectrogram, suppressing broadband key clicks on
+  direct/clicky signals (off by default).
 
 ## Enable optional features
 

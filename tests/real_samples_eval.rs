@@ -105,14 +105,19 @@ fn cer(reference: &str, hypothesis: &str) -> f64 {
 /// Run the streaming decoder over `samples` at their native sample rate, with
 /// the *default* receive gates (confidence 0.35, quiet-window skip 4 dB) so this
 /// test verifies those thresholds do not degrade real-sample accuracy.
-fn decode_pcm(model: &Arc<CwModel>, samples: &[f32], sample_rate: u32) -> String {
+fn decode_pcm_cfg(
+    model: &Arc<CwModel>,
+    samples: &[f32],
+    sample_rate: u32,
+    cfg: DecoderConfig,
+) -> String {
     let mut decoder = StreamingCwDecoder::with_config(
         Arc::clone(model),
         sample_rate as f32,
         6.0,
         1.2,
         0.4,
-        DecoderConfig::default(),
+        cfg,
     )
     .expect("streaming decoder");
     let chunk = ((sample_rate as f32) * 0.5) as usize;
@@ -121,6 +126,10 @@ fn decode_pcm(model: &Arc<CwModel>, samples: &[f32], sample_rate: u32) -> String
     }
     decoder.flush();
     decoder.committed_text().trim().to_string()
+}
+
+fn decode_pcm(model: &Arc<CwModel>, samples: &[f32], sample_rate: u32) -> String {
+    decode_pcm_cfg(model, samples, sample_rate, DecoderConfig::default())
 }
 
 fn decode_file(model: &Arc<CwModel>, path: &str) -> String {
@@ -168,13 +177,12 @@ fn embedded_model_loads() {
 // Silence / noise resilience (zero hallucinated characters)
 // --------------------------------------------------------------------------- //
 
-#[test]
-fn silence_and_noise_decode_empty() {
-    let model = embedded_model();
+/// The four silence/noise clips used by both the default and click-filter
+/// zero-hallucination tests (deterministic xorshift32 noise).
+fn silence_and_noise_cases() -> Vec<(&'static str, Vec<f32>)> {
     let secs = 6.0f32;
     let n = (secs * SR as f32) as usize;
 
-    // Deterministic xorshift32 white noise (small amplitude).
     let mut state: u32 = 0x1234_5678;
     let mut next_noise = || {
         state ^= state << 13;
@@ -202,14 +210,33 @@ fn silence_and_noise_decode_empty() {
         .collect();
     let narrow = scale_rms(&narrow, 0.05);
 
-    for (name, pcm) in [
+    vec![
         ("zeros", zeros),
         ("low-noise", low),
         ("white-noise", white),
         ("narrowband-250hz", narrow),
-    ] {
+    ]
+}
+
+#[test]
+fn silence_and_noise_decode_empty() {
+    let model = embedded_model();
+    for (name, pcm) in silence_and_noise_cases() {
         let text = decode_pcm(&model, &pcm, SR);
         assert_eq!(text, "", "{name} hallucinated {text:?}");
+    }
+}
+
+#[test]
+fn click_filter_silence_and_noise_decode_empty() {
+    let model = embedded_model();
+    let cfg = DecoderConfig {
+        click_filter: true,
+        ..DecoderConfig::default()
+    };
+    for (name, pcm) in silence_and_noise_cases() {
+        let text = decode_pcm_cfg(&model, &pcm, SR, cfg.clone());
+        assert_eq!(text, "", "{name} hallucinated {text:?} with click_filter");
     }
 }
 
@@ -305,7 +332,12 @@ fn morse_elements(token: &str) -> &'static [El] {
         "D" => &[Dah, Dit, Dit][..],
         "E" => &[Dit][..],
         "W" => &[Dit, Dah, Dah][..],
+        "Q" => &[Dah, Dah, Dit, Dah][..],
+        "S" => &[Dit, Dit, Dit][..],
+        "H" => &[Dit, Dit, Dit, Dit][..],
         "7" => &[Dah, Dah, Dit, Dit, Dit][..],
+        "1" => &[Dit, Dah, Dah, Dah, Dah][..],
+        "2" => &[Dit, Dit, Dah, Dah, Dah][..],
         "A" => &[Dit, Dah][..],
         "B" => &[Dah, Dit, Dit, Dit][..],
         "C" => &[Dah, Dit, Dah, Dit][..],
@@ -314,22 +346,10 @@ fn morse_elements(token: &str) -> &'static [El] {
     }
 }
 
-/// Synthesise a CW message (space-separated words, each a sequence of tokens)
-/// at 3200 Hz: a `tone_hz` carrier at `wpm`, with `ramp_s` raised-cosine keying
-/// ramps, and white noise added at `snr_db` below the unit-amplitude tone.
-fn synth_cw(
-    words: &[&[&str]],
-    wpm: f32,
-    tone_hz: f32,
-    sr: u32,
-    ramp_s: f32,
-    snr_db: f32,
-) -> Vec<f32> {
+/// Build the keying timeline for `words` at `wpm`: a list of
+/// (duration-seconds, key-down?) pairs.
+fn cw_timeline(words: &[&[&str]], wpm: f32) -> Vec<(f32, bool)> {
     let unit = 1.2 / wpm; // dit duration in seconds
-    let samples = |s: f32| (s * sr as f32).round() as usize;
-    let ramp = samples(ramp_s);
-
-    // Build the keying timeline: (duration in seconds, key-down?).
     let mut timeline: Vec<(f32, bool)> = Vec::new();
     for (wi, word) in words.iter().enumerate() {
         for (ci, &token) in word.iter().enumerate() {
@@ -347,12 +367,17 @@ fn synth_cw(
             timeline.push((7.0 * unit, false)); // inter-word gap
         }
     }
-    timeline.push((0.5, false)); // trailing silence
+    timeline
+}
 
-    // Render the tone with raised-cosine keying ramps.
+/// Render a keying timeline as a clean tone with raised-cosine keying ramps
+/// (no noise, no padding).
+fn render_cw(timeline: &[(f32, bool)], tone_hz: f32, sr: u32, ramp_s: f32) -> Vec<f32> {
+    let samples = |s: f32| (s * sr as f32).round() as usize;
+    let ramp = samples(ramp_s);
     let mut pcm: Vec<f32> = Vec::with_capacity(timeline.iter().map(|&(d, _)| samples(d)).sum());
     let two_pi = 2.0 * std::f32::consts::PI;
-    for &(dur, keyed) in &timeline {
+    for &(dur, keyed) in timeline {
         let n = samples(dur);
         if !keyed {
             pcm.resize(pcm.len() + n, 0.0);
@@ -370,18 +395,120 @@ fn synth_cw(
             pcm.push(env * (two_pi * tone_hz * i as f32 / sr as f32).sin());
         }
     }
+    pcm
+}
 
-    // Add deterministic white noise at `snr_db` below the unit tone.
+/// Add deterministic white noise at `snr_db` below the unit tone.
+fn add_noise(pcm: &mut [f32], snr_db: f32) {
     let noise_rms = 0.5f32.sqrt() / 10f32.powf(snr_db / 20.0);
     let k = noise_rms * 3.0f32.sqrt(); // uniform [-1,1] → target RMS
     let mut state: u32 = 0xDEAD_BEEF;
-    for s in &mut pcm {
+    for s in pcm {
         state ^= state << 13;
         state ^= state >> 17;
         state ^= state << 5;
         let u = state as f32 / u32::MAX as f32 * 2.0 - 1.0;
         *s += u * k;
     }
+}
+
+/// Synthesise a CW message (space-separated words, each a sequence of tokens)
+/// at 3200 Hz: a `tone_hz` carrier at `wpm`, with `ramp_s` raised-cosine keying
+/// ramps, and white noise added at `snr_db` below the unit-amplitude tone.
+fn synth_cw(
+    words: &[&[&str]],
+    wpm: f32,
+    tone_hz: f32,
+    sr: u32,
+    ramp_s: f32,
+    snr_db: f32,
+) -> Vec<f32> {
+    let mut timeline = cw_timeline(words, wpm);
+    timeline.push((0.5, false)); // trailing silence
+    let mut pcm = render_cw(&timeline, tone_hz, sr, ramp_s);
+    add_noise(&mut pcm, snr_db);
+    pcm
+}
+
+/// A clean keyed-tone segment (no noise, no trailing silence), used to splice
+/// multi-tone clips.
+fn synth_cw_segment(
+    words: &[&[&str]],
+    wpm: f32,
+    tone_hz: f32,
+    sr: u32,
+    ramp_s: f32,
+) -> Vec<f32> {
+    render_cw(&cw_timeline(words, wpm), tone_hz, sr, ramp_s)
+}
+
+/// Two stations in one clip: `DE K7SHR K` @ 576 Hz, a 0.6 s gap, then
+/// `K7SHR DE AC2K` @ 726 Hz — a +150 Hz pitch jump inside the clip — with the
+/// floor noise added over the whole thing.
+fn synth_cw_pitch_jump(wpm: f32, sr: u32, ramp_s: f32, snr_db: f32) -> Vec<f32> {
+    let first = synth_cw_segment(
+        &[&["D", "E"][..], &["K", "7", "S", "H", "R"][..], &["K"][..]],
+        wpm,
+        576.0,
+        sr,
+        ramp_s,
+    );
+    let second = synth_cw_segment(
+        &[&["K", "7", "S", "H", "R"][..], &["D", "E"][..], &["A", "C", "2", "K"][..]],
+        wpm,
+        726.0,
+        sr,
+        ramp_s,
+    );
+    let gap = (0.6 * sr as f32).round() as usize;
+    let mut pcm = first;
+    pcm.resize(pcm.len() + gap, 0.0);
+    pcm.extend_from_slice(&second);
+    pcm.resize(pcm.len() + (0.5 * sr as f32).round() as usize, 0.0);
+    add_noise(&mut pcm, snr_db);
+    pcm
+}
+
+/// Synthesise a CW message with a short broadband noise burst (a "key click")
+/// at each key-down leading/trailing edge, then the floor noise.
+fn synth_cw_with_clicks(
+    words: &[&[&str]],
+    wpm: f32,
+    tone_hz: f32,
+    ramp_s: f32,
+    snr_db: f32,
+    click_s: f32,
+    click_amp: f32,
+) -> Vec<f32> {
+    let timeline = cw_timeline(words, wpm);
+    let mut pcm = render_cw(&timeline, tone_hz, SR, ramp_s);
+    let click_n = (click_s * SR as f32).round() as usize;
+    let mut state: u32 = 0xC0FFEE;
+    let mut idx = 0usize;
+    for &(dur, keyed) in &timeline {
+        let n = (dur * SR as f32).round() as usize;
+        if keyed && click_n > 0 {
+            let end = idx + n;
+            for sample in &mut pcm[idx..(idx + click_n).min(end)] {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                let u = state as f32 / u32::MAX as f32 * 2.0 - 1.0;
+                *sample += u * click_amp;
+            }
+            let lo = end.saturating_sub(click_n);
+            for sample in &mut pcm[lo..end] {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                let u = state as f32 / u32::MAX as f32 * 2.0 - 1.0;
+                *sample += u * click_amp;
+            }
+        }
+        idx += n;
+    }
+    pcm.resize(pcm.len() + (0.5 * SR as f32).round() as usize, 0.0);
+    add_noise(&mut pcm, snr_db);
     pcm
 }
 
@@ -420,4 +547,129 @@ fn proper_roger_r_tilde_vs_plain_r() {
     eprintln!("plain R decode: {text:?}");
     assert!(text.contains("R R"), "expected 'R R' in {text:?}");
     assert!(!text.contains("R~"), "unexpected 'R~' in {text:?}");
+}
+
+// --------------------------------------------------------------------------- //
+// Opt-in --click-filter edge cases and accuracy
+// --------------------------------------------------------------------------- //
+
+/// The opt-in click-filter config: the default receive gates plus the ±150 Hz
+/// tonal-gated bandpass (with `no_preview: true` because `decode_pcm_cfg` only
+/// reads committed text, avoiding redundant 0.4 s preview forward passes).
+fn click_filter_cfg() -> DecoderConfig {
+    DecoderConfig {
+        click_filter: true,
+        no_preview: true,
+        ..DecoderConfig::default()
+    }
+}
+
+#[test]
+fn click_filter_real_samples_and_edge_cases() {
+    let model = embedded_model();
+    let cfg = click_filter_cfg();
+    let default_cfg = DecoderConfig {
+        no_preview: true,
+        ..DecoderConfig::default()
+    };
+
+    // (a) Off-center tones (500 / 700 / 900 Hz): the tonal gate must track the
+    // carrier, not assume a fixed centre frequency.  Debug exercises one
+    // off-center tone; release exercises the full 3-tone sweep.
+    let tones: &[f32] = if cfg!(debug_assertions) {
+        &[500.0]
+    } else {
+        &[500.0, 700.0, 900.0]
+    };
+    for &tone_hz in tones {
+        let words: &[&[&str]] = &[
+            &["C", "Q"][..],
+            &["D", "E"][..],
+            &["W", "1", "A", "W"][..],
+            &["K"][..],
+        ];
+        let pcm = synth_cw(words, 20.0, tone_hz, SR, 0.005, 20.0);
+        let text = decode_pcm_cfg(&model, &pcm, SR, cfg.clone());
+        eprintln!("click_filter off-center {tone_hz} Hz: {text:?}");
+        assert_eq!(
+            normalize_text(&text),
+            "CQ DE W1AW K",
+            "off-center {tone_hz} Hz"
+        );
+    }
+
+    // (b) +150 Hz two-station pitch jump inside one clip: both callsigns must
+    // survive the per-window bandpass (it re-centres on the new carrier).
+    let pcm = synth_cw_pitch_jump(20.0, SR, 0.005, 20.0);
+    let text = decode_pcm_cfg(&model, &pcm, SR, cfg.clone());
+    let norm = normalize_text(&text);
+    eprintln!("click_filter pitch jump: {text:?}");
+    assert!(norm.contains("K7SHR"), "pitch jump lost K7SHR: {norm:?}");
+    assert!(norm.contains("AC2K"), "pitch jump lost AC2K: {norm:?}");
+    assert!(norm.contains("DE"), "pitch jump lost DE: {norm:?}");
+
+    // (c) Proper Roger `R R~ DE W7ABC K` still distinguishes `R~` from `R`
+    // (release only to keep debug runtime snappy).
+    if !cfg!(debug_assertions) {
+        let words_r_tilde: &[&[&str]] = &[
+            &["R"][..],
+            &["R~"][..],
+            &["D", "E"][..],
+            &["W", "7", "A", "B", "C"][..],
+            &["K"][..],
+        ];
+        let pcm = synth_cw(words_r_tilde, 18.0, 660.0, SR, 0.005, 20.0);
+        let text = decode_pcm_cfg(&model, &pcm, SR, cfg.clone());
+        eprintln!("click_filter proper Roger: {text:?}");
+        let tokens: Vec<&str> = text.split_whitespace().collect();
+        assert!(tokens.contains(&"R~"), "expected 'R~' token in {text:?}");
+        assert!(tokens.contains(&"R"), "expected ordinary 'R' token in {text:?}");
+    }
+
+    // (d) Synthetic broadband-key-click corruption: the bandpass must suppress
+    // the click energy without degrading clean CW.
+    let words: &[&[&str]] = &[&["K", "7", "S", "H", "R"][..], &["D", "E"][..], &["A", "C", "2", "K"][..]];
+    let reference = "K7SHR DE AC2K";
+    let clean = synth_cw(words, 20.0, 700.0, SR, 0.005, 20.0);
+    let clicky = synth_cw_with_clicks(words, 20.0, 700.0, 0.005, 20.0, 0.015, 6.0);
+    let clean_filter = decode_pcm_cfg(&model, &clean, SR, cfg.clone());
+    let clicky_default = decode_pcm_cfg(&model, &clicky, SR, default_cfg);
+    let clicky_filter = decode_pcm_cfg(&model, &clicky, SR, cfg.clone());
+    eprintln!(
+        "clicky synthetic: clean filter={clean_filter:?} (CER {:.4})",
+        cer(reference, &clean_filter),
+    );
+    eprintln!(
+        "clicky synthetic: clicky default={clicky_default:?} (CER {:.4}), clicky filter={clicky_filter:?} (CER {:.4})",
+        cer(reference, &clicky_default),
+        cer(reference, &clicky_filter),
+    );
+    assert!(
+        cer(reference, &clean_filter) <= 0.10,
+        "click_filter degraded clean CW: {clean_filter:?}"
+    );
+    assert!(
+        cer(reference, &clicky_filter) < cer(reference, &clicky_default),
+        "click_filter did not suppress broadband key clicks"
+    );
+
+    // (e) Full-file real-sample accuracy (release only; `real_samples_eval`
+    // already verifies the default decoder on all four FLACs).
+    if !cfg!(debug_assertions) {
+        for (rel, reference, max_cer) in [
+            ("sample/straight-key-sample.flac", STRAIGHT_KEY_REF, 0.08),
+            ("sample/paddle-sample.flac", PADDLE_REF, 0.08),
+            ("sample/paddle-sample-20wpm.flac", PADDLE_20WPM_REF, 0.15),
+        ] {
+            let audio = read_audio_file(&sample_path(rel)).expect("read audio file");
+            let filtered_text =
+                decode_pcm_cfg(&model, &audio.samples, audio.sample_rate, cfg.clone());
+            let c_filtered = cer(reference, &filtered_text);
+            eprintln!("{rel}: click_filter CER={c_filtered:.4} (max {max_cer})");
+            assert!(
+                c_filtered <= max_cer,
+                "{rel}: click_filter CER {c_filtered:.4} exceeds allowed {max_cer}"
+            );
+        }
+    }
 }

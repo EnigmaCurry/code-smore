@@ -1026,6 +1026,10 @@ pub struct DecoderConfig {
     /// Recognise the prosigns the model has no class for (`<SK>`, `<BK>`, ...)
     /// by their timing (see `prosign`).
     pub prosigns: bool,
+    /// Apply a per-window tonal-gated ±150 Hz carrier bandpass before the
+    /// spectrogram/forward pass, to suppress broadband key clicks.  Off by
+    /// default (the bandpass can strip reverb tails on indirect samples).
+    pub click_filter: bool,
 }
 
 /// A piece of decoded text and when its keying started, in seconds of audio.
@@ -1039,6 +1043,7 @@ impl Default for DecoderConfig {
             min_snr_db: 4.0,
             no_preview: false,
             prosigns: true,
+            click_filter: false,
         }
     }
 }
@@ -1054,6 +1059,7 @@ impl DecoderConfig {
             min_snr_db: 0.0,
             no_preview: false,
             prosigns: false,
+            click_filter: false,
         }
     }
 }
@@ -1498,6 +1504,54 @@ fn first_key_down(mag: &[f32]) -> Option<usize> {
     smooth.iter().position(|&p| p >= threshold)
 }
 
+/// Time-averaged raw-STFT power spectrum of an in-band magnitude spectrogram:
+/// returns `(peak_bin_index, peak_power, median_power)` over the 72 in-band bins
+/// (300–1187.5 Hz), or `None` for an empty spectrogram.  The bin index is
+/// relative to `F_BIN_START`.
+fn carrier_stats(raw_mag: &[f32]) -> Option<(usize, f64, f64)> {
+    let n_frames = raw_mag.len() / N_FBIN;
+    if n_frames == 0 {
+        return None;
+    }
+    let mut power = [0.0f64; N_FBIN];
+    for f in 0..n_frames {
+        let row = &raw_mag[f * N_FBIN..(f + 1) * N_FBIN];
+        for (b, &m) in row.iter().enumerate() {
+            let p = (m as f64) * (m as f64);
+            power[b] += p;
+        }
+    }
+    for b in power.iter_mut() {
+        *b /= n_frames as f64;
+    }
+    let peak_idx = argmax_f64(&power);
+    let peak_power = power[peak_idx];
+    let median_power = median_f64(&power);
+    Some((peak_idx, peak_power, median_power))
+}
+
+/// Tonal-gated ±150 Hz Butterworth bandpass for broadband key-click suppression.
+///
+/// Returns `Some(filtered_pcm)` only when the raw window has a genuine tonal
+/// carrier — peak bin power > 3× the median bin power across the 72 in-band
+/// bins, with the carrier comfortably inside the Nyquist-safe band.  Otherwise
+/// returns `None` to bypass cleanly: filtering white noise or silence would
+/// create a narrowband hump the model could hallucinate on.
+fn click_filter_pcm(win: &[f32], raw_mag: &[f32]) -> Option<Vec<f32>> {
+    let (peak_idx, peak_power, median_power) = carrier_stats(raw_mag)?;
+    if !(median_power > 0.0 && peak_power / median_power > 3.0) {
+        return None;
+    }
+    let f0 = (F_BIN_START + peak_idx) as f64 * (SR as f64 / N_FFT as f64);
+    if !(f0 > 160.0 && f0 < (SR as f64 / 2.0) - 160.0) {
+        return None;
+    }
+    let mut bp = crate::filter::BandpassFilter::new(2, f0, 300.0, SR as f64).ok()?;
+    let win_f64: Vec<f64> = win.iter().map(|&x| x as f64).collect();
+    let filtered = bp.apply(&win_f64);
+    Some(filtered.into_iter().map(|x| x as f32).collect())
+}
+
 /// Incremental sliding-window decoder for live audio.
 ///
 /// Audio is pushed at its native sample rate (any rate; multi-channel input is
@@ -1689,7 +1743,14 @@ impl StreamingCwDecoder {
             };
         }
 
-        let feat = normalize_mag(&raw_mag);
+        let feat = if self.cfg.click_filter {
+            match click_filter_pcm(&win, &raw_mag) {
+                Some(filtered) => self.model.compute_spectrogram(&filtered).1,
+                None => normalize_mag(&raw_mag),
+            }
+        } else {
+            normalize_mag(&raw_mag)
+        };
         match self.model.forward_spectrogram(&feat) {
             Ok((tp2, mut logp)) => {
                 place_first_token(&mut logp, &raw_mag, self.model.n_classes());
@@ -2718,5 +2779,68 @@ mod tests {
             peak_narrowband_snr_db(&noise) < 4.0,
             "flat noise must fail the gate"
         );
+    }
+
+    /// A single-carrier tone at `hz` plus a little white noise (a click-filter
+    /// gate exercise clip).
+    fn click_tone_pcm(hz: f32, secs: f32) -> Vec<f32> {
+        let n = (secs * SR as f32) as usize;
+        let mut state: u32 = 0x9E37_79B9;
+        (0..n)
+            .map(|i| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                let noise = 0.01 * (state as f32 / u32::MAX as f32 - 0.5);
+                0.3 * (2.0 * std::f32::consts::PI * hz * i as f32 / SR as f32).sin() + noise
+            })
+            .collect()
+    }
+
+    #[test]
+    fn click_filter_detects_carrier_and_bypasses_noise() {
+        let model = Arc::new(CwModel::embedded().unwrap());
+
+        // A tonal carrier (576 or 700 Hz) engages the gate and yields finite PCM.
+        for hz in [576.0f32, 700.0f32] {
+            let pcm = click_tone_pcm(hz, 6.0);
+            let (_t, mag) = model.compute_spectrogram_magnitudes(&pcm);
+            let (peak_idx, peak_power, median_power) = carrier_stats(&mag).expect("carrier stats");
+            let f0 = (F_BIN_START + peak_idx) as f64 * (SR as f64 / N_FFT as f64);
+            assert!(
+                (f0 - hz as f64).abs() < BIN_HZ as f64 + 1.0,
+                "carrier f0 {f0} for a {hz} Hz tone"
+            );
+            assert!(median_power > 0.0, "{hz} Hz tone: median power is zero");
+            assert!(
+                peak_power / median_power > 3.0,
+                "{hz} Hz tone: peak/median ratio too low"
+            );
+            let filtered = click_filter_pcm(&pcm, &mag).expect("carrier must engage the filter");
+            assert_eq!(filtered.len(), pcm.len());
+            assert!(
+                filtered.iter().all(|x| x.is_finite()),
+                "{hz} Hz tone: filtered PCM must be finite"
+            );
+        }
+
+        // White noise and digital silence must bypass the filter (return None).
+        let n = (6.0 * SR as f32) as usize;
+        let mut state: u32 = 0x1234_5678;
+        let white: Vec<f32> = (0..n)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                (state as f32 / u32::MAX as f32 - 0.5) * 0.01
+            })
+            .collect();
+        for (name, pcm) in [("white-noise", white), ("zeros", vec![0.0f32; n])] {
+            let (_t, mag) = model.compute_spectrogram_magnitudes(&pcm);
+            assert!(
+                click_filter_pcm(&pcm, &mag).is_none(),
+                "{name} must bypass the click filter"
+            );
+        }
     }
 }
