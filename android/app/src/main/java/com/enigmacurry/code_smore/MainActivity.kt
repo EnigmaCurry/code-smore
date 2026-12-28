@@ -1,11 +1,14 @@
 package com.enigmacurry.code_smore
 
 import android.Manifest
+import android.app.PictureInPictureParams
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
+import android.util.Rational
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -38,6 +41,7 @@ val DIM = Color(0xFF9AA0A6)
 
 class MainActivity : ComponentActivity() {
     private val session get() = (application as App).session
+    private var small by mutableStateOf(false)
     private val askToRecord = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { yes ->
         // without the other one, for notifications, it works too
         if (yes[Manifest.permission.RECORD_AUDIO] == true) begin() else session.problem = "Android has not allowed this app to record: allow the microphone in its settings"
@@ -74,13 +78,35 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge(dark, dark)
         setContent {
             MaterialTheme(darkColorScheme(primary = GREEN, onPrimary = BACK, background = BACK, surface = BACK, onSurface = Color.White, surfaceVariant = PANEL, onSurfaceVariant = DIM, secondaryContainer = Color(0xFF1C3326), onSecondaryContainer = GREEN)) {
-                Surface(Modifier.fillMaxSize(), color = BACK) { Main(session, ::toggle) }
+                Surface(Modifier.fillMaxSize(), color = BACK) {
+                    var tab by rememberSaveable { mutableIntStateOf(0) }
+                    if (small) SmallScreen(session) else Main(session, ::toggle, tab) { tab = it }
+                }
             }
+            LaunchedEffect(session.live, session.smallWindow) { smallWindow() }
             LaunchedEffect(session.live, session.keepScreenOn) {
                 val on = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
                 if (session.live && session.keepScreenOn) window.addFlags(on) else window.clearFlags(on)
             }
         }
+    }
+
+    /** Tells Android whether to make a small window of the app when it is left. */
+    private fun smallWindow(): PictureInPictureParams? {
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return null
+        val params = PictureInPictureParams.Builder().setAspectRatio(Rational(2, 1))
+        if (Build.VERSION.SDK_INT >= 31) params.setAutoEnterEnabled(session.live && session.smallWindow).setSeamlessResizeEnabled(false)
+        return params.build().also(::setPictureInPictureParams)
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT < 31 && session.live && session.smallWindow) smallWindow()?.let(::enterPictureInPictureMode)
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        small = isInPictureInPictureMode
     }
 
     override fun onStart() {
@@ -97,8 +123,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun Main(session: Session, toggle: () -> Unit) {
-    var tab by rememberSaveable { mutableIntStateOf(0) }
+private fun Main(session: Session, toggle: () -> Unit, tab: Int, select: (Int) -> Unit) {
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         Box(Modifier.weight(1f)) { if (tab == 0) ReceiveScreen(session, toggle) else HistoryScreen(session) }
         session.problem?.let { text ->
@@ -110,8 +135,8 @@ private fun Main(session: Session, toggle: () -> Unit) {
         session.clip?.let { PlayerBar(session, it) }
         HorizontalDivider(color = LINE)
         Row(Modifier.fillMaxWidth().padding(6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Tab(Icons.receive, "Receive", tab == 0, Modifier.weight(1f)) { tab = 0 }
-            Tab(Icons.clock, "History", tab == 1, Modifier.weight(1f)) { tab = 1 }
+            Tab(Icons.receive, "Receive", tab == 0, Modifier.weight(1f)) { select(0) }
+            Tab(Icons.clock, "History", tab == 1, Modifier.weight(1f)) { select(1) }
         }
     }
 }

@@ -262,7 +262,7 @@ private fun LiveCopy(session: Session, toggle: () -> Unit, modifier: Modifier) {
 }
 
 /** A space with a color: the block character is of another font, and taller. */
-private val cursor = AnnotatedString("\u00a0", SpanStyle(background = GREEN))
+val cursor = AnnotatedString("\u00a0", SpanStyle(background = GREEN))
 val CLOCK = SimpleDateFormat("HH:mm:ss", Locale.US)
 
 /** Tap one to hear it. [guess]: what may come next, dim, if this message is still being received. */
@@ -340,6 +340,10 @@ private fun SettingsDialog(session: Session, close: () -> Unit) = AlertDialog(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Keep the screen on while receiving", Modifier.weight(1f))
                 Switch(session.keepScreenOn, { session.keepScreenOn = it })
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Show the copy in a small window over other apps", Modifier.weight(1f))
+                Switch(session.smallWindow, { session.smallWindow = it })
             }
             Text(
                 "Code-Smore ${BuildConfig.VERSION_NAME}. Everything is decoded on this phone; nothing is sent anywhere. " +

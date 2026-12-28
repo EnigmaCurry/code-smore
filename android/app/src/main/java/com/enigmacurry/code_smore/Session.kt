@@ -90,6 +90,11 @@ class Session(private val app: Application) {
     var keepScreenOn: Boolean
         get() = screenOnState
         set(v) { screenOnState = v; prefs.edit { putBoolean("screenOn", v) } }
+    private var smallWindowState by mutableStateOf(prefs.getBoolean("smallWindow", true))
+    /** Show the copy over other apps, when the app is left while receiving. */
+    var smallWindow: Boolean
+        get() = smallWindowState
+        set(v) { smallWindowState = v; prefs.edit { putBoolean("smallWindow", v) } }
     /** The app is in sight. */
     var visible = false
 
