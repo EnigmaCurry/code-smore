@@ -157,11 +157,12 @@ class TestSynthV5(unittest.TestCase):
         self.assertEqual(len(on_segs), 15)  # E(1)+I(2)+S(3)+H(4)+5(5) elements
 
     def test_two_station_pitch_shift(self):
-        rng = np.random.default_rng(4)
+        rng = np.random.default_rng(6)
         pcm, text, info = synth.generate_sample(
             rng, 0.5, max_duration_s=8.0, two_station=True, return_info=True
         )
         self.assertTrue(info["two_station"])
+        self.assertEqual(info["noise_pad_s"], 0.0)
         self.assertIn("snr_db", info)
         self.assertIn("snr_db_b", info)
         self.assertNotAlmostEqual(info["tone_hz"], info["tone_hz_b"], delta=5.0)
@@ -379,17 +380,17 @@ class TestSynthV5(unittest.TestCase):
             synth._timing_units(20.0, rng, farnsworth=True, eff_wpm=-5.0)
         with self.assertRaises(ValueError):
             synth._timing_units(0.0, rng, farnsworth=False)
-        # Auto Farnsworth (eff_wpm=None) stays in [1.3, 2.0]
+        # Auto Farnsworth (eff_wpm=None) stays in [1.2, 1.75]
         for _ in range(100):
             _, farn_auto = synth._timing_units(22.0, rng, farnsworth=True, eff_wpm=None)
-            self.assertGreaterEqual(farn_auto, 1.3)
-            self.assertLessEqual(farn_auto, 2.0)
+            self.assertGreaterEqual(farn_auto, 1.2)
+            self.assertLessEqual(farn_auto, 1.75)
         # Explicit extreme ratio capped at 3.0
         _, farn = synth._timing_units(45.0, rng, farnsworth=True, eff_wpm=5.0)
         self.assertLessEqual(farn, 3.0)
         self.assertGreaterEqual(farn, 1.0)
 
-    def test_v5b_clean_bucket_and_augmentation_rates(self):
+    def test_v5c_clean_bucket_and_augmentation_rates(self):
         rng = np.random.default_rng(2026)
         n_draws = 1200
         n_clean = 0
@@ -399,10 +400,17 @@ class TestSynthV5(unittest.TestCase):
         nc_chirp = 0
         nc_farn = 0
         nc_two = 0
+        n_reverb = 0
+        n_hang10 = 0
+        n_short_lead = 0
+        click_reverb_collisions = 0
+        click_hang10_collisions = 0
         for _ in range(n_draws):
             _, _, info = synth.generate_sample(
                 rng, 0.5, max_duration_s=5.0, return_info=True
             )
+            if info["lead_s"] < 0.05:
+                n_short_lead += 1
             if info["clean"]:
                 n_clean += 1
                 if (
@@ -414,8 +422,16 @@ class TestSynthV5(unittest.TestCase):
                 ):
                     clean_leaks += 1
             else:
+                if info["reverb"]:
+                    n_reverb += 1
+                if info["hangover_ms"] >= 10.0:
+                    n_hang10 += 1
                 if info["click_train"]:
                     nc_click += 1
+                    if info["reverb"]:
+                        click_reverb_collisions += 1
+                    if info["hangover_ms"] >= 10.0:
+                        click_hang10_collisions += 1
                 if info["bleed_db"] > 0.0:
                     nc_bleed += 1
                     self.assertGreaterEqual(info["bleed_db"], 20.0)
@@ -426,33 +442,110 @@ class TestSynthV5(unittest.TestCase):
                     self.assertLessEqual(info["onset_chirp_hz"], 22.0)
                 if info["farnsworth"]:
                     nc_farn += 1
-                    self.assertGreaterEqual(info["farn"], 1.3)
-                    self.assertLessEqual(info["farn"], 2.0)
+                    self.assertGreaterEqual(info["farn"], 1.2)
+                    self.assertLessEqual(info["farn"], 1.75)
                 if info["two_station"]:
                     nc_two += 1
 
         clean_frac = n_clean / n_draws
-        self.assertGreaterEqual(clean_frac, 0.16)
-        self.assertLessEqual(clean_frac, 0.24)
-        self.assertEqual(clean_leaks, 0, "v5b augmentations leaked into clean bucket")
+        self.assertGreaterEqual(clean_frac, 0.14)
+        self.assertLessEqual(clean_frac, 0.22)
+        self.assertEqual(clean_leaks, 0, "v5c augmentations leaked into clean bucket")
+        self.assertEqual(click_reverb_collisions, 0, "click_train collided with room reverb")
+        self.assertEqual(click_hang10_collisions, 0, "click_train collided with heavy hangover")
+
+        # Reverb & hangover shares preserved at/above v4 levels
+        self.assertGreaterEqual(n_reverb / n_draws, 0.11, f"reverb too low: {n_reverb/n_draws:.3f}")
+        self.assertGreaterEqual(n_hang10 / n_draws, 0.17, f"hang>=10ms too low: {n_hang10/n_draws:.3f}")
+        # Short/zero lead-in exposure (~15%) so first-char after t=0 never drops
+        self.assertTrue(0.10 <= n_short_lead / n_draws <= 0.20, f"short_lead={n_short_lead/n_draws:.3f}")
 
         n_nc = n_draws - n_clean
-        self.assertGreater(n_nc, 800)
-        # Target non-clean rates: click 18-22%, bleed ~15%, chirp 12-15%, farn 6-8%, two_station 6-8%
-        self.assertTrue(0.16 <= nc_click / n_nc <= 0.24, f"click={nc_click/n_nc:.3f}")
-        self.assertTrue(0.11 <= nc_bleed / n_nc <= 0.19, f"bleed={nc_bleed/n_nc:.3f}")
-        self.assertTrue(0.10 <= nc_chirp / n_nc <= 0.18, f"chirp={nc_chirp/n_nc:.3f}")
-        self.assertTrue(0.04 <= nc_farn / n_nc <= 0.10, f"farn={nc_farn/n_nc:.3f}")
-        self.assertTrue(0.04 <= nc_two / n_nc <= 0.10, f"two_station={nc_two/n_nc:.3f}")
+        self.assertGreater(n_nc, 850)
+        # Target non-clean rates: click 12-15%, bleed ~13%, chirp ~13%, farn ~12%, two_station ~7%
+        self.assertTrue(0.10 <= nc_click / n_nc <= 0.18, f"click={nc_click/n_nc:.3f}")
+        self.assertTrue(0.09 <= nc_bleed / n_nc <= 0.18, f"bleed={nc_bleed/n_nc:.3f}")
+        self.assertTrue(0.09 <= nc_chirp / n_nc <= 0.17, f"chirp={nc_chirp/n_nc:.3f}")
+        self.assertTrue(0.08 <= nc_farn / n_nc <= 0.16, f"farn={nc_farn/n_nc:.3f}")
+        self.assertTrue(0.04 <= nc_two / n_nc <= 0.11, f"two_station={nc_two/n_nc:.3f}")
 
-        # Corpus single-char space-separated strings stay rare (<1% overall, ~10-15% of extreme)
+        # Single-char space-separated extreme sets omitted from training draws
         rng_c = np.random.default_rng(777)
         single_sets = set(synth._EXTREME_SINGLE_SETS)
-        n_tok = 10000
+        n_tok = 5000
         overall_single = sum(1 for _ in range(n_tok) if synth._random_token(rng_c) in single_sets)
         extreme_single = sum(1 for _ in range(n_tok) if synth._extreme_token(rng_c) in single_sets)
-        self.assertLess(overall_single / n_tok, 0.012, f"overall single_sets={overall_single/n_tok:.4f}")
-        self.assertTrue(0.08 <= extreme_single / n_tok <= 0.16, f"extreme single_sets={extreme_single/n_tok:.3f}")
+        self.assertEqual(overall_single, 0, "single-char space-separated set leaked into _random_token")
+        self.assertEqual(extreme_single, 0, "single-char space-separated set leaked into _extreme_token")
+
+    def test_click_train_zero_leadin_energy(self):
+        # _add_broadband_clicks must inject ZERO energy before the first key-down
+        # (0, up[0]) across varying lead-in lengths (0.05..0.50 s).
+        for i, lead_s in enumerate([0.05, 0.12, 0.25, 0.35, 0.50] * 4):
+            rng = np.random.default_rng(3000 + i)
+            segs = [(False, lead_s, "lead")] + synth._text_to_segments(
+                "SO HPE THINGS START JUNE", 20.0, 3.0, rng, "paddle", None, False, None
+            )
+            env = synth._envelope(segs, 0.005, rng)
+            on = env > 0.5
+            up = np.flatnonzero(on[1:] & ~on[:-1]) + 1
+            self.assertGreater(up.size, 0)
+            first_up = int(up[0])
+            carrier = synth._carrier(650.0, env.shape[0], rng)
+            clean = (carrier * env).astype(np.float32)
+            clicked = synth._add_broadband_clicks(clean, env, np.random.default_rng(4000 + i), 0.70, tone_hz=650.0)
+            # Sample-for-sample identical to clean before first key-down
+            np.testing.assert_array_equal(
+                clicked[:first_up],
+                clean[:first_up],
+                err_msg=f"click energy leaked into lead-in (0, {first_up}) for lead_s={lead_s}",
+            )
+            # And clicks WERE stamped inside internal gaps after first key-down
+            diff_after = float(np.max(np.abs(clicked[first_up:] - clean[first_up:])))
+            self.assertGreater(diff_after, 0.2, "no internal clicks stamped")
+
+    def test_word_char_gap_separation_invariant(self):
+        # Across 1000 sampled clips (all fists, auto Farnsworth), word_gap must
+        # never collapse into the clip's char_gap band, median(wg)/median(cg) >= 7/3,
+        # and 1-char word fraction stays near v4 (~12-13%).
+        rng = np.random.default_rng(9001)
+        cg_12_20, wg_12_20 = [], []
+        all_wg = []
+        clip_ratios = []
+        inversions = 0
+        tot_words = 0
+        one_char_words = 0
+        for _ in range(1000):
+            k = synth._pick_keying(rng)
+            cond = synth._sample_condition(rng)
+            is_clean = bool(cond.get("clean", False))
+            use_f = (not is_clean) and (k["wpm"] <= 30.0) and (rng.random() < synth._FARNSWORTH_PROB)
+            eff = (k["wpm"] / float(rng.uniform(synth._FARNSWORTH_MIN, synth._FARNSWORTH_MAX))) if use_f else None
+            text, segs = synth.fit_message(
+                rng, 0.5, wpm=k["wpm"], ratio=k["ratio"], fist=k["fist"],
+                budget_s=7.0, lead_s=0.2, farnsworth=use_f, eff_wpm=eff,
+            )
+            unit0 = 1.2 / k["wpm"]
+            ws = text.split()
+            tot_words += len(ws)
+            one_char_words += sum(1 for w in ws if len(w) == 1)
+            c_u = [d / unit0 for _, d, kd in segs if kd == "char"]
+            w_u = [d / unit0 for _, d, kd in segs if kd == "word" and d / unit0 < 20.0]
+            all_wg.extend(w_u)
+            if 12.0 <= k["wpm"] <= 20.0:
+                cg_12_20.extend(c_u)
+                wg_12_20.extend(w_u)
+            if c_u and w_u:
+                if min(w_u) <= max(c_u):
+                    inversions += 1
+                clip_ratios.append(float(np.median(w_u) / np.median(c_u)))
+
+        self.assertEqual(inversions, 0, f"word_gap collapsed into char_gap on {inversions} clips")
+        self.assertGreaterEqual(min(all_wg), 5.2 - 1e-6, f"word_gap below 5.2u: {min(all_wg):.3f}")
+        self.assertGreaterEqual(float(np.median(clip_ratios)), 7.0 / 3.0, f"median wg/cg={np.median(clip_ratios):.3f}")
+        self.assertGreaterEqual(float(np.percentile(wg_12_20, 5)), 5.5, "12-20 WPM word_gap p05 too low")
+        self.assertGreaterEqual(float(np.percentile(cg_12_20, 95)), 3.9, "12-20 WPM char_gap p95 too squeezed")
+        self.assertLessEqual(one_char_words / max(1, tot_words), 0.145, f"1-char words={one_char_words/tot_words:.4f}")
 
     def test_make_val_buckets_no_v5_leaks(self):
         base = dict(
