@@ -2,6 +2,7 @@ package com.enigmacurry.code_smore
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -9,7 +10,6 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.activity.viewModels
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -35,15 +35,18 @@ val AMBER = Color(0xFFFFB31A)
 val DIM = Color(0xFF9AA0A6)
 
 class MainActivity : ComponentActivity() {
-    private val session: Session by viewModels()
-    private val askToRecord = registerForActivityResult(ActivityResultContracts.RequestPermission()) { yes ->
-        if (yes) session.start() else session.problem = "Android has not allowed this app to record: allow the microphone in its settings"
+    private val session get() = (application as App).session
+    private val askToRecord = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { yes ->
+        // without the other one, for notifications, it works too
+        if (yes[Manifest.permission.RECORD_AUDIO] == true) session.start() else session.problem = "Android has not allowed this app to record: allow the microphone in its settings"
     }
 
     private fun toggle() {
         if (session.live) session.stop()
         else if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) session.start()
-        else askToRecord.launch(Manifest.permission.RECORD_AUDIO)
+        else askToRecord.launch(
+            listOfNotNull(Manifest.permission.RECORD_AUDIO, if (Build.VERSION.SDK_INT >= 33) Manifest.permission.POST_NOTIFICATIONS else null).toTypedArray(),
+        )
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -54,16 +57,21 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(darkColorScheme(primary = GREEN, onPrimary = BACK, background = BACK, surface = BACK, onSurface = Color.White, surfaceVariant = PANEL, onSurfaceVariant = DIM, secondaryContainer = Color(0xFF1C3326), onSecondaryContainer = GREEN)) {
                 Surface(Modifier.fillMaxSize(), color = BACK) { Main(session, ::toggle) }
             }
-            LaunchedEffect(session.live) {
+            LaunchedEffect(session.live, session.keepScreenOn) {
                 val on = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
-                if (session.live) window.addFlags(on) else window.clearFlags(on)
+                if (session.live && session.keepScreenOn) window.addFlags(on) else window.clearFlags(on)
             }
         }
     }
 
-    /** Android gives no sound to an app that is out of sight. */
+    override fun onStart() {
+        super.onStart()
+        session.visible = true
+    }
+
+    /** Receiving goes on: see [ReceiveService]. */
     override fun onStop() {
-        if (session.live) session.stop("Stopped receiving when the app was left")
+        session.visible = false
         session.player.stop()
         super.onStop()
     }

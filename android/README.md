@@ -21,7 +21,9 @@ other sounds are not the app's to stop: turn on Do Not Disturb (the app says so 
 an adapter is plugged in). With the phone's microphone as the source, the
 decoder is deaf while a replay plays, so as not to copy it again.
 
-It receives while it is on the screen, and stops when you leave it.
+It goes on receiving with the screen off, the phone locked, or another app in front,
+until you press LIVE or Stop in its notification, or swipe it away from the recent apps. The
+screen stays on by itself while receiving, unless you turn that off in the settings.
 
 ## Build
 

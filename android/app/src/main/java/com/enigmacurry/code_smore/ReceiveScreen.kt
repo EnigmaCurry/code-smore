@@ -318,6 +318,10 @@ private fun SettingsDialog(session: Session, close: () -> Unit) = AlertDialog(
             Choice(listOf(80, 120, 200), session.width, { "$it Hz" }) { session.width = it }
             Text("Size of the copy")
             Choice(listOf(18, 22, 28), session.textSize, { mapOf(18 to "Small", 22 to "Medium", 28 to "Large").getValue(it) }) { session.textSize = it }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Keep the screen on while receiving", Modifier.weight(1f))
+                Switch(session.keepScreenOn, { session.keepScreenOn = it })
+            }
             Text(
                 "Code-Smore ${BuildConfig.VERSION_NAME}. Everything is decoded on this phone; nothing is sent anywhere. " +
                     "The last hour of sound is kept while the app runs, and bookmarks keep theirs.\n\ngithub.com/EnigmaCurry/code-smore, MIT license",

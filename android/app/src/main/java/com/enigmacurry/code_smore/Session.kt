@@ -20,7 +20,6 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.edit
-import androidx.lifecycle.AndroidViewModel
 import java.io.File
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -33,7 +32,7 @@ data class Clip(val message: Message, val word: Word?, val pcm: ShortArray) {
 }
 
 /** Everything the screens show. Its state, and all that is not private, is for the UI thread. */
-class Session(app: Application) : AndroidViewModel(app) {
+class Session(private val app: Application) {
     private val audio = app.getSystemService(AudioManager::class.java)
     private val notifications = app.getSystemService(NotificationManager::class.java)
     private val prefs = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
@@ -74,6 +73,13 @@ class Session(app: Application) : AndroidViewModel(app) {
         get() = sizeState
         set(v) { sizeState = v; prefs.edit { putInt("size", v) } }
 
+    private var screenOnState by mutableStateOf(prefs.getBoolean("screenOn", true))
+    var keepScreenOn: Boolean
+        get() = screenOnState
+        set(v) { screenOnState = v; prefs.edit { putBoolean("screenOn", v) } }
+    /** The app is in sight. */
+    var visible = false
+
     private val devices = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(added: Array<AudioDeviceInfo>) = findSources()
         override fun onAudioDevicesRemoved(removed: Array<AudioDeviceInfo>) = findSources()
@@ -82,12 +88,6 @@ class Session(app: Application) : AndroidViewModel(app) {
     init {
         audio.registerAudioDeviceCallback(devices, ui)
         findSources()
-    }
-
-    override fun onCleared() {
-        stop()
-        player.stop()
-        audio.unregisterAudioDeviceCallback(devices)
     }
 
     // -- where the sound comes from --
@@ -127,9 +127,14 @@ class Session(app: Application) : AndroidViewModel(app) {
         live = true
         started = SystemClock.elapsedRealtime()
         receiving = Receiving(record, from).also { it.begin() }
+        ReceiveService.start(app)
     }
 
     fun stop(why: String? = null) {
+        if (live) {
+            ReceiveService.stop(app)
+            if (why != null && !visible) ReceiveService.tell(app, why)
+        }
         receiving?.stopping = true
         receiving = null
         live = false; signal = false; level = -100f
