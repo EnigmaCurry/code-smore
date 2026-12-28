@@ -68,8 +68,8 @@ run it with those args.
 
 ## Testing
 
-This project has incomplete testing. [See the latest coverage
-report](https://EnigmaCurry.github.io/code-smore/coverage/master/).
+This project has incomplete testing. [See the coverage of the latest
+release](https://EnigmaCurry.github.io/code-smore/coverage/master/).
 
 ## Run tests
 

@@ -43,65 +43,21 @@ jobs:
       uses: actions/cache@v4
       with:
         path: target
-        key: ${{ runner.os }}-cargo-deps-${{ hashFiles('**/Cargo.lock.no-version') }}
+        key: ${{ runner.os }}-cargo-test-deps-${{ hashFiles('**/Cargo.lock.no-version') }}
         restore-keys: |
-          ${{ runner.os }}-cargo-deps-
+          ${{ runner.os }}-cargo-test-deps-
 
     # Install cargo-binstall
     - name: Install cargo-binstall
       run: curl -L --proto '=https' --tlsv1.2 -sSf https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash
 
-    # Install Just using cargo-binstall
-    - name: Install Just
-      run: cargo binstall --no-confirm just
+    - name: Install Just and nextest
+      run: cargo binstall --no-confirm just cargo-nextest
 
-    - name: Install other dependencies listed in Justfile (bin-deps)
-      run: just bin-deps
+    # The coverage report is made on release only: see coverage.yml
+    - name: Run tests
+      run: just test --release
 
-    # - name: Build
-    #   run: just build --release
-
-    # - name: Run tests
-    #   run: just test --release
-
-    # Build, Test, and Coverage:
-    - name: Run coverage report
-      run: just test-coverage --release && ls -lha ./target/llvm-cov/html
-
-    - name: Extract project information
-      id: project_info
-      run: |
-        # Get cargo project name
-        project_name=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].name')
-        echo "PROJECT_NAME=$project_name" >> $GITHUB_ENV
-        
-        # Get current branch name
-        branch_name=${GITHUB_REF##*/}
-        echo "BRANCH_NAME=$branch_name" >> $GITHUB_ENV
-        
-        # Get commit SHA and URL
-        commit_sha=$GITHUB_SHA
-        commit_url="https://github.com/${{ github.repository }}/commit/${commit_sha}"
-        echo "COMMIT_SHA=$commit_sha" >> $GITHUB_ENV
-        echo "COMMIT_URL=$commit_url" >> $GITHUB_ENV
-
-    - name: Inject meta information into index.html
-      run: |
-        project_name="$PROJECT_NAME"
-        branch_name="$BRANCH_NAME"
-        commit_sha="$COMMIT_SHA"
-        commit_url="$COMMIT_URL"
-        # Insert meta information at the end of the <body> in the HTML file
-        sed -i "/<\/body>/i <div style=\"position:fixed;bottom:10px;left:10px;font-size:12px;color:#666\">Project: ${project_name} | Branch: ${branch_name} | <a href=\"${commit_url}\">Commit: ${commit_sha}</a></div>" ./target/llvm-cov/html/index.html
-
-    - name: Publish coverage report to github pages
-      if: github.ref == 'refs/heads/master'
-      uses: peaceiris/actions-gh-pages@v4
-      with:
-        github_token: ${{ secrets.GITHUB_TOKEN }}
-        publish_dir: ./target/llvm-cov/html
-        destination_dir: coverage/master
-      
     # Remove project-specific artifacts from target, to not invalidate the cache:
     - name: Remove project-specific artifacts
       run: |
