@@ -7,7 +7,7 @@ mod spectrum;
 
 use std::sync::{Arc, OnceLock};
 
-use code_smore::ml_decoder::{CwModel, SR, StreamUpdate, StreamingCwDecoder, TimedToken};
+use code_smore::ml_decoder::{CwModel, SR, StreamUpdate, StreamingCwDecoder};
 use code_smore::receive::ReceiveOptions;
 use code_smore::resampler::Resampler;
 use jni::JNIEnv;
@@ -17,13 +17,18 @@ use lock::Lock;
 use serde_json::json;
 use spectrum::Spectrum;
 
+/// A character, when it was keyed, in seconds of audio, and at what pitch.
+pub type Token = (String, f64, Option<f32>);
+
 /// What changed with one piece of audio.
 #[derive(Debug, Default)]
 pub struct Copy {
-    /// New characters, which stay as they are, and when each was keyed, in seconds of audio.
-    pub tokens: Vec<TimedToken>,
+    /// New characters, which stay as they are.
+    pub tokens: Vec<Token>,
     /// The decoder's guess at what comes next, which may still change.
     pub guess: String,
+    /// The pitch of the last second, which is the guess's.
+    pub pitch: Option<f32>,
     /// The transmission is over.
     pub end: bool,
     pub signal: bool,
@@ -91,7 +96,8 @@ impl Receiver {
                 let at = at - LATE;
                 let keyed = text == " " || self.lock.hz.is_none() || at < self.locked_at || self.spectrum.keyed(at);
                 if keyed && self.spectrum.near(at) {
-                    tokens.push((text.clone(), at));
+                    let hz = if text == " " { None } else { self.spectrum.pitch(at - 0.05, at + 0.3) };
+                    tokens.push((text.clone(), at, hz));
                 }
             }
         }
@@ -105,6 +111,7 @@ impl Receiver {
         Copy {
             tokens,
             guess,
+            pitch: self.spectrum.pitch(self.spectrum.now() - 1.0, self.spectrum.now()),
             end: update.message_end,
             signal,
             level: self.spectrum.level,
@@ -123,7 +130,7 @@ impl Copy {
     }
 
     fn json(&self) -> String {
-        json!({"tokens": self.tokens, "guess": self.guess, "end": self.end, "signal": self.signal, "level": self.level,
+        json!({"tokens": self.tokens, "guess": self.guess, "pitch": self.pitch, "end": self.end, "signal": self.signal, "level": self.level,
                "wpm": self.wpm, "snr": self.snr, "hz": self.hz, "rst": self.rst, "confidence": self.confidence})
         .to_string()
     }
@@ -243,7 +250,7 @@ mod tests {
             .collect()
     }
 
-    fn receive(pcm: &[f32], lock: Option<f32>) -> (Vec<TimedToken>, usize) {
+    fn receive(pcm: &[f32], lock: Option<f32>) -> (Vec<Token>, usize) {
         let mut r = Receiver::new(RATE as u32).unwrap();
         r.lock(lock, 120.0);
         let (mut tokens, mut rows) = (Vec::new(), 0);
@@ -257,7 +264,7 @@ mod tests {
         (tokens, rows)
     }
 
-    fn text(tokens: &[TimedToken]) -> String {
+    fn text(tokens: &[Token]) -> String {
         tokens.iter().map(|t| t.0.as_str()).collect::<String>().trim().to_string()
     }
 
@@ -289,6 +296,25 @@ mod tests {
         key(&mut pcm, TEST, 6.3, 850.0, 0.2, false);
         assert_eq!(text(&receive(&pcm, Some(550.0)).0), "CQ DE AI7XP");
         assert_eq!(text(&receive(&pcm, Some(850.0)).0), "TEST TEST TEST");
+    }
+
+    #[test]
+    fn two_stations_in_turn_are_told_apart() {
+        // one of them 12 dB louder, as one's own sidetone may be
+        for (a, b) in [(0.2, 0.2), (0.4, 0.1), (0.1, 0.4)] {
+            let mut pcm = static_noise(50.0, 0.02);
+            key(&mut pcm, CQ, 3.0, 500.0, a, false);
+            key(&mut pcm, TEST, 13.5, 720.0, b, false);
+            key(&mut pcm, CQ, 24.0, 500.0, a, false);
+            key(&mut pcm, TEST, 34.5, 720.0, b, false);
+            let (tokens, _) = receive(&pcm, None);
+            let of = |hz: f32| {
+                let its = tokens.iter().filter(|t| t.2.is_some_and(|p| (p - hz).abs() < 20.0));
+                its.map(|t| t.0.as_str()).collect::<String>()
+            };
+            println!("{a} {b}: {}", text(&tokens));
+            assert_eq!((of(500.0).as_str(), of(720.0).as_str()), ("CQDEAI7XPCQDEAI7XP", "TESTTESTTESTTESTTESTTEST"), "{a} {b}");
+        }
     }
 
     #[test]

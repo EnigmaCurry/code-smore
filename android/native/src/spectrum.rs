@@ -43,6 +43,8 @@ pub struct Spectrum {
     recent: VecDeque<Option<f32>>,
     /// When there was a signal, in seconds: from, to.
     spans: VecDeque<(f64, f64)>,
+    /// The pitch of each row of the last minute that had one, and when, in seconds.
+    pitches: VecDeque<(f64, f32)>,
     /// When there was something at the locked pitch, in seconds.
     heard: VecDeque<f64>,
     /// Waterfall rows not yet taken, `COLUMNS` bytes each, oldest first.
@@ -62,6 +64,7 @@ impl Spectrum {
             recent: VecDeque::new(),
             spans: VecDeque::new(),
             heard: VecDeque::new(),
+            pitches: VecDeque::new(),
             waterfall: Vec::new(),
             level: -100.0,
         }
@@ -103,6 +106,12 @@ impl Spectrum {
             }
         }
         let pitch = if self.level > SILENCE { pitch(power, lock) } else { None };
+        if let Some(hz) = pitch {
+            self.pitches.push_back((now - SIZE as f64 / 2.0 / SR as f64, hz));
+            while self.pitches.front().is_some_and(|p| now - p.0 > 60.0) {
+                self.pitches.pop_front();
+            }
+        }
         self.recent.push_back(pitch);
         if self.recent.len() > 20 {
             self.recent.pop_front();
@@ -120,10 +129,6 @@ impl Spectrum {
         }
     }
 
-    fn now(&self) -> f64 {
-        self.rows as f64 * HOP as f64 / SR as f64
-    }
-
     /// Was there a signal about when this was heard?
     pub fn near(&self, at: f64) -> bool {
         self.spans.iter().any(|s| at >= s.0 - NEAR && at <= s.1 + NEAR)
@@ -133,6 +138,17 @@ impl Spectrum {
     /// beside it get through the filter, and look like dits.
     pub fn keyed(&self, at: f64) -> bool {
         self.heard.iter().any(|t| (at - 0.2..at + 0.4).contains(t))
+    }
+
+    /// The pitch of the sound between these times, if there was a tone.
+    pub fn pitch(&self, from: f64, to: f64) -> Option<f32> {
+        let mut heard: Vec<f32> = self.pitches.iter().filter(|p| (from..to).contains(&p.0)).map(|p| p.1).collect();
+        heard.sort_by(f32::total_cmp);
+        heard.get(heard.len() / 2).copied()
+    }
+
+    pub fn now(&self) -> f64 {
+        self.rows as f64 * HOP as f64 / SR as f64
     }
 
     pub fn signal(&self) -> bool {

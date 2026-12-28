@@ -301,8 +301,11 @@ class Session(private val app: Application) {
             val was = transcript
             val now = was.add(copy, offset, epoch, run)
             transcript = now
-            if (copy.end && now.messages.isNotEmpty() && (was.open || now.messages.last().id != was.messages.lastOrNull()?.id)) complete(now.messages.last())
-            else if (now.open && copy.tokens.isNotEmpty()) saveOpen(now.messages.last())
+            // those that were open, or are new, and are not open any more
+            val open = if (now.open) now.messages.last() else null
+            val before = was.messages.lastOrNull()?.id ?: 0
+            for (m in now.messages) if (m !== open && (m.id > before || was.open && m.id == before)) complete(m)
+            if (open != null && copy.tokens.isNotEmpty()) saveOpen(open)
         }
     }
 

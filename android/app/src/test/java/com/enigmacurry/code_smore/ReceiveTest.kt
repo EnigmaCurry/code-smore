@@ -29,6 +29,23 @@ class ReceiveTest {
         assertEquals(listOf("DE K", "EE"), t.messages.map { it.text })
     }
 
+    @Test fun `two stations are in two lanes`() {
+        fun say(at: Double, vararg s: Pair<String, Float?>, end: Boolean = false, pitch: Float? = null) =
+            Copy(s.mapIndexed { i, t -> Token(t.first, at + i * .3, t.second) }, "X", end, true, -20f, Telemetry(), pitch)
+        var t = Transcript()
+        fun add(c: Copy) { t = t.add(c, 0.0, 0, 1) }
+        add(say(1.0, "K" to 550f, " " to null, "E" to 556f, "E" to 700f, "E" to 550f, pitch = 600f))     // one crackle
+        assertEquals(listOf("K EEE"), t.messages.map { it.text })
+        assertEquals(1, t.guessLane)
+        assertFalse(t.guessGoesOn)
+        add(say(5.0, "R" to 600f, "R" to 600f, " " to null, "T" to null, pitch = 600f))
+        assertTrue(t.guessGoesOn)
+        add(say(9.0, "S" to 553f, end = true))
+        add(say(20.0, "U" to 604f, "V" to 550f, "W" to 550f))
+        assertEquals(listOf("K EEE" to 0, "RR T" to 1, "S" to 0, "U" to 1, "VW" to 0), t.messages.map { it.text to it.lane })
+        assertEquals(t.messages, t.messages.map { Message.parse(org.json.JSONObject(it.toJson().toString())) })
+    }
+
     @Test fun `prosigns are words of their own`() {
         val t = Transcript().add(copy("K" to 1.0, "1" to 1.5, "A" to 2.0, "<SK>" to 2.5, "E" to 3.5, "E" to 3.6), 0.0, 0, 1)
         assertEquals("K1A <SK> EE", t.messages.single().text)
@@ -40,10 +57,10 @@ class ReceiveTest {
     }
 
     @Test fun `what the decoder says`() {
-        val c = Copy.parse("""{"tokens":[["C",1.25],["<BK>",2.5]],"guess":"Q","end":false,"signal":true,"level":-20.5,"wpm":18,"snr":20.6,"hz":649.7,"rst":"579","confidence":0.956}""")
-        assertEquals(listOf(Token("C", 1.25), Token("<BK>", 2.5)), c.tokens)
+        val c = Copy.parse("""{"tokens":[["C",1.25,656.25],["<BK>",2.5,null]],"guess":"Q","pitch":650.0,"end":false,"signal":true,"level":-20.5,"wpm":18,"snr":20.6,"hz":649.7,"rst":"579","confidence":0.956}""")
+        assertEquals(listOf(Token("C", 1.25, 656.25f), Token("<BK>", 2.5)), c.tokens)
         assertEquals(Telemetry(18, 21, 650, "579", 96), c.telemetry)
-        val quiet = Copy.parse("""{"tokens":[],"guess":"","end":true,"signal":false,"level":-100.0,"wpm":null,"snr":null,"hz":null,"rst":null,"confidence":null}""")
+        val quiet = Copy.parse("""{"tokens":[],"guess":"","pitch":null,"end":true,"signal":false,"level":-100.0,"wpm":null,"snr":null,"hz":null,"rst":null,"confidence":null}""")
         assertEquals(Telemetry(), quiet.telemetry)
     }
 

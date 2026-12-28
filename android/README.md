@@ -11,6 +11,9 @@ decoded on the phone; the app has no network permission.
 - **Live telemetry**: speed, SNR, estimated RST and the decoder's confidence.
 - **Live copy**: callsigns in cyan. The dim text at the end may still change;
   it settles after three to five seconds.
+- **Two lanes**: when two stations take turns at different pitches (30 Hz apart or
+  more), each has its own side and color, with its pitch, as in a chat. With a lock
+  only the one is copied.
 - **Touch to replay**: tap a word to hear it as it was received, while
   decoding goes on. The last hour of sound is there.
 - **Bookmarks**: keep a transmission with its sound, for later. Under History,

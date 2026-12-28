@@ -213,6 +213,7 @@ private fun LiveCopy(session: Session, toggle: () -> Unit, modifier: Modifier) {
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     val list = rememberLazyListState()
+    val lanes = copy.messages.any { it.lane != 0 }
     var follow by remember { mutableStateOf(true) }
     // the newest stays in sight, unless one has scrolled back
     LaunchedEffect(list.isScrollInProgress) { if (!list.isScrollInProgress) follow = !list.canScrollForward }
@@ -223,7 +224,7 @@ private fun LiveCopy(session: Session, toggle: () -> Unit, modifier: Modifier) {
             val chosen = session.clip?.message?.takeIf { c -> copy.messages.any { it.id == c.id } }?.let { c -> copy.messages.first { it.id == c.id } } ?: copy.messages.lastOrNull()
             if (copy.messages.isNotEmpty()) TextButton({ session.clearCopy() }) { Text("Clear", color = DIM) }
             IconButton({
-                val text = copy.messages.joinToString("\n") { "${CLOCK.format(Date(it.id))}  ${it.text}" }
+                val text = copy.messages.joinToString("\n") { CLOCK.format(Date(it.id)) + (if (lanes && it.pitch != null) "  ${it.pitch.roundToInt()} Hz" else "") + "  " + it.text }
                 scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("CW", text))) }
             }, enabled = copy.messages.isNotEmpty()) { Icon(Icons.copy, "Copy the text") }
             IconButton({ chosen?.let(session::toggleBookmark) }, enabled = chosen != null) {
@@ -247,16 +248,21 @@ private fun LiveCopy(session: Session, toggle: () -> Unit, modifier: Modifier) {
         LazyColumn(Modifier.fillMaxSize(), list, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             items(copy.messages, key = { it.id }) { m ->
                 val open = copy.open && m === copy.messages.last()
-                Column {
+                Lane(m.lane, lanes) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(CLOCK.format(Date(m.id)), color = DIM, fontFamily = FontFamily.Monospace, fontSize = 14.sp)
+                        if (lanes && m.pitch != null) Text("${m.pitch.roundToInt()} Hz", Modifier.padding(start = 10.dp), color = laneColor(m.lane).copy(alpha = .7f), fontSize = 13.sp)
                         if (session.isBookmarked(m)) Icon(Icons.bookmarked, "Bookmarked", Modifier.padding(start = 8.dp).size(14.dp), tint = AMBER)
                     }
-                    Words(session, m, session.textSize, if (open) copy.guess else null, copy.spaced)
+                    Words(session, m, session.textSize, if (open) (if (copy.guessGoesOn) copy.guess else "") else null, copy.spaced, cursor = copy.guessGoesOn)
                 }
             }
             // what may still change, before there is anything that will not; and something to scroll down to
-            item { if (!copy.open && copy.guess.isNotBlank()) Text(AnnotatedString(copy.guess.trim()) + cursor, color = GREEN.copy(alpha = .5f), fontFamily = FontFamily.Monospace, fontSize = session.textSize.sp) else Spacer(Modifier.height(1.dp)) }
+            item {
+                if (!copy.guessGoesOn && copy.guess.isNotBlank()) Lane(copy.guessLane, lanes || copy.guessLane != 0) {
+                    Text(AnnotatedString(copy.guess.trim()) + cursor, color = laneColor(copy.guessLane).copy(alpha = .5f), fontFamily = FontFamily.Monospace, fontSize = session.textSize.sp)
+                } else Spacer(Modifier.height(1.dp))
+            }
         }
     }
 }
@@ -265,11 +271,25 @@ private fun LiveCopy(session: Session, toggle: () -> Unit, modifier: Modifier) {
 val cursor = AnnotatedString("\u00a0", SpanStyle(background = GREEN))
 val CLOCK = SimpleDateFormat("HH:mm:ss", Locale.US)
 
+fun laneColor(lane: Int) = if (lane == 0) GREEN else PEACH
+
+/** The two stations of a contact apart, as in a chat. [on]: there are two. */
+@Composable
+private fun Lane(lane: Int, on: Boolean, content: @Composable ColumnScope.() -> Unit) {
+    if (!on) return Column(content = content)
+    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(start = if (lane == 0) 0.dp else 36.dp, end = if (lane == 0) 36.dp else 0.dp)) {
+        Box(Modifier.fillMaxHeight().width(3.dp).background(laneColor(lane).copy(alpha = .6f), RoundedCornerShape(2.dp)))
+        Column(Modifier.weight(1f).padding(start = 8.dp), content = content)
+    }
+}
+
 /** Tap one to hear it. [guess]: what may come next, dim, if this message is still being received. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun Words(session: Session, m: Message, size: Int, guess: String? = null, spaced: Boolean = false) {
-    val dim = SpanStyle(color = GREEN.copy(alpha = .5f))
+fun Words(session: Session, m: Message, size: Int, guess: String? = null, spaced: Boolean = false, cursor: Boolean = true) {
+    val end = if (cursor) com.enigmacurry.code_smore.cursor else AnnotatedString("")
+    val color = laneColor(m.lane)
+    val dim = SpanStyle(color = color.copy(alpha = .5f))
     // the guess may go on with the last word, or begin a new one
     val joined = if (guess == null || spaced || guess.startsWith(" ")) "" else guess.substringBefore(' ')
     val rest = guess?.drop(joined.length)?.trim() ?: ""
@@ -281,15 +301,15 @@ fun Words(session: Session, m: Message, size: Int, guess: String? = null, spaced
                     append(w.text)
                     if (i == m.words.lastIndex) {
                         withStyle(dim) { append(joined) }
-                        if (guess != null && rest.isEmpty()) append(cursor)
+                        if (guess != null && rest.isEmpty()) append(end)
                     }
                 },
                 Modifier.clip(RoundedCornerShape(6.dp)).background(if (chosen) CYAN.copy(alpha = .25f) else Color.Transparent)
                     .clickable { session.replay(m, w) }.padding(horizontal = (size * .3f).dp, vertical = 2.dp),
-                color = if (w.isCall) CYAN else GREEN, fontFamily = FontFamily.Monospace, fontSize = size.sp,
+                color = if (w.isCall) CYAN else color, fontFamily = FontFamily.Monospace, fontSize = size.sp,
             )
         }
-        if (rest.isNotEmpty()) Text(AnnotatedString(rest) + cursor, Modifier.padding(horizontal = (size * .3f).dp, vertical = 2.dp), color = dim.color, fontFamily = FontFamily.Monospace, fontSize = size.sp)
+        if (rest.isNotEmpty()) Text(AnnotatedString(rest) + end, Modifier.padding(horizontal = (size * .3f).dp, vertical = 2.dp), color = dim.color, fontFamily = FontFamily.Monospace, fontSize = size.sp)
     }
 }
 

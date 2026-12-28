@@ -35,6 +35,8 @@ val BACK = Color(0xFF0B0C0E)
 val PANEL = Color(0xFF15181B)
 val LINE = Color(0xFF34383C)
 val GREEN = Color(0xFF90F5B0)
+/** The other station of a contact. */
+val PEACH = Color(0xFFFFC59A)
 val CYAN = Color(0xFF22E5F5)
 val AMBER = Color(0xFFFFB31A)
 val DIM = Color(0xFF9AA0A6)

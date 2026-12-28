@@ -21,25 +21,29 @@ object Decoder {
     @JvmStatic external fun close(handle: Long): String
 }
 
-/** A character, or a space, and when it was keyed: seconds since the decoder was opened. */
-data class Token(val text: String, val at: Double)
+/** A character, or a space, and when it was keyed: seconds since the decoder was opened; and its pitch, if known. */
+data class Token(val text: String, val at: Double, val hz: Float? = null)
 
 /** What the signal is like, as far as known. */
 data class Telemetry(val wpm: Int? = null, val snr: Int? = null, val hz: Int? = null, val rst: String? = null, val confidence: Int? = null)
 
 /** What one piece of sound brought. */
-data class Copy(val tokens: List<Token>, val guess: String, val end: Boolean, val signal: Boolean, val level: Float, val telemetry: Telemetry) {
+data class Copy(val tokens: List<Token>, val guess: String, val end: Boolean, val signal: Boolean, val level: Float, val telemetry: Telemetry,
+    /** Of the [guess]. */
+    val pitch: Float? = null,
+) {
     companion object {
         fun parse(json: String): Copy = JSONObject(json).run {
             fun number(name: String) = if (isNull(name)) null else getDouble(name)
             val t = getJSONArray("tokens")
             Copy(
-                List(t.length()) { i -> t.getJSONArray(i).let { Token(it.getString(0), it.getDouble(1)) } },
+                List(t.length()) { i -> t.getJSONArray(i).let { Token(it.getString(0), it.getDouble(1), if (it.isNull(2)) null else it.getDouble(2).toFloat()) } },
                 getString("guess"), getBoolean("end"), getBoolean("signal"), getDouble("level").toFloat(),
                 Telemetry(
                     number("wpm")?.toInt(), number("snr")?.let { Math.round(it).toInt() }, number("hz")?.let { Math.round(it).toInt() },
                     if (isNull("rst")) null else getString("rst"), number("confidence")?.let { Math.round(it * 100).toInt() },
                 ),
+                number("pitch")?.toFloat(),
             )
         }
     }

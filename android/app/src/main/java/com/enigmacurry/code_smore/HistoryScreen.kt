@@ -40,7 +40,7 @@ fun HistoryScreen(session: Session) {
                         val t = m.telemetry
                         Column(Modifier.weight(1f)) {
                             Text(DAY.format(Date(m.id)), color = DIM, fontSize = 13.sp)
-                            Text(listOfNotNull(t.hz?.let { "$it Hz" }, t.wpm?.let { "$it WPM" }, t.rst?.let { "RST $it" }).joinToString("  "), color = DIM, fontSize = 12.sp)
+                            Text(listOfNotNull((m.pitch?.let(Math::round) ?: t.hz)?.let { "$it Hz" }, t.wpm?.let { "$it WPM" }, t.rst?.let { "RST $it" }).joinToString("  "), color = DIM, fontSize = 12.sp)
                         }
                         if (session.hasSound(m)) IconButton({ session.replay(m) }) { Icon(Icons.play, "Play all of it", tint = GREEN) }
                         if (session.hasSound(m)) IconButton({ session.toggleBookmark(m) }) {

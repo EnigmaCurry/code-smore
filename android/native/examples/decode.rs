@@ -14,6 +14,9 @@ fn main() {
         let (start, mut text) = (std::time::Instant::now(), String::new());
         for piece in pcm.chunks(spec.sample_rate as usize / 10) {
             let c = r.push(piece);
+            if std::env::var("PITCH").is_ok() {
+                c.tokens.iter().for_each(|t| print!("{}{} ", t.0, t.2.map_or("?".into(), |p| format!("{p:.0}"))));
+            }
             text += &c.text();
             if c.end && !text.ends_with('\n') && !text.is_empty() {
                 text.push('\n');

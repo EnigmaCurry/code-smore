@@ -25,12 +25,13 @@ fun SmallScreen(session: Session) = BoxWithConstraints(Modifier.fillMaxSize().pa
             if (i > 0) append("\n")
             for ((k, w) in m.words.takeLast(40).withIndex()) {
                 if (k > 0) append(" ")
-                withStyle(SpanStyle(if (w.isCall) CYAN else GREEN)) { append(w.text) }
+                withStyle(SpanStyle(if (w.isCall) CYAN else laneColor(m.lane))) { append(w.text) }
             }
         }
         if (copy.guess.isNotBlank()) {
-            if (!copy.open && copy.messages.isNotEmpty()) append("\n") else if (copy.spaced) append(" ")
-            withStyle(SpanStyle(GREEN.copy(alpha = .5f))) { append(if (copy.open) copy.guess else copy.guess.trim()) }
+            val goesOn = copy.guessGoesOn
+            if (!goesOn && copy.messages.isNotEmpty()) append("\n") else if (copy.spaced) append(" ")
+            withStyle(SpanStyle(laneColor(copy.guessLane).copy(alpha = .5f))) { append(if (goesOn) copy.guess else copy.guess.trim()) }
         }
         if (!session.live) withStyle(SpanStyle(AMBER)) { append(if (length > 0) "\nStopped" else "Stopped") }
         else if (length == 0) withStyle(SpanStyle(DIM)) { append("Listening…") }
