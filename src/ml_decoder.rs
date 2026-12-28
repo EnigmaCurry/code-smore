@@ -1613,6 +1613,12 @@ pub struct StreamingCwDecoder {
     frame_at: f64,
     /// Committed tokens not released yet: a prosign may still replace them.
     held: Vec<TimedToken>,
+    /// Start times (seconds) of non-space tokens dropped by `min_confidence`
+    /// in the commit path, kept until released past `upto`.  Out-of-vocabulary
+    /// prosigns (`<KN>`, `<BK>`, `<SK>`, `<AS>`) legitimately draw low-confidence
+    /// guesses from a well-calibrated model; recording their times lets
+    /// `release()` confirm the model heard something inside a prosign's span.
+    dropped_times: Vec<f64>,
     /// Released by the last push (or flush).
     released: Vec<TimedToken>,
     /// Sample where the last prosign ended: it is not found again.
@@ -1710,6 +1716,7 @@ impl StreamingCwDecoder {
             committed_text: String::new(),
             frame_at: 0.0,
             held: Vec::new(),
+            dropped_times: Vec::new(),
             released: Vec::new(),
             prosign_end: 0,
             preview_text: String::new(),
@@ -1863,8 +1870,12 @@ impl StreamingCwDecoder {
                     confidence: conf,
                     blank_before_s: o.blank_before_s,
                 });
+            } else if o.index != 1 {
+                // Record non-space tokens dropped by `min_confidence` so
+                // `release()` still recognizes that the model heard an
+                // out-of-vocabulary prosign here.
+                self.dropped_times.push(o.at);
             }
-            // else: drop the low-confidence token (treat as blank).
         }
 
         // Start the new run (space, token 1, is a non-blank run too).
@@ -2104,6 +2115,8 @@ impl StreamingCwDecoder {
                     confidence: conf,
                     blank_before_s: o.blank_before_s,
                 });
+            } else if o.index != 1 {
+                self.dropped_times.push(o.at);
             }
         }
         new_text.push_str(&self.resolve_pending());
@@ -2130,7 +2143,7 @@ impl StreamingCwDecoder {
     fn release(&mut self, all: bool) -> String {
         let sr = SR as f64;
         let mut upto = f64::INFINITY; // tokens before this are certain
-        if self.cfg.prosigns && !self.held.is_empty() {
+        if self.cfg.prosigns && (!self.held.is_empty() || !self.dropped_times.is_empty()) {
             // Decoded up to here: a token still open belongs to an earlier time.
             let mut decoded = self.committed_sample as f64 / sr;
             for at in [self.pending.as_ref().map(|p| p.at), self.open.as_ref().map(|o| o.at)] {
@@ -2139,7 +2152,14 @@ impl StreamingCwDecoder {
             if all {
                 decoded = f64::INFINITY;
             }
-            let first = (self.held[0].1 * sr) as usize;
+            let first_s = self
+                .held
+                .first()
+                .map(|t| t.1)
+                .into_iter()
+                .chain(self.dropped_times.first().copied())
+                .fold(f64::INFINITY, f64::min);
+            let first = (first_s * sr) as usize;
             let from = first.saturating_sub(SR as usize).max(self.base);
             let search = crate::prosign::find(&self.buf[(from - self.base).min(self.buf.len())..]);
             if let Some(start) = search.unfinished {
@@ -2160,10 +2180,16 @@ impl StreamingCwDecoder {
                     break;
                 }
                 // What the model wrote goes, but for a space before or after it.
+                // A non-space token dropped by `min_confidence` inside `[a, b]`
+                // also counts as heard: out-of-vocabulary prosigns (`<KN>`,
+                // `<BK>`, `<SK>`, `<AS>`) legitimately draw low-confidence
+                // guesses from a well-calibrated model.
                 let middle = (a + b) / 2.0;
                 let i = self.held.iter().position(|t| t.1 >= a).unwrap_or(self.held.len());
                 let j = i + self.held[i..].iter().take_while(|t| t.1 <= b).count();
-                if self.held[i..j].iter().all(|t| t.0 == " ") {
+                let heard = !self.held[i..j].iter().all(|t| t.0 == " ")
+                    || self.dropped_times.iter().any(|&t| t >= a && t <= b);
+                if !heard {
                     continue; // the model heard nothing there
                 }
                 let inside: Vec<TimedToken> = self.held.drain(i..j).collect();
@@ -2181,6 +2207,7 @@ impl StreamingCwDecoder {
         }
         let n = self.held.iter().position(|t| t.1 >= upto).unwrap_or(self.held.len());
         self.released.extend(self.held.drain(..n));
+        self.dropped_times.retain(|&t| t >= upto);
         let text: String = self.released.iter().map(|t| t.0.as_str()).collect();
         self.committed_text.push_str(&text);
         text
@@ -2246,6 +2273,7 @@ impl StreamingCwDecoder {
         self.committed_text.clear();
         self.frame_at = 0.0;
         self.held.clear();
+        self.dropped_times.clear();
         self.released.clear();
         self.prosign_end = 0;
         self.preview_text.clear();

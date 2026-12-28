@@ -1,6 +1,6 @@
 //! End-to-end evaluation of the embedded (compiled-in) ML CW decoder.
 //!
-//! * The embedded Blackwell Run-4 `smore_cw_v1.bin` model (f16, 46-class vocab
+//! * The embedded Blackwell Run-5c (`v5c_best`) `smore_cw_v1.bin` model (f16, 46-class vocab
 //!   including the Brass Knuckle Gang proper Roger `"R~"` token, 3200 Hz) loads
 //!   without any external file.
 //! * Pure silence / low-amplitude / white noise / narrowband CW-filter noise
@@ -200,7 +200,7 @@ fn silence_and_noise_cases() -> Vec<(&'static str, Vec<f32>)> {
 
     // 250 Hz narrowband CW-filter noise: a Butterworth bandpass (centred at
     // 700 Hz, 250 Hz wide) of white noise, normalised to a fixed RMS.  This is
-    // the IC-705 "250 Hz" DSP CW-filter hump the v4 model was trained to reject.
+    // the IC-705 "250 Hz" DSP CW-filter hump the Run-5c (`v5c_best`) model is trained to reject.
     let mut bp = code_smore::filter::BandpassFilter::new(2, 700.0, 250.0, SR as f64).unwrap();
     let white_f64: Vec<f64> = (0..n).map(|_| next_noise() as f64).collect();
     let narrow: Vec<f32> = bp

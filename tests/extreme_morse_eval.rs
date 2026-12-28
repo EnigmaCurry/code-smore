@@ -620,8 +620,9 @@ fn streaming_and_envelope_cases() -> Vec<Case> {
             Synth { noise, ..base },
         ));
     }
-    // 1.5 s and 6.0 s put the message where the streaming decoder reads it as
-    // `EEEEOT IIII MMMM` and `HOTTT IIII MMMM`.
+    // 1.5 s and 6.0 s put the message near a 3.6 s commit-grid boundary (the
+    // v4 model read them as `EEEEOT IIII MMMM` and `HOTTT IIII MMMM`; v5c_best
+    // decodes 1.5 s exact and drops one space at 6.0 s).
     for lead_s in [0.0, 1.0, 1.5, 3.0, 5.0, 6.0] {
         cases.push(Case::new(
             format!("lead/{lead_s}s"),
@@ -783,8 +784,8 @@ fn print_table(title: &str, outcomes: &[Outcome], status: impl Fn(&Outcome) -> S
 // Tier 1 baselines
 // --------------------------------------------------------------------------- //
 
-/// A decode the v4 model gets wrong today: the case, the decode, and the
-/// highest character error rate Tier 1 accepts for it.
+/// A decode the Blackwell Run-5c (`v5c_best`) model gets wrong today: the case,
+/// the decode, and the highest character error rate Tier 1 accepts for it.
 struct Baseline {
     case: &'static str,
     mode: Mode,
@@ -807,16 +808,16 @@ const fn baseline(case: &'static str, mode: Mode, measured_cer: f64) -> Baseline
 /// in `--release` and what was decoded.  A case and mode not listed here must
 /// decode exactly.
 const BASELINES: &[Baseline] = &[
-    // Minimal pairs.  The space around a one-character word is dropped, and a
-    // message of dahs alone is read at a third of its speed (`TT` as `I`).
-    // "ET A A ET" decoded as "ETAAET"
-    baseline("trap/ET-vs-A", Mode::Offline, 0.3333),
-    // "ET A A ET" decoded as "ETAAET"
-    baseline("trap/ET-vs-A", Mode::Streaming, 0.3333),
-    // "TE N N TE" decoded as "TENNTE"
-    baseline("trap/TE-vs-N", Mode::Offline, 0.3333),
-    // "TE N N TE" decoded as "TENNTE"
-    baseline("trap/TE-vs-N", Mode::Streaming, 0.3333),
+    // Minimal pairs.  The space around a one-character word is often dropped,
+    // and a message of dahs alone is read at a third of its speed (`TT` as `I`).
+    // "ET A A ET" decoded as "ET AAET"
+    baseline("trap/ET-vs-A", Mode::Offline, 0.2222),
+    // "ET A A ET" decoded as "ET AAET"
+    baseline("trap/ET-vs-A", Mode::Streaming, 0.2222),
+    // "TE N N TE" decoded as "TE NNTE"
+    baseline("trap/TE-vs-N", Mode::Offline, 0.2222),
+    // "TE N N TE" decoded as "TE NNTE"
+    baseline("trap/TE-vs-N", Mode::Streaming, 0.2222),
     // "EE I I EE" decoded as "EE IIEE"
     baseline("trap/EE-vs-I", Mode::Offline, 0.2222),
     // "EE I I EE" decoded as "EE IIEE"
@@ -825,68 +826,56 @@ const BASELINES: &[Baseline] = &[
     baseline("trap/TT-vs-M", Mode::Offline, 1.0000),
     // "TT M M TT" decoded as "IIII"
     baseline("trap/TT-vs-M", Mode::Streaming, 1.0000),
-    // "TTT O O TTT" decoded as "MOOS"
+    // "TTT O O TTT" decoded as "ST SSS"
     baseline("trap/TTT-vs-O", Mode::Offline, 0.8182),
-    // "TTT O O TTT" decoded as "OOTT"
-    baseline("trap/TTT-vs-O", Mode::Streaming, 0.6364),
-    // "EI S S EI" decoded as "EI SS EI"
-    baseline("trap/EI-vs-S", Mode::Offline, 0.1111),
-    // "EI S S EI" decoded as "EI SS EI"
-    baseline("trap/EI-vs-S", Mode::Streaming, 0.1111),
-    // "TM O O TM" decoded as "TMOOO"
-    baseline("trap/TM-vs-O", Mode::Offline, 0.5556),
-    // "TM O O TM" decoded as "TMOOTM"
-    baseline("trap/TM-vs-O", Mode::Streaming, 0.3333),
-    // "MT O O MT" decoded as "MTOOMT"
-    baseline("trap/MT-vs-O", Mode::Offline, 0.3333),
-    // "MT O O MT" decoded as "MTOOMT"
-    baseline("trap/MT-vs-O", Mode::Streaming, 0.3333),
+    // "TTT O O TTT" decoded as "SOS TTT"
+    baseline("trap/TTT-vs-O", Mode::Streaming, 0.5455),
+    // "TM O O TM" decoded as "TM OOTM"
+    baseline("trap/TM-vs-O", Mode::Offline, 0.2222),
+    // "TM O O TM" decoded as "TM OO TM"
+    baseline("trap/TM-vs-O", Mode::Streaming, 0.1111),
+    // "MT O O MT" decoded as "MT OO MT"
+    baseline("trap/MT-vs-O", Mode::Offline, 0.1111),
+    // "MT O O MT" decoded as "MT OO MT"
+    baseline("trap/MT-vs-O", Mode::Streaming, 0.1111),
     // Ladders: the spaces around one-character words again, and `ETETET`.
     // "E I S H 5" decoded as "EISH5"
     baseline("ladder/E-I-S-H-5", Mode::Offline, 0.4444),
     // "E I S H 5" decoded as "EISH5"
     baseline("ladder/E-I-S-H-5", Mode::Streaming, 0.4444),
-    // "5 H S I E" decoded as "5HSIE"
-    baseline("ladder/5-H-S-I-E", Mode::Offline, 0.4444),
-    // "5 H S I E" decoded as "5HSIE"
-    baseline("ladder/5-H-S-I-E", Mode::Streaming, 0.4444),
+    // "5 H S I E" decoded as "5 HSIE"
+    baseline("ladder/5-H-S-I-E", Mode::Offline, 0.3333),
+    // "5 H S I E" decoded as "5 HSIE"
+    baseline("ladder/5-H-S-I-E", Mode::Streaming, 0.3333),
     // "T M O 0" decoded as "TMO0"
     baseline("ladder/T-M-O-0", Mode::Offline, 0.4286),
     // "T M O 0" decoded as "TMO0"
     baseline("ladder/T-M-O-0", Mode::Streaming, 0.4286),
-    // "0 O M T" decoded as "0OMT"
-    baseline("ladder/0-O-M-T", Mode::Offline, 0.4286),
+    // "0 O M T" decoded as "0OM T"
+    baseline("ladder/0-O-M-T", Mode::Offline, 0.2857),
     // "0 O M T" decoded as "0OMT"
     baseline("ladder/0-O-M-T", Mode::Streaming, 0.4286),
-    // "ETETET" decoded as "EET"
-    baseline("ladder/ETETET", Mode::Offline, 0.5000),
-    // "ETETET" decoded as "EET"
-    baseline("ladder/ETETET", Mode::Streaming, 0.5000),
+    // "ETETET" decoded as "E"
+    baseline("ladder/ETETET", Mode::Offline, 0.8333),
+    // "ETETET" decoded as "E"
+    baseline("ladder/ETETET", Mode::Streaming, 0.8333),
     // Sweeps.  The streaming misses depend on where the message falls against
     // the 3.6 s commit grid: the two windows that meet inside a run read it
     // differently, and the splice takes part of each.
-    // "EEEE TTTT IIII MMMM EEEE TTTT IIII MMMM" decoded as "EEEE TTTT IIII MMMM EEEETTT IIII MMMM"
-    baseline("bursts/2x-gap2s", Mode::Streaming, 0.0513),
     // "EEEE TTTT IIII MMMM EEEE TTTT IIII MMMM" decoded as "EEEE TTTT IIII MMMMEEEE TTTT IIII MMMM"
     baseline("bursts/2x-gap4s", Mode::Streaming, 0.0256),
-    // "EEEE TTTT IIII MMMM EEEE TTTT IIII MMMM" decoded as "EEEE TTTT IIII MMMMEEEE TTTT IIII MMMM"
-    baseline("bursts/2x-gap6s", Mode::Streaming, 0.0256),
-    // "EEEE TTTT IIII MMMM" decoded as "EEEE TT IIII MMMM"
-    baseline("wpm/35", Mode::Offline, 0.1053),
-    // "EEEE TTTT IIII MMMM" decoded as "EEEE TTT IIII MMMM"
-    baseline("wpm/35", Mode::Streaming, 0.0526),
-    // "EEEE TTTT IIII MMMM" decoded as "EEEE EETT IIII MMMM"
-    baseline("farnsworth/25-at-15", Mode::Streaming, 0.1053),
-    // "EEEE TTTT IIII MMMM" decoded as "EEE TTTT IIII MMMM"
-    baseline("lead/0s", Mode::Offline, 0.0526),
-    // "EEEE TTTT IIII MMMM" decoded as "EEE TTTT IIII MMMM"
-    baseline("lead/0s", Mode::Streaming, 0.0526),
-    // "EEEE TTTT IIII MMMM" decoded as "EEEE TT IIII MMMM"
-    baseline("lead/1s", Mode::Streaming, 0.1053),
-    // "EEEE TTTT IIII MMMM" decoded as "EEEEOT IIII MMMM"
-    baseline("lead/1.5s", Mode::Streaming, 0.2105),
-    // "EEEE TTTT IIII MMMM" decoded as "HOTTT IIII MMMM"
-    baseline("lead/6s", Mode::Streaming, 0.3158),
+    // "EEEE TTTT IIII MMMM EEEE TTTT IIII MMMM" decoded as "EEEE TTTT IIII MMMMEEETTTT IIII MMMM"
+    baseline("bursts/2x-gap6s", Mode::Streaming, 0.0769),
+    // "EEEE TTTT IIII MMMM" decoded as "EEEE EEEE IIII MMMM"
+    baseline("farnsworth/20-at-12", Mode::Offline, 0.2105),
+    // "EEEE TTTT IIII MMMM" decoded as "EEEE EEEE II II MMMM"
+    baseline("farnsworth/20-at-12", Mode::Streaming, 0.2632),
+    // "EEEE TTTT IIII MMMM" decoded as "EEEE EEET I III MMM M"
+    baseline("farnsworth/25-at-15", Mode::Offline, 0.2632),
+    // "EEEE TTTT IIII MMMM" decoded as "EEEE EEEE I I II MMMM"
+    baseline("farnsworth/25-at-15", Mode::Streaming, 0.3158),
+    // "EEEE TTTT IIII MMMM" decoded as "EEEETTTT IIII MMMM"
+    baseline("lead/6s", Mode::Streaming, 0.0526),
 ];
 
 fn baseline_for(outcome: &Outcome) -> Option<&'static Baseline> {
@@ -1244,31 +1233,31 @@ fn streaming_and_envelope_sweeps() {
 // --------------------------------------------------------------------------- //
 
 #[test]
-#[ignore = "strict: fails on the known misdecodes of the v4 model"]
+#[ignore = "strict: fails on the known misdecodes of the Run-5c (v5c_best) model"]
 fn strict_repeated_runs() {
     check_strict("strict: repeated runs", repeated_run_cases());
 }
 
 #[test]
-#[ignore = "strict: fails on the known misdecodes of the v4 model"]
+#[ignore = "strict: fails on the known misdecodes of the Run-5c (v5c_best) model"]
 fn strict_merge_traps() {
     check_strict("strict: merge-trap minimal pairs", merge_trap_cases());
 }
 
 #[test]
-#[ignore = "strict: fails on the known misdecodes of the v4 model"]
+#[ignore = "strict: fails on the known misdecodes of the Run-5c (v5c_best) model"]
 fn strict_ladders_and_alternations() {
     check_strict("strict: ladders and alternations", ladder_cases());
 }
 
 #[test]
-#[ignore = "strict: fails on the known misdecodes of the v4 model"]
+#[ignore = "strict: fails on the known misdecodes of the Run-5c (v5c_best) model"]
 fn strict_random_code_groups() {
     check_strict("strict: random code groups", code_group_cases());
 }
 
 #[test]
-#[ignore = "strict: fails on the known misdecodes of the v4 model"]
+#[ignore = "strict: fails on the known misdecodes of the Run-5c (v5c_best) model"]
 fn strict_streaming_and_envelope_sweeps() {
     check_strict(
         "strict: streaming and envelope sweeps",
@@ -1277,7 +1266,7 @@ fn strict_streaming_and_envelope_sweeps() {
 }
 
 #[test]
-#[ignore = "strict: fails on the known misdecodes of the v4 model"]
+#[ignore = "strict: fails on the known misdecodes of the Run-5c (v5c_best) model"]
 fn strict_etim_speed_tone_noise_grid() {
     check_strict(
         "strict: EEEE TTTT IIII MMMM over speed x tone x noise",
@@ -1286,7 +1275,7 @@ fn strict_etim_speed_tone_noise_grid() {
 }
 
 #[test]
-#[ignore = "strict: fails on the known misdecodes of the v4 model"]
+#[ignore = "strict: fails on the known misdecodes of the Run-5c (v5c_best) model"]
 fn strict_etim_window_phase() {
     check_strict(
         "strict: EEEE TTTT IIII MMMM against the commit grid",
