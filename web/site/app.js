@@ -149,24 +149,12 @@ function drawTheme() {
     document.querySelector('meta[name=theme-color]').content = css('--back')
   })
   colors = theme ?? USUAL
-  swatches.forEach((e, i) => { e.style.backgroundColor = colors[i]; e.setAttribute('aria-expanded', i === picking) })
-  $('picker').hidden = picking == null
-  if (picking != null) picker.show(colors[picking])
+  pickers.forEach((p, i) => p.show(colors[i]))
   $('theme-reset').disabled = !theme
 }
 let colors = USUAL
-let picking = null              // which of the two the picker is open for
-const picker = new Picker($('picker'))
-picker.onpick = (color) => session.set('theme', colors.with(picking, color))
-const swatches = [...document.querySelectorAll('.swatch')]
-swatches.forEach((e, i) => {
-  e.onclick = () => {
-    picking = picking === i ? null : i
-    e.closest('label').after($('picker'))
-    draw()
-  }
-})
-$('settings').onclose = () => { picking = null; changed() }
+const pickers = [...document.querySelectorAll('.picker')].map((e) => new Picker(e))
+pickers.forEach((p, i) => { p.onpick = (color) => session.set('theme', colors.with(i, color)) })
 $('theme-random').onclick = () => session.set('theme', random())
 $('theme-reset').onclick = () => session.set('theme', null)
 
