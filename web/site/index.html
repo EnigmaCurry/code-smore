@@ -77,9 +77,10 @@
 </footer>
 <dialog id="settings">
   <h2>Settings</h2>
-  <fieldset data-setting="width"><legend>How much a lock lets through</legend>
+  <fieldset data-setting="width" aria-describedby="width-about"><legend>Width of the lock</legend>
+    <p class="dim" id="width-about">Tap a signal in the waterfall to lock on to it: then only that signal is copied, and this much of the band around it. Narrow keeps out other stations close by. Wide keeps a station that drifts, or that you did not tap exactly.</p>
     <button class="chip" value="80">80 Hz</button><button class="chip" value="120">120 Hz</button><button class="chip" value="200">200 Hz</button></fieldset>
-  <fieldset data-setting="size"><legend>Size of the copy</legend>
+  <fieldset data-setting="size"><legend>Size of the copy text</legend>
     <button class="chip" value="18">Small</button><button class="chip" value="22">Medium</button><button class="chip" value="28">Large</button></fieldset>
   <label><span>Show the dim text, which may still change. Without it, the copy appears a few seconds later</span><input type="checkbox" data-setting="guess"></label>
   <label><span>Keep the screen on while receiving</span><input type="checkbox" data-setting="screenOn"></label>
