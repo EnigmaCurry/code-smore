@@ -46,6 +46,8 @@ export class Session {
   live = false
   /** While it gets the microphone or reads the file. */
   starting = false
+  /** While a recording is opened, until all of it is decoded: what was there before, for if that is cancelled. */
+  opening = null
   /** performance.now() when it began. */
   started = 0
   /** Of a file that is being decoded, 0 to 1; else null. */
@@ -240,30 +242,66 @@ export class Session {
     this.stop()
     if (this.starting) return
     this.dismiss()
+    const opening = this.opening = { id: null, source: this.source, telemetry: this.telemetry }
+    const cancelled = () => this.opening !== opening
     this.starting = true
     this.source = FILE
     this.onchange()
     try {
       const context = new OfflineAudioContext(1, 1, RATE)
-      const sound = await context.decodeAudioData(await file.arrayBuffer()).catch(() => { throw new Error(`The browser cannot read ${file.name} as sound`) })
+      const bytes = await file.arrayBuffer()
+      if (cancelled()) return
+      const sound = await context.decodeAudioData(bytes).catch(() => { throw new Error(`The browser cannot read ${file.name} as sound`) })
+      if (cancelled()) return
       const samples = new Float32Array(sound.length)
       for (let c = 0; c < sound.numberOfChannels; c++) {
         const channel = sound.getChannelData(c)
         for (let i = 0; i < samples.length; i++) samples[i] += channel[i] / sound.numberOfChannels
       }
       const whole = soundOf(samples, RATE)
+      Object.assign(opening, { file: this.file, clip: this.clip, replayed: this.replayed })
       const receiving = this.#begin({ file: file.name })
+      opening.id = receiving.id
       this.player.stop()
       this.file = this.clip = { id: receiving.id, title: file.name, sound: whole, tape: new Tape((from, to) => samplesOf(whole, from, to), null) }
       this.progress = 0
       this.#worker.postMessage({ type: 'open', id: receiving.id, rate: RATE, samples }, [samples.buffer])
-    } catch (e) { this.#say(e.message) } finally {
+    } catch (e) {
+      if (cancelled()) return
+      this.opening = null
       this.starting = false
+      this.#say(e.message)
+    } finally {
+      // else it may be something else that is starting
+      if (!cancelled()) this.starting = false
       this.onchange()
     }
   }
 
+  /** As if the recording had not been opened; but what was bookmarked of it stays. */
+  #cancel() {
+    const { id, source, telemetry, file, clip, replayed } = this.opening
+    this.opening = null
+    this.starting = false
+    this.source = source
+    if (id == null) return this.onchange()              // not read yet
+    const { after, before } = this.#receivings.get(id)
+    this.#worker.postMessage({ type: 'stop', id })
+    this.#receivings.delete(id)
+    if (before) this.transcript = before
+    const gone = this.library.messages.filter((m) => m.id > after && !this.isBookmarked(m)).map((m) => m.id)
+    this.pending.clear()
+    if (this.clip === this.file || this.clip?.message?.id > after) { this.player.stop(); this.clip = clip }
+    this.file = file
+    this.replayed = replayed
+    this.telemetry = telemetry
+    this.waterfall.clear()
+    this.#ended(null)
+    if (gone.length) this.#keep(this.library.deleteAll(gone))
+  }
+
   stop(why = null) {
+    if (this.opening) return this.#cancel()
     if (this.live) this.#worker.postMessage({ type: 'stop', id: this.#receiving.id })
     this.#ended(why)
   }
@@ -271,6 +309,7 @@ export class Session {
   #ended(why) {
     const was = this.#receiving
     this.#receiving = null
+    if (this.opening?.id != null) this.opening = null
     was?.stream?.getTracks().forEach((t) => t.stop())
     was?.context?.close()
     this.live = false
@@ -307,7 +346,8 @@ export class Session {
   #on = {
     copy: ({ id, offset, copy, rows }) => {
       const from = this.#receivings.get(id)
-      if (from) from.row ??= this.waterfall.rows
+      if (!from) return                 // it was cancelled
+      from.row ??= this.waterfall.rows
       if (this.file?.id === id) this.file.tape.offset ??= offset
       this.#take(id, offset, copy)
       this.waterfall.add(rows)
@@ -339,6 +379,7 @@ export class Session {
     const from = this.#receivings.get(id)
     if (!from) return
     const was = this.transcript
+    from.before ??= was
     const now = add(was, copy, { offset, epoch: from.epoch, run: this.#run, after: from.after, file: from.file })
     this.transcript = now
     const row = from.row ?? this.waterfall.rows

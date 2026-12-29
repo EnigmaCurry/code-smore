@@ -74,7 +74,7 @@ const place = (hz) => `${(hz - LOW) / (HIGH - LOW) * 100}%`
 // -- receiving --
 
 function toggle() {
-  if (session.live) session.stop()
+  if (session.live || session.opening) session.stop()
   else if (session.source === FILE) $('file').click()
   else session.start()
 }
@@ -113,11 +113,12 @@ function drawSource() {
   put($('source'), JSON.stringify(names), (e) => e.replaceChildren(...names.map(([value, text]) => el('option', { value, textContent: text }))))
   $('source').value = session.source
   setIcon($('source-icon'), { [DISPLAY]: 'speaker', [FILE]: 'file' }[session.source] ?? 'mic')
-  put($('toggle'), `${session.live}${session.starting}`, (e) => {
-    e.classList.toggle('on', session.live)
-    e.replaceChildren(...session.live ? [el('i'), 'LIVE'] : [icon('play'), 'START'])
-    e.setAttribute('aria-label', session.live ? 'Live: stop receiving' : 'Start receiving')
-    e.disabled = session.starting
+  put($('toggle'), `${session.live}${session.starting}${!!session.opening}`, (e) => {
+    const { opening } = session
+    e.classList.toggle('on', session.live && !opening)
+    e.replaceChildren(...opening ? [icon('close'), 'CANCEL'] : session.live ? [el('i'), 'LIVE'] : [icon('play'), 'START'])
+    e.setAttribute('aria-label', opening ? 'Cancel opening the recording' : session.live ? 'Live: stop receiving' : 'Start receiving')
+    e.disabled = session.starting && !opening
     $('begin').disabled = $('open-file').disabled = session.starting
   })
   $('live').hidden = !session.live
@@ -533,6 +534,7 @@ function drawCopy() {
           : 'Hold the device near a radio, or plug in a sound adapter. Or drop a recording here.')
   $('begin').textContent = session.source === FILE ? 'Choose a recording' : 'Start receiving'
   $('clear').hidden = !last
+  $('clear').disabled = !!session.opening
   $('copy').disabled = !last
   const saved = session.isSaved
   $('save-transcript').disabled = !last || session.saving
