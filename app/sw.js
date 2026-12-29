@@ -3,7 +3,7 @@ const FILES = ['./', 'app.js', 'capture.js', 'code_smore.wasm', 'decoder.js', 'i
   'recording.js', 'replay.js', 'session.js', 'style.css', 'theme.js', 'transcript.js', 'waterfall.js', 'worker.js']
 const CACHE = 'code-smore'
 // web.yml writes the commit here and in index.html. With another one this file is another, which is how a page that is open learns of it
-const VERSION = '6dc70142528f81b7cdf404b77cfff9f09e422e85'
+const VERSION = 'a83031bb5f6269a844fba200f761b89acfe39762'
 // the web server lets browsers keep files for a while without asking: always ask whether they are still the same
 const ASK = { cache: 'no-cache' }
 

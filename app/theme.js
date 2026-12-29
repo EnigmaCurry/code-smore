@@ -1,14 +1,19 @@
-// A color scheme from two colors: the first is that of the copy, the second that of callsigns. The page stays dark, as the
-// waterfall is; what else there is takes a tint of the first, or a hue that is far from both.
+// A color scheme from four colors: the surface that all is on, the copy, callsigns, and the other of two stations.
+// The page is dark or light; what else there is takes a tint of these, or a hue that is far from them. On a light page
+// the waterfall is ink on paper: darker as it gets louder.
 // The colors are made in OKLCH, where the same lightness looks as light in every hue: https://bottosson.github.io/posts/oklab/
 
-/** What style.css and waterfall.js have when no other is chosen. */
-export const USUAL = ['#90f5b0', '#22e5f5']
+/** What style.css and waterfall.js have when no other is chosen: surface, copy, callsigns, the other station. */
+export const USUAL_DARK = ['#0b0c0e', '#90f5b0', '#22e5f5', '#ffc59a']
+/** The same for a light page. */
+export const USUAL_LIGHT = ['#f5f7fa', '#0b6a41', '#0b57b8', '#a4441c']
+export const USUAL = USUAL_DARK
 export const isColor = (c) => typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c)
-export const isTheme = (t) => Array.isArray(t) && t.length === 2 && t.every(isColor)
+/** Four colors; or two, as they were chosen before: copy and callsigns. */
+export const isTheme = (t) => Array.isArray(t) && (t.length === 2 || t.length === 4) && t.every(isColor)
 
 const READABLE = 4.5            // the contrast that WCAG asks of text
-const ALIKE = 0.12              // closer than this, two colors are hard to tell apart in text
+const ALIKE = 0.1               // closer than this, two colors are hard to tell apart in text
 const turn = (h) => (h % 360 + 360) % 360
 
 const linear = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
@@ -56,13 +61,6 @@ export function apart(a, b) {
   return Math.hypot(p.l - q.l, x - u, y - v)
 }
 
-/** This color, or if it is too dark to read on `back`, the same hue just light enough. */
-function readable(color, back) {
-  const { l, c, h } = lch(color)
-  for (let light = l; contrast(color, back) < READABLE && light < 1; light += 0.01) color = hex(Math.min(1, light + 0.01), c, h)
-  return color.toLowerCase()
-}
-
 /** The hue in the middle of the widest gap between these. */
 function between(hues) {
   const sorted = [...hues].sort((a, b) => a - b)
@@ -74,36 +72,155 @@ function between(hues) {
   return turn(at)
 }
 
-/** {css: custom properties of style.css, by name; stops: for Waterfall.recolor} */
-export function scheme([first, second]) {
-  const [a, b] = [lch(first), lch(second)]
-  const tint = Math.min(1, a.c / 0.1)           // a gray has no hue to tint with
-  const shade = (l, c, h = a.h) => hex(l, c * tint, h)
-  const chosen = shade(0.29, 0.045)             // the lightest thing that text is on
+const clamp = (v, low = 0, high = 1) => Math.max(low, Math.min(high, v))
+const isLight = (mode) => mode === 'light'
 
-  const copy = readable(first, chosen)
-  let call = readable(second, chosen)
-  if (apart(copy, call) < ALIKE) {
-    const { l } = lch(copy)
-    call = readable(hex(l > 0.8 ? l - 0.16 : l + 0.16, b.c, b.h), chosen)
+// how light each thing is, for the darkest and the lightest surface of a mode; cap: the most chroma a surface has
+const BANDS = {
+  dark: { deep: [0.08, 0.11], back: [0.14, 0.19], panel: [0.19, 0.24], chosen: [0.27, 0.31], line: [0.33, 0.37], dim: [0.70, 0.74], text: [0.97, 0.99],
+    cap: 0.04, surface: [0.05, 0.25], ink: [0.74, 0.92], warn: 0.28, mark: 0.82, other: 0.84, loud: [0.26, 0.5, 0.72, 0.89, 0.975] },
+  light: { deep: [0.965, 0.985], back: [0.955, 0.98], panel: [0.92, 0.948], chosen: [0.875, 0.905], line: [0.78, 0.83], dim: [0.42, 0.47], text: [0.14, 0.19],
+    cap: 0.03, surface: [0.93, 0.99], ink: [0.26, 0.5], warn: 0.9, mark: 0.45, other: 0.44, loud: [0.91, 0.77, 0.61, 0.44, 0.26] },
+}
+
+/**
+ * This color, or if it cannot be read on all of `backs`, the same hue just light enough for a dark page, or dark enough
+ * for a light one.
+ */
+function readable(color, backs, mode) {
+  const { l, c, h } = lch(color)
+  const step = isLight(mode) ? -0.01 : 0.01
+  const reads = (it) => backs.every((back) => contrast(it, back) >= READABLE)
+  for (let light = l + step; !reads(color) && light > -0.01 && light < 1.01; light += step) color = hex(clamp(light), c, h)
+  return color.toLowerCase()
+}
+
+/** This color, or one as near as there is that reads on `backs` and can be told from `others`. */
+function distinct(color, others, backs, mode) {
+  color = readable(color, backs, mode)
+  const fits = (it) => backs.every((back) => contrast(it, back) >= READABLE) && others.every((other) => apart(it, other) >= ALIKE)
+  if (fits(color)) return color
+  const { l, c, h } = lch(color)
+  for (let by = 0.02; by <= 1; by += 0.02) {
+    for (const light of [l + by, l - by]) {
+      const it = hex(clamp(light), c, h)
+      if (light >= 0 && light <= 1 && fits(it)) return it
+    }
   }
-  const hueOther = between([a.h, b.h])
-  const hueMark = between([a.h, b.h, hueOther])
-  const vivid = Math.max(0.1, Math.min(0.15, (a.c + b.c) / 2))
+  return color
+}
+
+/** The most chroma that a screen can show, this light and of this hue. */
+function most(l, h) {
+  let [low, high] = [0, 0.4]
+  for (let i = 0; i < 12; i++) {
+    const c = (low + high) / 2
+    if (rgb(l, c, h).some((n) => n < -0.0005 || n > 1.0005)) high = c
+    else low = c
+  }
+  return Math.max(low, 0.001)
+}
+
+/** Four of two: the surface has a little of the first, the other station a hue far from both. */
+export function normalizeTheme(t, mode = 'dark') {
+  if (t.length === 4) return [...t]
+  const [a, b] = t.map(lch)
+  const band = BANDS[isLight(mode) ? 'light' : 'dark']
+  const surface = hex((band.back[0] + band.back[1]) / 2, Math.min(0.02, a.c / 5), a.h)
+  return [surface, t[0], t[1], hex(band.other, clamp((a.c + b.c) / 2, 0.1, 0.15), between([a.h, b.h]))]
+}
+
+/** The same four for the other kind of page: as light as that needs, of the hues that they were. */
+export function adaptTheme(t, mode) {
+  const [from, to] = isLight(mode) ? [BANDS.dark, BANDS.light] : [BANDS.light, BANDS.dark]
+  // what was lightest of its kind is so again, but a surface the other way round: the darkest becomes the lightest.
+  // And as vivid as it was, of what a screen can show that light: so that it comes back as it was
+  const move = (color, here, there, turned) => {
+    const { l, c, h } = lch(color)
+    if (turned ? (l > 0.6) === isLight(mode) : (l < 0.58) === isLight(mode)) return color.toLowerCase()         // it is of such a page already
+    const at = clamp((l - here[0]) / (here[1] - here[0]))
+    const light = there[0] + (turned ? 1 - at : at) * (there[1] - there[0])
+    return hex(light, turned ? c : Math.min(1, c / most(l, h)) * most(light, h), h)
+  }
+  const [surface, ...inks] = normalizeTheme(t, mode)
+  const { c, h } = lch(surface)
+  return [move(hex(lch(surface).l, Math.min(c, to.cap), h), from.surface, to.surface, true), ...inks.map((ink) => move(ink, from.ink, to.ink, false))]
+}
+
+/** {css: custom properties of style.css, by name; stops: for Waterfall.recolor} */
+export function scheme(colors, mode = 'dark') {
+  const light = isLight(mode)
+  const band = BANDS[light ? 'light' : 'dark']
+  const chosenColors = normalizeTheme(colors, mode)
+  const [s, a, b, o] = chosenColors.map(lch)
+  // a surface of the other kind of page says nothing of how light this one is to be
+  const at = (s.l < 0.5) === light ? 0.5 : clamp((s.l - band.surface[0]) / (band.surface[1] - band.surface[0]))
+  const level = (name) => band[name][0] + at * (band[name][1] - band[name][0])
+  // a gray stays gray, and a vivid one is only a tint
+  const tint = band.cap * Math.tanh(s.c / 0.05)
+  const shade = (name, much, warmer = 0) => hex(level(name), tint * much, s.h + warmer)
+
+  const back = shade('back', 0.55)
+  const panel = shade('panel', 0.65, 6)
+  // what is chosen has some of the copy in it
+  const [sx, sy] = [tint * 0.6 * Math.cos(s.h * Math.PI / 180), tint * 0.6 * Math.sin(s.h * Math.PI / 180)]
+  const much = (light ? 0.03 : 0.036) * Math.min(1, a.c / 0.1)
+  const [x, y] = [sx + much * Math.cos(a.h * Math.PI / 180), sy + much * Math.sin(a.h * Math.PI / 180)]
+  const chosen = hex(level('chosen'), Math.hypot(x, y), turn(Math.atan2(y, x) * 180 / Math.PI))
+  const backs = [chosen, panel, back]
+
+  const copy = readable(chosenColors[1], backs, mode)
+  const call = distinct(chosenColors[2], [copy], backs, mode)
+  const other = distinct(chosenColors[3], [copy, call], backs, mode)
+  const hueMark = between([copy, call, other].map((c) => lch(c).h))
+  const vivid = clamp((a.c + b.c) / 2, 0.1, 0.15)
+  const warn = hex(band.warn, 0.05, hueMark)
   const css = {
-    '--back': shade(0.155, 0.018), '--panel': shade(0.205, 0.022), '--line': shade(0.34, 0.03), '--dim': shade(0.71, 0.025), '--text': shade(0.985, 0.006),
-    '--deep': shade(0.09, 0.03), '--chosen': chosen, '--warn': hex(0.29, 0.05, hueMark), '--live': copy,
-    '--copy': copy, '--call': call, '--other': hex(0.84, vivid, hueOther), '--mark': hex(0.82, vivid, hueMark),
+    '--back': back, '--panel': panel, '--line': shade('line', 0.85), '--dim': readable(shade('dim', 0.7), [panel, back], mode),
+    '--text': readable(shade('text', 0.25), [panel, back], mode), '--deep': shade('deep', 0.8), '--chosen': chosen, '--warn': warn, '--live': copy,
+    '--copy': copy, '--call': call, '--other': other, '--mark': readable(hex(band.mark, vivid, hueMark), [back, panel, warn], mode),
+    '--red': readable('#ff4b4b', [back, panel], mode),
   }
-  // always lighter as it gets louder, whatever the two are
-  const loud = (l, { c, h }) => parseInt(hex(l, c, h).slice(1), 16)
-  const stops = [[0, parseInt(css['--deep'].slice(1), 16)], [70, loud(0.3, a)], [130, loud(0.54, a)], [180, loud(0.77, b)], [220, loud(0.91, b)], [256, loud(0.98, { c: b.c / 3, h: b.h })]]
+  // always lighter as it gets louder on a dark page, and darker on a light one, whatever the colors are: from the
+  // surface, by an undertone, to the copy, callsigns and the other station
+  const away = turn(b.h - a.h) < 180 ? -40 : 40          // on from the copy, away from the callsigns
+  const under = s.c > 0.02 ? { c: 0.07, h: s.h } : { c: Math.min(0.07, a.c), h: a.h + away }
+  const loud = (l, { c, h }, most) => parseInt(hex(l, Math.min(most, c * 1.5), h).slice(1), 16)
+  const [l1, l2, l3, l4, l5] = band.loud
+  const stops = [[0, parseInt(css['--deep'].slice(1), 16)], [70, loud(l1, under, light ? 0.035 : 0.09)], [130, loud(l2, a, light ? 0.1 : 0.14)],
+    [180, loud(l3, b, 0.15)], [220, loud(l4, o, light ? 0.16 : 0.13)], [256, loud(l5, o, light ? 0.09 : 0.045)]]
   return { css, stops }
 }
 
-/** Two bright colors whose hues are well apart. */
-export function random(any = Math.random) {
+/**
+ * Four colors that go together, for a dark page or a light one: the three inks are a harmony of hues, on a surface that
+ * has only a little of a hue of its own. random(any) is for a dark page.
+ */
+export function random(mode = 'dark', any = Math.random) {
+  if (typeof mode === 'function') [mode, any] = ['dark', mode]
+  // shown as they are: not those of which one would have to be changed, to be told from another
+  for (let tries = 0; ; tries++) {
+    const colors = harmony(mode, any)
+    const { css } = scheme(colors, mode)
+    if (tries === 30 || ['--copy', '--call', '--other'].every((name, i) => apart(css[name], colors[i + 1]) < 0.03)) return colors
+  }
+}
+
+function harmony(mode, any) {
+  const light = isLight(mode)
   const h = any() * 360
-  const color = (hue) => hex(0.72 + any() * 0.18, 0.1 + any() * 0.1, turn(hue))
-  return [color(h), color(h + 60 + any() * 240)]
+  const some = (from, to) => from + any() * (to - from)
+  const warm = some(45, 95)             // parchment, ivory, espresso
+  const cool = some(215, 275)           // slate, navy
+  const isWarm = (hue) => turn(hue) < 110 || turn(hue) > 320
+  // [callsigns, the other station, surface], as hues
+  const [callHue, otherHue, surfaceHue] = [
+    () => [h + some(140, 160), h + some(200, 220), isWarm(h) ? cool : warm],            // split complementary, on the opposite ground
+    () => [h + some(45, 60), h - some(45, 60), h + some(150, 210)],                     // a fan of three neighbours, on slate or paper
+    () => [h + some(110, 130), h + some(230, 250), any() < 0.5 ? warm : cool],          // triadic
+    () => [h + some(80, 100), h + some(170, 190), h + some(260, 280)],                  // tetradic
+  ][Math.floor(any() * 4) % 4]()
+  const ink = (hue, from, to) => light ? hex(some(0.33, 0.46), some(0.09, 0.17), turn(hue)) : hex(some(from, to), some(0.08, 0.17), turn(hue))
+  const surface = light ? hex(some(0.955, 0.985), some(0.005, 0.026), turn(surfaceHue)) : hex(some(0.1, 0.2), some(0.005, 0.026), turn(surfaceHue))
+  return [surface, ink(h, 0.8, 0.9), ink(callHue, 0.76, 0.88), ink(otherHue, 0.74, 0.86)]
 }
