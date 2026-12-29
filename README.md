@@ -34,8 +34,10 @@ instant character recognition practice (`fecr-quiz`).
   (`default-src 'none'`), decodes 100% on your device, and works offline once
   loaded. See [web/README.md](web/README.md).
 - **Android**: offline ARM64 receiver (Android 8.0+) with zero network
-  permissions, foreground background copy, and Picture-in-Picture. See
-  [android/README.md](android/README.md).
+  permissions, foreground background copy, and Picture-in-Picture. Install it
+  with [Obtainium](https://github.com/ImranR98/Obtainium) or from the APK on
+  [GitHub Releases](https://github.com/EnigmaCurry/code-smore/releases/latest):
+  see [android/README.md#install](android/README.md#install).
 - **CLI**: install from [crates.io](https://crates.io/crates/code-smore) or
   [GitHub Releases](https://github.com/EnigmaCurry/code-smore/releases/latest):
 
@@ -281,7 +283,11 @@ Available at [EnigmaCurry.github.io/code-smore/app/](https://EnigmaCurry.github.
 
 ### Android App
 
-Full details and build instructions are in [android/README.md](android/README.md):
+Install it with [Obtainium](https://github.com/ImranR98/Obtainium), which also
+keeps it up to date, or download the APK from
+[GitHub Releases](https://github.com/EnigmaCurry/code-smore/releases/latest):
+see [android/README.md#install](android/README.md#install). Full details and
+build instructions are in [android/README.md](android/README.md):
 
 - **Offline ARM64 (Android 8.0+)**: zero network permissions; all decoding runs
   locally on the phone via JNI over the shared `receiver/` crate.
@@ -412,6 +418,11 @@ code-smore completions fish | source
 
 - **Prebuilt binaries**: download `Linux-x86_64` or `Windows-x86_64` archives
   from [GitHub Releases](https://github.com/EnigmaCurry/code-smore/releases/latest).
+- **Android**: add `https://github.com/EnigmaCurry/code-smore` to
+  [Obtainium](https://github.com/ImranR98/Obtainium), or download
+  `code-smore-v<version>-android-arm64.apk` from
+  [GitHub Releases](https://github.com/EnigmaCurry/code-smore/releases/latest).
+  See [android/README.md#install](android/README.md#install).
 - **From crates.io / Cargo**: `default = ["audio"]` enables sound playback and
   `list-devices`, while file/stdin and Linux ALSA receive are always built in.
   PipeWire support is **opt-in** on Linux and is only required for

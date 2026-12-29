@@ -128,4 +128,26 @@ just release
 ```
 
 New binaries will be automatically built by github actions, and a new
-packaged release will be posted.
+packaged release will be posted, with the Android APK
+(`code-smore-v{VERSION}-android-arm64.apk`) among them.
+
+### Android signing key (once)
+
+The APK of a release is signed with a key that GitHub Actions has as
+repository secrets. Set them up once, before the first release that has
+an APK:
+
+```
+just android-keystore
+```
+
+This makes `~/code-smore.jks` (keep a backup of it and of its password)
+and stores it with `gh secret set` as `ANDROID_KEYSTORE_BASE64`,
+`ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_PASSWORD` and
+`ANDROID_KEY_ALIAS`. Without them the APK is signed with a debug key,
+which is different on every run, so no release would install over the
+one before it. See [android/README.md](android/README.md#release-apk).
+
+The release workflow can also be started by hand on any branch (Actions
+→ Release → Run workflow): it builds everything, the APK too, and keeps
+it as artifacts of the run without releasing or publishing anything.

@@ -4,6 +4,11 @@ on:
   push:
     tags:
       - "v*.*.*"
+  # By hand, on any branch: builds everything and keeps it as artifacts of the run. Only a tag is released.
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -56,7 +61,7 @@ jobs:
         run: echo "VERSION=${GITHUB_REF#refs/tags/v}" >> "${GITHUB_OUTPUT}"
 
       - name: Verify package version is equal to tag version
-        if: steps.cargo_version.outputs.value != steps.get_version.outputs.VERSION
+        if: startsWith(github.ref, 'refs/tags/v') && steps.cargo_version.outputs.value != steps.get_version.outputs.VERSION
         shell: bash
         run: |
           echo "Cargo.toml version: ${{ steps.cargo_version.outputs.value }}"
@@ -158,25 +163,137 @@ jobs:
           #   bin: code-smore
           #   name: FreeBSD-x86_64
 
+  android:
+    name: Build - Android-arm64
+    runs-on: ubuntu-24.04
+    env:
+      ANDROID_NDK_VERSION: 30.0.16248370
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Locate the NDK
+        shell: bash
+        run: echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION" >> "$GITHUB_ENV"
+
+      - name: Cache the NDK
+        id: ndk_cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.ANDROID_NDK_HOME }}
+          key: ${{ runner.os }}-ndk-${{ env.ANDROID_NDK_VERSION }}
+
+      - name: Install the NDK
+        if: steps.ndk_cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ANDROID_NDK_VERSION" >/dev/null || true
+          test -d "$ANDROID_NDK_HOME"
+
+      # So that Gradle can fetch what the runner does not have, such as platforms;android-37:
+      - name: Accept the SDK licenses
+        shell: bash
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      # The target directory is relative to the workspace (android/native/target/android):
+      - name: Cache the Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: aarch64-linux-android
+          workspaces: "android/native -> target/android"
+
+      - name: Install cargo-ndk and just
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk,just
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Get version from Cargo.toml
+        id: cargo_version
+        shell: bash
+        run: |
+          VERSION=$(awk -F'"' '/^version =/{print $2; exit}' Cargo.toml)
+          echo "value=${VERSION}" >> "${GITHUB_OUTPUT}"
+
+      - name: Verify package version is equal to tag version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          TAG_VERSION="${GITHUB_REF#refs/tags/v}"
+          if [[ "${{ steps.cargo_version.outputs.value }}" != "${TAG_VERSION}" ]]; then
+            echo "Cargo.toml version: ${{ steps.cargo_version.outputs.value }}"
+            echo "Tag version: ${TAG_VERSION}"
+            exit 1
+          fi
+
+      # Without the secret (a fork, or before `just android-keystore`) the APK is signed with the debug key.
+      - name: Decode the signing keystore
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [[ -n "${ANDROID_KEYSTORE_BASE64}" ]]; then
+            printf %s "${ANDROID_KEYSTORE_BASE64}" | base64 -d > "$RUNNER_TEMP/code-smore.jks"
+            echo "ANDROID_KEYSTORE=$RUNNER_TEMP/code-smore.jks" >> "$GITHUB_ENV"
+          else
+            echo "::warning::ANDROID_KEYSTORE_BASE64 is not set: the APK is signed with the debug key"
+          fi
+
+      - name: Build APK
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: just android-apk "${{ steps.cargo_version.outputs.value }}"
+
+      - name: Upload Android artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: code-smore-v${{ steps.cargo_version.outputs.value }}-android-arm64.apk
+          path: |
+            dist/code-smore-v${{ steps.cargo_version.outputs.value }}-android-arm64.apk
+            dist/code-smore-v${{ steps.cargo_version.outputs.value }}-android-arm64.apk.sha256
+          if-no-files-found: error
+
   release:
     name: Release
-    needs: build
+    needs: [build, android]
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     steps:
 
+    # Every artifact holds its files at its top, so they all land flat in dist/:
     - uses: actions/download-artifact@v4
+      with:
+        path: dist
+        merge-multiple: true
 
     # Release to github:
     - name: Release
       uses: softprops/action-gh-release@v2
-      if: startsWith(github.ref, 'refs/tags/v')
       with:
-        files: |
-          code-smore-v*.*/code-smore-v*.*
+        files: dist/*
 
   publish:
     name: Publish crate
     needs: release
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     steps:
     - name: Checkout

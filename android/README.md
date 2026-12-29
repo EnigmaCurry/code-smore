@@ -37,17 +37,87 @@ It goes on receiving with the screen off, the phone locked, or another app in fr
 until you press LIVE or Stop in its notification, or swipe it away from the recent apps. The
 screen stays on by itself while receiving, unless you turn that off in the settings.
 
+## Install
+
+For 64 bit ARM phones with Android 8 or later.
+
+### With Obtainium (recommended)
+
+[Obtainium](https://github.com/ImranR98/Obtainium) installs apps straight from
+their GitHub releases and updates them when a new one is published.
+
+1. Install Obtainium.
+2. On the phone, open
+   [Add Code-Smore to Obtainium](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/EnigmaCurry/code-smore),
+   or tap **Add App** in Obtainium and enter
+   `https://github.com/EnigmaCurry/code-smore`.
+3. Tap **Add**, then **Install**. Android asks you to allow installs from
+   Obtainium the first time.
+
+A release has one `.apk`, `code-smore-v<version>-android-arm64.apk`, beside the
+desktop archives, which Obtainium does not look at. So there is nothing to
+choose and no filter to set. Should you want one anyway, **Custom APK link
+filter by regular expression** takes `code-smore-.*-android-arm64\.apk$`.
+
+### By hand
+
+Download `code-smore-v<version>-android-arm64.apk` from the
+[releases page](https://github.com/EnigmaCurry/code-smore/releases/latest) on
+the phone and open it. Android asks you to allow installs from your browser or
+file manager the first time. Repeat for each new version.
+
+If a new version won't install over the old one, the two were signed with
+different keys: uninstall Code-Smore first. This deletes its bookmarks and
+history.
+
 ## Build
 
 Needs the Android SDK (platform 37) and NDK (`ANDROID_NDK_HOME`), JDK 17 or
-later, `cargo-ndk` and `rustup target add aarch64-linux-android`. For 64 bit ARM
-phones with Android 8 or later.
+later, `cargo-ndk` and `rustup target add aarch64-linux-android`.
 
 ```
 ./gradlew assembleDebug       # app/build/outputs/apk/debug/app-debug.apk
 ./gradlew testDebugUnitTest lintDebug
 cd ../receiver && cargo test --release
 ```
+
+### Release APK
+
+From the top of the repository (needs [just](https://github.com/casey/just)):
+
+```
+just android-apk              # dist/code-smore-v<version>-android-arm64.apk and its .sha256
+just android-apk 1.2.3        # the same, under another version name
+```
+
+The version name is the one in `Cargo.toml` unless you give another. If
+`ANDROID_HOME` is set and there is no `android/local.properties`, the recipe
+writes one that points to that SDK.
+
+The APK is signed with the debug key, unless these are in the environment
+(debug builds are then signed with the same key):
+
+| Variable | |
+|---|---|
+| `ANDROID_KEYSTORE` | path of the keystore file |
+| `ANDROID_KEYSTORE_PASSWORD` | its password |
+| `ANDROID_KEY_ALIAS` | the key in it (`code-smore` if unset) |
+| `ANDROID_KEY_PASSWORD` | the key's password (the keystore's if unset) |
+
+Android installs an update only over a copy signed with the same key, so
+releases need one key that lasts:
+
+```
+just android-keystore         # ~/code-smore.jks, or give another path
+```
+
+This makes the keystore (or checks the password of the one that is there), and
+then offers to store it as the GitHub Actions secrets of the repository, with
+`gh`: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`,
+`ANDROID_KEY_PASSWORD` and `ANDROID_KEY_ALIAS`. The
+[release workflow](../.github/workflows/release.yml) signs the APK of each
+tagged release with them, and attaches it to the release. Back the keystore up:
+with another key, everybody has to uninstall before they can update.
 
 `native/` is the JNI face of the receiver, which is in [../receiver](../receiver) and
 is the web app's too. `cargo run --release --example decode [--lock HZ] FILE.wav` there

@@ -144,6 +144,68 @@ web-test: web-build
 web-serve port="8080": web-build
     node web/serve.mjs {{port}}
 
+# Build the Android release APK into dist/ (signed with ANDROID_KEYSTORE if set, else the debug key)
+android-apk VERSION="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    ver="{{VERSION}}"
+    if [ -z "$ver" ]; then
+      ver="$(awk -F'"' '/^version =/{print $2; exit}' Cargo.toml)"
+    fi
+    ver="${ver#v}"
+    [ -n "$ver" ] || { echo "no version given, and none found in Cargo.toml" >&2; exit 1; }
+    if [ -n "${ANDROID_HOME:-}" ] && [ ! -f android/local.properties ]; then
+      echo "sdk.dir=$ANDROID_HOME" > android/local.properties
+    fi
+    (cd android && ./gradlew assembleRelease -PcodeSmoreVersionName="$ver")
+    name="code-smore-v${ver}-android-arm64.apk"
+    mkdir -p dist
+    cp android/app/build/outputs/apk/release/app-release.apk "dist/$name"
+    if command -v sha256sum >/dev/null 2>&1; then
+      (cd dist && sha256sum "$name" > "$name.sha256")
+    else
+      (cd dist && shasum -a 256 "$name" > "$name.sha256")
+    fi
+    echo "packaged dist/$name"
+
+# Make (or check) the Android release signing keystore, and offer to store it as GitHub Actions secrets
+android-keystore KEYSTORE="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/keytool" ]; then
+      keytool="$JAVA_HOME/bin/keytool"
+    elif command -v keytool >/dev/null 2>&1; then
+      keytool="$(command -v keytool)"
+    else
+      echo "keytool not found: install a JDK, or set JAVA_HOME" >&2; exit 1
+    fi
+    keystore="{{KEYSTORE}}"
+    keystore="${keystore:-$HOME/code-smore.jks}"
+    alias=code-smore
+    read -rsp "Keystore password: " ANDROID_KEYSTORE_PASSWORD; echo
+    export ANDROID_KEYSTORE_PASSWORD
+    if [ -f "$keystore" ]; then
+      "$keytool" -list -keystore "$keystore" -storepass:env ANDROID_KEYSTORE_PASSWORD -alias "$alias" >/dev/null \
+        || { echo "wrong password, or no $alias key in $keystore" >&2; exit 1; }
+      echo "using existing $keystore"
+    else
+      [ "${#ANDROID_KEYSTORE_PASSWORD}" -ge 6 ] || { echo "password needs 6+ characters" >&2; exit 1; }
+      read -rsp "Again: " again; echo
+      [ "$again" = "$ANDROID_KEYSTORE_PASSWORD" ] || { echo "passwords differ" >&2; exit 1; }
+      # PKCS12 keystores use the store password for the key too.
+      "$keytool" -genkeypair -keystore "$keystore" -alias "$alias" \
+        -keyalg RSA -keysize 4096 -validity 10000 -dname CN=Code-Smore \
+        -storepass:env ANDROID_KEYSTORE_PASSWORD
+      chmod 600 "$keystore"
+      echo "created $keystore; back it up: updates must be signed with the same key"
+    fi
+    read -rp "Store it as secrets of $(gh repo view --json nameWithOwner -q .nameWithOwner)? [y/N] " ok
+    [ "$ok" = y ] || [ "$ok" = Y ] || exit 0
+    base64 < "$keystore" | tr -d '\n' | gh secret set ANDROID_KEYSTORE_BASE64
+    printf %s "$ANDROID_KEYSTORE_PASSWORD" | gh secret set ANDROID_KEYSTORE_PASSWORD
+    printf %s "$ANDROID_KEYSTORE_PASSWORD" | gh secret set ANDROID_KEY_PASSWORD
+    printf %s "$alias" | gh secret set ANDROID_KEY_ALIAS
+
 # Clean all artifacts
 clean *args: clean-profile
     cargo clean {{args}}
