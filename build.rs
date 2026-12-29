@@ -6,6 +6,8 @@ use std::process::Command;
 fn main() {
     println!("cargo:rerun-if-env-changed=CODE_SMORE_BUILDING_WEB_WASM");
     println!("cargo:rerun-if-env-changed=CODE_SMORE_REQUIRE_WASM");
+    println!("cargo:rerun-if-env-changed=CODE_SMORE_SKIP_WASM_BUILD");
+    println!("cargo:rerun-if-env-changed=PATH");
 
     let serve_enabled = env::var_os("CARGO_FEATURE_SERVE").is_some();
     let target_family = env::var("CARGO_CFG_TARGET_FAMILY").unwrap_or_default();
@@ -97,10 +99,41 @@ fn main() {
     let web_native_dir = manifest_dir.join("web").join("native");
     let web_native_toml = web_native_dir.join("Cargo.toml");
     let prebuilt_wasm = site_dir.join("code_smore.wasm");
+    let require_wasm = env::var_os("CODE_SMORE_REQUIRE_WASM")
+        .is_some_and(|v| !v.is_empty() && v != "0");
+    let skip_wasm_build = env::var_os("CODE_SMORE_SKIP_WASM_BUILD")
+        .is_some_and(|v| !v.is_empty() && v != "0");
 
-    let has_wasm = if !building_wasm && web_native_toml.is_file() && has_wasm32_target() {
-        emit_wasm_rerun_hints(&manifest_dir);
-        let wasm_path = build_web_wasm(&web_native_dir, &web_native_toml, &out_dir);
+    let mut wasm_build_err: Option<String> = None;
+    let mut compiled_wasm: Option<PathBuf> = None;
+
+    if skip_wasm_build {
+        wasm_build_err = Some("CODE_SMORE_SKIP_WASM_BUILD is set".to_string());
+    } else if !building_wasm && web_native_toml.is_file() {
+        match has_wasm32_toolchain() {
+            Ok(()) => {
+                emit_wasm_rerun_hints(&manifest_dir);
+                match try_build_web_wasm(&web_native_dir, &web_native_toml, &out_dir) {
+                    Ok(wasm_path) => compiled_wasm = Some(wasm_path),
+                    Err(err) => {
+                        if require_wasm {
+                            panic!(
+                                "CODE_SMORE_REQUIRE_WASM is set, and building web/native failed: {err}"
+                            );
+                        }
+                        wasm_build_err = Some(err);
+                    }
+                }
+            }
+            Err(err) => {
+                wasm_build_err = Some(err);
+            }
+        }
+    } else if !web_native_toml.is_file() {
+        wasm_build_err = Some("web/native sources not present".to_string());
+    }
+
+    let has_wasm = if let Some(wasm_path) = compiled_wasm {
         let dst_wasm = stage_dir.join("code_smore.wasm");
         fs::copy(&wasm_path, &dst_wasm).unwrap_or_else(|e| {
             panic!(
@@ -129,19 +162,20 @@ fn main() {
         true
     } else {
         println!("cargo:rerun-if-changed=web/site/code_smore.wasm");
+        let err = wasm_build_err
+            .as_deref()
+            .unwrap_or("wasm32-unknown-unknown toolchain unavailable");
+        if require_wasm {
+            panic!(
+                "CODE_SMORE_REQUIRE_WASM is set, but code_smore.wasm could not be built or found ({err})"
+            );
+        }
         println!(
-            "cargo:warning=Building code-smore without embedded WebAssembly \
-             (install wasm32-unknown-unknown via `rustup target add wasm32-unknown-unknown` \
-             or prebuild with `just web-build` to enable `code-smore serve`)."
+            "cargo:warning=Building code-smore without embedded WebAssembly ({err}); \
+             install lld / wasm32-unknown-unknown or run just web-build to enable code-smore serve."
         );
         false
     };
-
-    let require_wasm = env::var_os("CODE_SMORE_REQUIRE_WASM")
-        .is_some_and(|v| !v.is_empty() && v != "0");
-    if !has_wasm && require_wasm {
-        panic!("CODE_SMORE_REQUIRE_WASM is set, but code_smore.wasm could not be built or found");
-    }
 
     entries.sort_by(|a, b| a.0.cmp(&b.0));
 
@@ -222,43 +256,118 @@ fn emit_wasm_rerun_hints(manifest_dir: &Path) {
     emit_dir_rerun_hints(manifest_dir, "receiver/src");
 }
 
-fn has_wasm32_target() -> bool {
-    let rustc = env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
-    let output = match Command::new(rustc).args(["--print", "sysroot"]).output() {
-        Ok(o) if o.status.success() => o,
-        _ => return false,
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
     };
-    let sysroot = match String::from_utf8(output.stdout) {
-        Ok(s) => s.trim().to_string(),
-        Err(_) => return false,
-    };
-    PathBuf::from(sysroot)
-        .join("lib")
-        .join("rustlib")
-        .join("wasm32-unknown-unknown")
-        .is_dir()
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
 }
 
-fn build_web_wasm(web_native_dir: &Path, web_native_toml: &Path, out_dir: &Path) -> PathBuf {
+fn has_bundled_wasm_linker(rustlib: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(rustlib) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let bin = dir.join("bin");
+        let candidates = [
+            bin.join("rust-lld"),
+            bin.join("rust-lld.exe"),
+            bin.join("gcc-ld").join("ld.lld"),
+            bin.join("gcc-ld").join("ld.lld.exe"),
+        ];
+        if candidates.iter().any(|p| is_executable_file(p)) {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_wasm_linker_on_path() -> bool {
+    let Some(path_var) = env::var_os("PATH") else {
+        return false;
+    };
+    let names = [
+        "rust-lld",
+        "rust-lld.exe",
+        "lld",
+        "lld.exe",
+        "wasm-ld",
+        "wasm-ld.exe",
+    ];
+    for dir in env::split_paths(&path_var) {
+        if names.iter().any(|name| is_executable_file(&dir.join(name))) {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_wasm32_toolchain() -> Result<(), String> {
+    let rustc = env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let output = Command::new(&rustc)
+        .args(["--print", "sysroot"])
+        .output()
+        .map_err(|e| format!("failed to run rustc --print sysroot: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "rustc --print sysroot failed with status {}",
+            output.status
+        ));
+    }
+    let sysroot = String::from_utf8(output.stdout)
+        .map_err(|e| format!("rustc sysroot path is not valid UTF-8: {e}"))?;
+    let rustlib = PathBuf::from(sysroot.trim()).join("lib").join("rustlib");
+    if !rustlib.join("wasm32-unknown-unknown").is_dir() {
+        return Err("wasm32-unknown-unknown target not installed".to_string());
+    }
+    if has_bundled_wasm_linker(&rustlib) || has_wasm_linker_on_path() {
+        Ok(())
+    } else {
+        Err("linker `lld` / `rust-lld` / `wasm-ld` not found".to_string())
+    }
+}
+
+fn try_build_web_wasm(
+    web_native_dir: &Path,
+    web_native_toml: &Path,
+    out_dir: &Path,
+) -> Result<PathBuf, String> {
     let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let wasm_target_dir = out_dir.join("wasm-target");
+    let manifest_path = web_native_toml
+        .to_str()
+        .ok_or_else(|| "non-UTF-8 web/native/Cargo.toml path".to_string())?;
+    let target_dir = wasm_target_dir
+        .to_str()
+        .ok_or_else(|| "non-UTF-8 OUT_DIR wasm-target path".to_string())?;
 
     let mut cmd = Command::new(cargo);
     cmd.current_dir(web_native_dir)
         .args([
             "build",
             "--manifest-path",
-            web_native_toml
-                .to_str()
-                .expect("non-UTF-8 web/native/Cargo.toml path"),
+            manifest_path,
             "--target",
             "wasm32-unknown-unknown",
             "--release",
             "--locked",
             "--target-dir",
-            wasm_target_dir
-                .to_str()
-                .expect("non-UTF-8 OUT_DIR wasm-target path"),
+            target_dir,
         ])
         .env("CODE_SMORE_BUILDING_WEB_WASM", "1")
         .env_remove("RUSTFLAGS")
@@ -269,22 +378,24 @@ fn build_web_wasm(web_native_dir: &Path, web_native_toml: &Path, out_dir: &Path)
 
     let status = cmd
         .status()
-        .expect("failed to invoke cargo to build web/native wasm");
-    assert!(
-        status.success(),
-        "building web/native for wasm32-unknown-unknown failed with status {status}"
-    );
+        .map_err(|e| format!("failed to invoke cargo to build web/native wasm: {e}"))?;
+    if !status.success() {
+        return Err(format!(
+            "building web/native for wasm32-unknown-unknown failed with status {status}"
+        ));
+    }
 
     let wasm_path = wasm_target_dir
         .join("wasm32-unknown-unknown")
         .join("release")
         .join("code_smore_web.wasm");
-    assert!(
-        wasm_path.is_file(),
-        "expected compiled wasm at {}",
-        wasm_path.display()
-    );
-    wasm_path
+    if !wasm_path.is_file() || !fs::metadata(&wasm_path).is_ok_and(|m| m.len() > 0) {
+        return Err(format!(
+            "expected compiled wasm at {}",
+            wasm_path.display()
+        ));
+    }
+    Ok(wasm_path)
 }
 
 fn mime_type(rel_path: &str) -> &'static str {

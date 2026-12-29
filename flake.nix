@@ -16,11 +16,11 @@
       # Native deps cpal/rodio/serialport link against, per platform.
       nativeDeps = pkgs:
         let inherit (pkgs) lib stdenv; in
-        lib.optionals stdenv.isLinux [
+        lib.optionals stdenv.hostPlatform.isLinux [
           pkgs.alsa-lib
           pkgs.udev
         ]
-        ++ lib.optionals stdenv.isDarwin [
+        ++ lib.optionals stdenv.hostPlatform.isDarwin [
           pkgs.darwin.apple_sdk.frameworks.AudioUnit
           pkgs.darwin.apple_sdk.frameworks.CoreAudio
         ];
@@ -38,13 +38,17 @@
           nativeBuildInputs = [ pkgs.pkg-config ];
           buildInputs = nativeDeps pkgs;
 
+          # Root Cargo.lock does not vendor web/native/Cargo.lock, so skip
+          # compiling the embedded wasm inside the offline Nix build sandbox.
+          env.CODE_SMORE_SKIP_WASM_BUILD = "1";
+
           # The test suite expects audio/serial fixtures not present in the
           # build sandbox; building the binary does not need it.
           doCheck = false;
 
           meta = with pkgs.lib; {
             description = cargoToml.package.description;
-            homepage = cargoToml.package.homepage;
+            homepage = cargoToml.package.repository;
             license = licenses.mit;
             mainProgram = "code-smore";
           };
@@ -63,6 +67,7 @@
             # Rust toolchain (edition 2024 capable).
             pkgs.cargo
             pkgs.rustc
+            pkgs.lld # provides lld/wasm-ld for linking wasm32-unknown-unknown
             pkgs.clippy
             pkgs.rustfmt
             pkgs.rust-analyzer
@@ -72,6 +77,7 @@
             pkgs.cargo-nextest
             pkgs.git-cliff
             pkgs.cargo-watch
+            pkgs.nodejs # used by `just web-test` and `just web-serve`
             # NOTE: cargo-llvm-cov (used by `just test-coverage`) is omitted
             # because its nixpkgs build currently fails its test suite. Run
             # it on demand with: nix run nixpkgs#cargo-llvm-cov -- ...

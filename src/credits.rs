@@ -1,7 +1,7 @@
 pub fn print_credits() {
     let license: &str = include_str!("../LICENSE.txt");
     println!("{}", env!("CARGO_PKG_NAME"));
-    println!("{}", env!("CARGO_PKG_HOMEPAGE"));
+    println!("{}", env!("CARGO_PKG_REPOSITORY"));
     println!("\n{}", license);
     println!("Licenses for third party dependencies which may be included in this binary:\n");
     print_deps().expect("expected to print dependencies");

@@ -122,45 +122,14 @@ impl Drop for ChildGuard {
     }
 }
 
-fn host_expects_wasm() -> bool {
-    if std::env::var("CODE_SMORE_REQUIRE_WASM")
-        .map(|v| !v.is_empty() && v != "0")
-        .unwrap_or(false)
-    {
-        return true;
-    }
-
-    let prebuilt_wasm = Path::new(env!("CARGO_MANIFEST_DIR")).join("web/site/code_smore.wasm");
-    if prebuilt_wasm.is_file()
-        && std::fs::metadata(&prebuilt_wasm).is_ok_and(|m| m.len() > 0)
-    {
-        return true;
-    }
-
-    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
-    let Ok(output) = Command::new(rustc).args(["--print", "sysroot"]).output() else {
-        return false;
-    };
-    if !output.status.success() {
-        return false;
-    }
-    let Ok(sysroot) = String::from_utf8(output.stdout) else {
-        return false;
-    };
-    Path::new(sysroot.trim())
-        .join("lib")
-        .join("rustlib")
-        .join("wasm32-unknown-unknown")
-        .is_dir()
-}
-
 #[test]
 fn embedded_assets_complete_and_version_stamped() {
-    let expects_wasm = host_expects_wasm();
-    assert_eq!(
-        HAS_WASM, expects_wasm,
-        "HAS_WASM ({HAS_WASM}) must match host wasm availability ({expects_wasm})"
-    );
+    if std::env::var_os("CODE_SMORE_REQUIRE_WASM").is_some_and(|v| !v.is_empty() && v != "0") {
+        assert!(
+            HAS_WASM,
+            "CODE_SMORE_REQUIRE_WASM is set, expected HAS_WASM == true"
+        );
+    }
 
     let pkg_version = env!("CARGO_PKG_VERSION");
     let expected_sw_ver = format!("const VERSION = 'v{pkg_version}'");
