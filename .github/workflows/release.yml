@@ -30,7 +30,7 @@ jobs:
         run: |
           rustup toolchain install stable
           rustup default stable
-          rustup target add ${{ matrix.platform.target }}
+          rustup target add ${{ matrix.platform.target }} wasm32-unknown-unknown
 
       # Preprocess Cargo.lock to ignore version fields for cache id hashing purposes:
       - name: Prepare Cargo.lock for caching (ignore code-smore version)
@@ -76,6 +76,8 @@ jobs:
 
       - name: Build binary
         shell: bash
+        env:
+          CODE_SMORE_REQUIRE_WASM: "1"
         run: |
           cargo build --target ${{ matrix.platform.target }} --bin ${{ matrix.platform.bin }} --locked --release ${{ matrix.platform.features }}
           if [[ "${{ matrix.platform.target }}" != *"-windows-"* ]]; then
@@ -369,6 +371,7 @@ jobs:
       run: |
         rustup toolchain install stable
         rustup default stable
+        rustup target add wasm32-unknown-unknown
     # Preprocess Cargo.lock to ignore version fields for cache id hashing purposes:
     - name: Prepare Cargo.lock for caching (ignore code-smore version)
       shell: bash
@@ -399,9 +402,19 @@ jobs:
     # - name: Check crate is ready for publishing
     #   run: cargo package
 
+    - name: Build web app WebAssembly for crate package
+      shell: bash
+      run: |
+        (cd web/native && cargo build --target wasm32-unknown-unknown --release --locked)
+        cp web/native/target/wasm32-unknown-unknown/release/code_smore_web.wasm web/site/code_smore.wasm
+        test -s web/site/code_smore.wasm
+        # Ensure the git tree is clean before publishing with --allow-dirty
+        # (Cargo requires --allow-dirty to package the gitignored code_smore.wasm).
+        test -z "$(git status --porcelain)"
+
     # Publish the crate to crates.io
     - name: Publish to crates.io
       shell: bash
       env:
         CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-      run: cargo publish --token $CARGO_REGISTRY_TOKEN
+      run: cargo publish --allow-dirty --token $CARGO_REGISTRY_TOKEN

@@ -18,7 +18,9 @@ jobs:
       run: sudo apt-get update && sudo apt-get install -y libasound2-dev  libpipewire-0.3-dev pipewire-bin libclang-dev build-essential pkg-config libudev-dev
 
     - name: Update Rust stable
-      run: rustup toolchain install stable
+      run: |
+        rustup toolchain install stable
+        rustup target add wasm32-unknown-unknown
 
     - name: Checkout code
       uses: actions/checkout@v4
@@ -77,7 +79,7 @@ jobs:
       run: |
         rustup toolchain install stable
         rustup default stable
-        rustup target add x86_64-pc-windows-msvc
+        rustup target add x86_64-pc-windows-msvc wasm32-unknown-unknown
 
     # Preprocess Cargo.lock to ignore version fields for cache id hashing purposes:
     - name: Prepare Cargo.lock for caching (ignore code-smore version)
