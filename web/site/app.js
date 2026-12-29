@@ -489,6 +489,7 @@ let deleting = null
 function drawHistory() {
   const messages = onlyBookmarks ? session.library.messages.filter((m) => m.audio) : session.library.messages
   $('all').setAttribute('aria-pressed', !onlyBookmarks)
+  $('clear-history').disabled = !session.library.messages.length
   $('bookmarks').setAttribute('aria-pressed', onlyBookmarks)
   nothing.textContent = messages.length ? '' : onlyBookmarks ? 'No bookmarks yet. A bookmark keeps the sound of a transmission, to practice with.' : 'Nothing received yet.'
   drawList($('past'), messages, past, chosenIn, (m) => {
@@ -514,6 +515,21 @@ function drawHistory() {
   if (messages.length) nothing.remove(); else $('past').append(nothing)
 }
 $('delete-yes').onclick = () => { session.delete(deleting); $('delete').close() }
+
+const count = (n, what) => `${n} ${what}${n === 1 ? '' : 's'}`
+$('clear-history').onclick = () => {
+  const { messages } = session.library
+  const marked = messages.filter((m) => session.isBookmarked(m)).length
+  const others = messages.length - marked
+  $('clear-text').textContent = others ? `This deletes ${count(others, 'transmission')} from this browser, for good.` : 'There are only bookmarks.'
+  $('clear-marked-row').hidden = !marked
+  $('clear-marked-text').textContent = `Also delete ${count(marked, 'bookmark')}, with the sound`
+  $('clear-marked').checked = false             // never by accident
+  $('clear-marked').onchange = () => { $('clear-yes').disabled = !others && !$('clear-marked').checked }
+  $('clear-marked').onchange()
+  $('clear-all').showModal()
+}
+$('clear-yes').onclick = () => { session.clearHistory($('clear-marked').checked); $('clear-all').close() }
 
 async function save(m) {
   const pcm = await session.library.sound(m.id)

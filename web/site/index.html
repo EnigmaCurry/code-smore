@@ -66,6 +66,7 @@
       <h2>History</h2>
       <button id="all" class="chip" aria-pressed="true">All</button>
       <button id="bookmarks" class="chip" aria-pressed="false">Bookmarks</button>
+      <button id="clear-history" class="icon" data-icon="delete" aria-label="Clear the history" title="Clear the history"></button>
     </div>
     <div id="past"></div>
   </section>
@@ -102,6 +103,12 @@
   <h2>Delete this?</h2>
   <p id="delete-text"></p>
   <div class="ends"><button class="text" data-close>Keep</button><button class="main" id="delete-yes">Delete</button></div>
+</dialog>
+<dialog id="clear-all">
+  <h2>Clear the history?</h2>
+  <p id="clear-text"></p>
+  <label id="clear-marked-row"><span id="clear-marked-text"></span><input type="checkbox" id="clear-marked"></label>
+  <div class="ends"><button class="text" data-close>Keep</button><button class="main" id="clear-yes">Delete</button></div>
 </dialog>
 </body>
 </html>

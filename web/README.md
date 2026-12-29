@@ -23,7 +23,8 @@ It does what the [Android app](../android/README.md) does:
   sound is there while the page is open.
 - **Bookmarks**: keep a transmission with its sound, and save it as a WAV file.
   Under History, with the text of the last 500 others. All of it is in the browser's own
-  storage, and is gone when that is cleared.
+  storage, and is gone when that is cleared. The bin above the history deletes it all at once, and the
+  bookmarks only if you say so.
 
 The sound comes from:
 

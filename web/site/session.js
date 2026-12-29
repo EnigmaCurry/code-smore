@@ -375,6 +375,14 @@ export class Session {
     return this.#keep(this.library.delete(m.id))
   }
 
+  /** All that was received before; the bookmarks only if they are to go too. */
+  clearHistory(bookmarksToo) {
+    const gone = this.library.messages.filter((m) => bookmarksToo || !this.isBookmarked(m)).map((m) => m.id)
+    if (gone.includes(this.clip?.message.id)) this.closeClip()
+    for (const id of gone) this.pending.delete(id)
+    return this.#keep(this.library.deleteAll(gone))
+  }
+
   clearCopy() {
     const t = this.transcript
     this.transcript = t.open ? { ...t, messages: t.messages.slice(-1) } : EMPTY
