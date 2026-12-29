@@ -172,7 +172,7 @@ pub fn app() -> Command {
         .subcommand(
             Command::new("receive")
                 .about(
-                    "Receive morse code from desktop audio monitor, a specific audio device, or an audio file.",
+                    "Receive morse code from desktop audio monitor, a specific audio device, an audio file, or a simulated CW band.",
                 )
                 .arg(
                     Arg::new("morse")
@@ -225,28 +225,69 @@ pub fn app() -> Command {
                         .long("listen")
                         .help("Use PipeWire to receive morse code from default system audio monitor")
                         .action(clap::ArgAction::SetTrue)
-                        .conflicts_with_all(["device", "file"]),
+                        .conflicts_with_all(["device", "file", "sim"]),
                 )
                 .arg(
                     Arg::new("file")
                         .short('f')
                         .long("file")
                         .help("Receive morse code from an audio file")
-                        .conflicts_with_all(["device", "listen"]),
+                        .conflicts_with_all(["device", "listen", "sim"]),
                 )
                 .arg(
                     Arg::new("device")
                         .short('d')
                         .long("device")
                         .help("Receive morse code from an audio device")
-                        .conflicts_with_all(["file", "listen", "stdin"]),
+                        .conflicts_with_all(["file", "listen", "stdin", "sim"]),
                 )
                 .arg(
                     Arg::new("stdin")
                         .long("stdin")
                         .help("Receive morse code from standard input (raw PCM or RIFF/WAV)")
                         .action(clap::ArgAction::SetTrue)
-                        .conflicts_with_all(["device", "listen"]),
+                        .conflicts_with_all(["device", "listen", "sim"]),
+                )
+                .arg(
+                    Arg::new("sim")
+                        .long("sim")
+                        .help("Simulate a live CW radio band instead of capturing from an audio device or file")
+                        .action(clap::ArgAction::SetTrue)
+                        .conflicts_with_all(["listen", "file", "device", "stdin"]),
+                )
+                .arg(
+                    Arg::new("sim-preset")
+                        .long("sim-preset")
+                        .value_name("PRESET")
+                        .value_parser(clap::builder::PossibleValuesParser::new([
+                            "quiet", "normal", "busy", "dx",
+                        ]))
+                        .default_value("normal")
+                        .help("Simulated CW band preset: quiet, normal, busy, or dx"),
+                )
+                .arg(
+                    Arg::new("sim-seed")
+                        .long("sim-seed")
+                        .value_name("SEED")
+                        .value_parser(value_parser!(u64))
+                        .help("Deterministic PRNG seed for --sim (omit for a time-derived seed)"),
+                )
+                .arg(
+                    Arg::new("sim-duration")
+                        .long("sim-duration")
+                        .value_name("SEC")
+                        .value_parser(|v: &str| {
+                            v.parse::<f32>()
+                                .map_err(|_| String::from("Duration must be a valid floating-point number"))
+                                .and_then(|val| {
+                                    if val.is_finite() && val > 0.0 {
+                                        Ok(val)
+                                    } else {
+                                        Err(String::from("Duration must be greater than 0.0 seconds"))
+                                    }
+                                })
+                        })
+                        .help("Duration in seconds for --sim (runs faster than real-time unless --sound is set)"),
                 )
                 .arg(
                     Arg::new("stdin-format")

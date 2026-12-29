@@ -27,3 +27,4 @@ pub mod prelude;
 pub mod prosign;
 pub mod receive;
 pub mod resampler;
+pub mod sim;

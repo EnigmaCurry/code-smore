@@ -6,6 +6,8 @@ mod keying;
 mod lock;
 pub mod spectrum;
 
+pub use code_smore::sim;
+
 use std::sync::{Arc, OnceLock};
 
 use code_smore::ml_decoder::{CwModel, SR, StreamUpdate, StreamingCwDecoder};
@@ -374,5 +376,62 @@ mod tests {
         for at in [0.4, 2.0, 2.3, 3.0] {
             assert!(!r.spectrum.keyed(at), "at {at}");
         }
+    }
+
+    #[test]
+    fn simulated_normal_band_populates_multi_region_waterfall_and_copies_locked() {
+        let mut sim = sim::BandSim::new(RATE as u32, sim::SimPreset::Normal, 2025);
+        let total_samples = RATE as usize * 22;
+        let mut pcm = vec![0.0f32; total_samples];
+        sim.fill_f32(&mut pcm);
+
+        // Pass 1 (unlocked): verify the waterfall shows strong signal activity
+        // across all three sub-band regions (low ~430–560 Hz, mid ~640–800 Hz,
+        // high ~885–1050 Hz).
+        let mut r = Receiver::new(RATE as u32).unwrap();
+        let mut wf = Vec::new();
+        for piece in pcm.chunks(1600) {
+            let _ = r.push(piece);
+            wf.extend(r.waterfall());
+        }
+        let rows = wf.len() / spectrum::COLUMNS;
+        assert!(rows > 400, "expected >400 waterfall rows, got {rows}");
+
+        let col_of = |hz: f32| -> usize {
+            ((hz - 300.0) / spectrum::STEP)
+                .round()
+                .clamp(0.0, (spectrum::COLUMNS - 1) as f32) as usize
+        };
+        let mut col_sum = vec![0u64; spectrum::COLUMNS];
+        for row in wf.chunks_exact(spectrum::COLUMNS) {
+            for (c, &v) in row.iter().enumerate() {
+                col_sum[c] += v as u64;
+            }
+        }
+
+        let region_peak = |lo_hz: f32, hi_hz: f32| -> (f32, u64) {
+            let (c0, c1) = (col_of(lo_hz), col_of(hi_hz));
+            let (best_c, best_v) = (c0..=c1)
+                .map(|c| (c, col_sum[c]))
+                .max_by_key(|&(_, v)| v)
+                .unwrap();
+            (300.0 + best_c as f32 * spectrum::STEP, best_v)
+        };
+
+        let (low_hz, low_energy) = region_peak(400.0, 560.0);
+        let (mid_hz, mid_energy) = region_peak(640.0, 800.0);
+        let (high_hz, high_energy) = region_peak(880.0, 1060.0);
+        assert!(
+            low_energy > 5_000 && mid_energy > 5_000 && high_energy > 5_000,
+            "expected active waterfall peaks in all 3 regions: low=({low_hz} Hz, {low_energy}), mid=({mid_hz} Hz, {mid_energy}), high=({high_hz} Hz, {high_energy})"
+        );
+
+        // Pass 2 (pitch-locked on the low sub-band station): copies clean CW tokens.
+        let (tokens, _) = receive(&pcm, Some(low_hz));
+        let decoded = text(&tokens);
+        assert!(
+            decoded.contains("CQ") || decoded.contains("DE"),
+            "expected recognizable CW copy when locked on {low_hz} Hz, got: {decoded:?}"
+        );
     }
 }

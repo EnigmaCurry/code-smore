@@ -8,12 +8,14 @@ use rodio::cpal::traits::HostTrait;
 use rodio::DeviceTrait;
 use std::io::BufRead;
 use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use code_smore::pipewire::ensure_pipewire;
 
 use code_smore::ml_decoder::CwModel;
 #[cfg(target_os = "linux")]
 use code_smore::alsa;
+use code_smore::sim::{BandSim, SimPreset};
 use code_smore::{cli, fecr_quiz, file, morse, pipewire, receive};
 use code_smore::{credits::print_credits, morse::text_to_morse};
 fn main() {
@@ -201,6 +203,7 @@ fn main() {
                 .get_one::<bool>("stdin")
                 .copied()
                 .unwrap_or(false);
+            let sim_mode = sub_matches.get_flag("sim");
             let threshold = sub_matches
                 .get_one::<f32>("threshold")
                 .copied()
@@ -299,6 +302,26 @@ fn main() {
                     error!("Audio device input is not supported on this platform.");
                     std::process::exit(1);
                 }
+            } else if sim_mode {
+                let preset = sub_matches
+                    .get_one::<String>("sim-preset")
+                    .and_then(|s| SimPreset::parse(s))
+                    .unwrap_or_default();
+                let seed = sub_matches.get_one::<u64>("sim-seed").copied().unwrap_or_else(time_derived_seed);
+                let duration = sub_matches.get_one::<f32>("sim-duration").copied();
+                if let Some(model) = &model {
+                    match receive_sim(model, preset, seed, duration, sound, &opts) {
+                        Ok(SimEnd::Complete) => {}
+                        Ok(SimEnd::BrokenPipe) => std::process::exit(0),
+                        Err(e) => {
+                            eprintln!("Error: receive --sim failed: {e:#}");
+                            std::process::exit(1);
+                        }
+                    }
+                } else {
+                    eprintln!("Error: --sim requires the ML decoder (drop --legacy-decoder).");
+                    std::process::exit(1);
+                }
             } else {
                 // No valid input source specified
                 eprintln!("Error: You must specify an input method. Try one of:");
@@ -306,6 +329,7 @@ fn main() {
                 eprintln!("  --device <name>");
                 eprintln!("  --file <path>");
                 eprintln!("  --stdin   (or --file -)");
+                eprintln!("  --sim     (simulated CW band)");
                 println!();
                 cmd.find_subcommand_mut("receive")
                     .expect("Missing 'receive' subcommand")
@@ -361,6 +385,126 @@ fn main() {
 
     eprintln!();
     std::process::exit(exit_code);
+}
+
+fn time_derived_seed() -> u64 {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0x534D_4F52_455F_4357);
+    let mixed = nanos ^ (std::process::id() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    if mixed == 0 {
+        0x534D_4F52_455F_4357
+    } else {
+        mixed
+    }
+}
+
+enum SimEnd {
+    Complete,
+    BrokenPipe,
+}
+
+fn is_broken_pipe(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        cause
+            .downcast_ref::<io::Error>()
+            .is_some_and(|e| e.kind() == io::ErrorKind::BrokenPipe)
+    })
+}
+
+fn receive_sim(
+    model: &Arc<CwModel>,
+    preset: SimPreset,
+    seed: u64,
+    duration_s: Option<f32>,
+    sound: bool,
+    opts: &receive::ReceiveOptions,
+) -> anyhow::Result<SimEnd> {
+    const SIM_RATE: u32 = 16_000;
+    const CHUNK_SAMPLES: usize = 1_600; // 100 ms at 16 kHz
+
+    #[cfg(feature = "audio")]
+    let audio_monitor = if sound {
+        let (stream, handle) = rodio::OutputStream::try_default()
+            .map_err(|e| anyhow::anyhow!("failed to open audio output for --sound: {e}"))?;
+        let sink = rodio::Sink::try_new(&handle)
+            .map_err(|e| anyhow::anyhow!("failed to create audio sink for --sound: {e}"))?;
+        Some((stream, sink))
+    } else {
+        None
+    };
+
+    #[cfg(not(feature = "audio"))]
+    if sound {
+        eprintln!(
+            "Warning: --sound requested, but the 'audio' feature is disabled in this build; continuing without live audio."
+        );
+    }
+
+    #[cfg(feature = "audio")]
+    let has_audio_monitor = audio_monitor.is_some();
+    #[cfg(not(feature = "audio"))]
+    let has_audio_monitor = false;
+
+    let mut sim = BandSim::new(SIM_RATE, preset, seed);
+    let mut dec = receive::build_decoder(model, SIM_RATE as f32, opts)?;
+    let stdout = io::stdout();
+    let mut sink = receive::ReceiveSink::new(stdout.lock(), opts);
+
+    let total_samples: Option<u64> =
+        duration_s.map(|sec| ((sec as f64) * SIM_RATE as f64).round().max(1.0) as u64);
+    // When live hardware audio monitoring is active, pace strictly via
+    // rodio::Sink queue backpressure so DAC crystal clock skew never causes
+    // runaway latency or underruns. Use Instant wall-clock pacing only for
+    // indefinite live runs without an audio sink.
+    let wall_clock_realtime = !has_audio_monitor && total_samples.is_none();
+    let mut produced: u64 = 0;
+    let start = Instant::now();
+
+    let drive_res = receive::drive_decoder(&mut dec, &mut sink, |buf| {
+        let n = match total_samples {
+            Some(total) => total.saturating_sub(produced).min(CHUNK_SAMPLES as u64) as usize,
+            None => CHUNK_SAMPLES,
+        };
+        if n == 0 {
+            return Ok(0);
+        }
+        buf.resize(n, 0.0);
+        sim.fill_f32(buf);
+        produced += n as u64;
+
+        #[cfg(feature = "audio")]
+        if let Some((_, ref audio_sink)) = audio_monitor {
+            while audio_sink.len() >= 3 {
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            audio_sink.append(rodio::buffer::SamplesBuffer::new(1, SIM_RATE, buf.clone()));
+        }
+
+        if wall_clock_realtime {
+            let target = Duration::from_secs_f64(produced as f64 / SIM_RATE as f64);
+            if let Some(wait) = target.checked_sub(start.elapsed()) {
+                std::thread::sleep(wait);
+            }
+        }
+
+        Ok(n)
+    });
+
+    if let Err(err) = drive_res {
+        if is_broken_pipe(&err) {
+            return Ok(SimEnd::BrokenPipe);
+        }
+        return Err(err);
+    }
+
+    #[cfg(feature = "audio")]
+    if let Some((_stream, audio_sink)) = audio_monitor {
+        audio_sink.sleep_until_end();
+    }
+
+    Ok(SimEnd::Complete)
 }
 
 fn generate_completion_script(shell: clap_complete::shells::Shell) {
