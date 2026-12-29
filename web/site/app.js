@@ -169,6 +169,7 @@ function drawView() {
   $('scale').hidden = $('waterfall').hidden = document.querySelector('.corner').hidden = view !== 'wide'
   $('tall').hidden = view !== 'tall'
   document.body.dataset.view = view
+  document.body.classList.toggle('rising', session.settings.rising)
   $('no-waterfall').hidden = view !== 'off'
   $('no-waterfall').title = VIEWS.off[1]
   const [next, label] = VIEWS[view]
@@ -198,6 +199,9 @@ function drawWaterfall() {
   $('unlock').style.left = right ? `calc(${place(lock + width / 2)} + 6px)` : ''
   $('unlock').style.right = right ? '' : `calc(${100 - (lock - width / 2 - LOW) / (HIGH - LOW) * 100}% + 6px)`
 }
+
+/** How far down this is, which is so far from the newest. */
+const upright = (y, high) => session.settings.rising ? high - y : y
 
 /** By their key, the words that these letters make. */
 function wordsOf(letters) {
@@ -230,7 +234,7 @@ function drawLetters() {
     const left = l.hz > LOW + (HIGH - LOW) * 0.75         // no room to the right of it
     const side = left ? -1 : 1
     const x = (l.hz - LOW + side * BESIDE) / (HIGH - LOW) * wide + side * 4
-    const [top, bottom] = [l.to, l.from].map((row) => waterfall.y(row) / HEIGHT * high)
+    const [top, bottom] = [l.to, l.from].map((row) => upright(waterfall.y(row) / HEIGHT * high, high)).sort((a, b) => a - b)
     const y = (top + bottom) / 2
     const at = left ? x - 6 - (word.length - l.column) * step : x + 6 + l.column * step
     g.globalAlpha = l.maybe ? 0.55 : 1
@@ -281,7 +285,9 @@ function drawTall() {
   shownAt = now
   shownRow = moving ? Math.max(rows - 5, Math.min(rows, shownRow + passed * (1 + (rows - 2 - shownRow) * 0.1))) : rows
   const px = SPEED * ROW          // to a row
-  const yOf = (row) => (shownRow + 0.5 - row) * px
+  const yOf = (row) => upright((shownRow + 0.5 - row) * px, high)
+  /** From top to bottom, whichever of them is newer. */
+  const span = ({ from, to }) => [yOf(from), yOf(to)].sort((a, b) => a - b)
 
   // each row is around the pitch of the mark that is nearest: two stations are both in the middle
   const marks = waterfall.down ? [...waterfall.marks, waterfall.down] : waterfall.marks
@@ -305,7 +311,11 @@ function drawTall() {
   g.clearRect(0, 0, wide, high)
   const lane = Math.min(72, wide * 0.42)          // of the signal; the letters are beside it
   g.globalAlpha = 0.5
-  g.drawImage(strip, 0, yOf(rows + 0.5), lane, count * px)
+  g.save()
+  g.translate(0, yOf(rows + 0.5))
+  if (settings.rising) g.scale(1, -1)
+  g.drawImage(strip, 0, 0, lane, count * px)
+  g.restore()
 
   // darker behind the marks, so that the gaps between them are seen
   g.globalAlpha = 0.7
@@ -314,8 +324,8 @@ function drawTall() {
 
   const words = wordsOf(waterfall.letters)
   for (const m of marks) {
-    const [top, bottom] = [yOf(m.to), yOf(m.from)]
-    if (top > high) continue
+    const [top, bottom] = span(m)
+    if (top > high || bottom < 0) continue
     g.globalAlpha = (m.letter ? m.letter.maybe ? 0.6 : 1 : 0.65) * (0.45 + 0.55 * m.strength)
     g.fillStyle = m.letter ? colorOf(m.letter, words) : '#c4c8cc'
     g.fillRect(lane / 2 - 9, top, 18, Math.max(1.5, bottom - top))
@@ -328,11 +338,12 @@ function drawTall() {
     const step = g.measureText('0').width
     const room = Math.max(1, Math.floor((wide - lane - 12) / step))
     for (const l of waterfall.letters) {
-      const y = (yOf(l.from) + yOf(l.to)) / 2
-      if (y > high + 10) continue
+      const [top, bottom] = span(l)
+      const y = (top + bottom) / 2
+      if (y > high + 10 || y < -10) continue
       g.globalAlpha = l.maybe ? 0.55 : 1
       g.fillStyle = colorOf(l, words)
-      g.fillRect(lane + 3, yOf(l.to), 2, Math.max(2, yOf(l.from) - yOf(l.to)))
+      g.fillRect(lane + 3, top, 2, Math.max(2, bottom - top))
       g.fillText(l.text, lane + 9 + l.column % room * step, y)
       tallLetters.push({ y, word: l.word })
     }

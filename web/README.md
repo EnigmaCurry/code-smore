@@ -14,6 +14,7 @@ It does what the [Android app](../android/README.md) does:
   its past. The button in its corner hides it, then shows the wide one, then the tall one again. The tall one has each
   dit and dah as long as it was keyed: gray when just heard, and in color when it is of a letter. Those that stay gray
   were not copied. Tap a letter to hear its word.
+- **Either way up**: a setting puts the newest at the bottom, so that words read downwards.
 - **Live telemetry**: speed, SNR, estimated RST and the decoder's confidence.
 - **Live copy**: callsigns in cyan. Only what is final is shown, a few seconds after it was heard.
 - **Unfinalized letters**: a setting shows them too, here and on the waterfall, about a second after they were
