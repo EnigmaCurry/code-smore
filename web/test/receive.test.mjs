@@ -4,8 +4,8 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { COLUMNS, Decoder } from '../site/decoder.js'
 import { RATE, Recording, Resampler, wav } from '../site/recording.js'
-import { add, certain, EMPTY, guessGoesOn, isCall, parseCopy, textOf } from '../site/transcript.js'
-import { column, Waterfall } from '../site/waterfall.js'
+import { add, certain, EMPTY, guessGoesOn, isCall, keyed, parseCopy, textOf } from '../site/transcript.js'
+import { column, HEIGHT, Waterfall } from '../site/waterfall.js'
 
 const near = (a, b, by) => assert.ok(Math.abs(a - b) <= by, `${a} is not ${b}`)
 const copy = (tokens, more = {}) => ({
@@ -109,7 +109,34 @@ test('a tap finds the signal beside it', () => {
   w.add(new Uint8Array(COLUMNS * 500))  // more than fits
 })
 
+test('letters go down with their signal', () => {
+  const w = new Waterfall()
+  w.add(new Uint8Array(COLUMNS * 100))
+  const write = (text, word, hz, from) => w.write({ text, word, hz, lane: 0, from, to: from + 0.5 }, 20)
+  write('<SK>', 1, 600, 1)
+  write('E', 1, 640, 2)
+  write('T', 3, null, 3)                // of no known pitch: nowhere to write it
+  assert.deepEqual(w.letters.map((l) => [l.text, l.column, l.hz]), [['<SK>', 0, 600], ['E', 4, 600]])
+  near(w.y(w.letters[0].from), 100.5 - 20 - 1.08 / 0.05, 1e-9)
+  assert.ok(w.letters[0].to <= w.letters[1].from - 2)
+  const y = w.y(w.letters[1].to)
+  w.add(new Uint8Array(COLUMNS * 10))
+  near(w.y(w.letters[1].to), y + 10, 1e-9)
+  w.add(new Uint8Array(COLUMNS * (HEIGHT - 45)))
+  assert.ok(w.y(w.letters[0].to) > HEIGHT && w.y(w.letters[1].to) < HEIGHT)      // stays for the rest of its word
+  w.add(new Uint8Array(COLUMNS * 45))
+  assert.equal(w.letters.length, 0)
+})
+
 // -- the decoder itself, as the browser runs it --
+
+function noise(seconds) {
+  let seed = 1
+  return Float32Array.from({ length: seconds * RATE }, () => {
+    seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5
+    return 0.02 * ((seed >>> 0) / 2 ** 32 - 0.5)
+  })
+}
 
 /** Keyed at 20 WPM, from `at` seconds. */
 function key(pcm, code, at, hz, loud) {
@@ -125,12 +152,7 @@ function key(pcm, code, at, hz, loud) {
 }
 
 test('copies a locked station beside a louder one', () => {
-  const pcm = new Float32Array(22 * RATE)
-  let seed = 1
-  for (let i = 0; i < pcm.length; i++) {
-    seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5
-    pcm[i] = 0.02 * ((seed >>> 0) / 2 ** 32 - 0.5)
-  }
+  const pcm = noise(22)
   key(pcm, '-.-. --.-  -.. .  .- .. --... -..- .--.', 6, 550, 0.1)
   key(pcm, '- . ... -  - . ... -  - . ... -', 6.3, 850, 0.2)
   const wasm = new WebAssembly.Module(readFileSync(new URL('../site/code_smore.wasm', import.meta.url)))
@@ -150,4 +172,32 @@ test('copies a locked station beside a louder one', () => {
     near(t.messages[0].pitch, hz, 20)
     near(rows, 437, 5)
   }
+})
+
+test('letters are level with their keying', () => {
+  const pcm = noise(14)
+  key(pcm, '-.-. --.-  -.. .  -.-', 3, 600, 0.2)
+  const wasm = new WebAssembly.Module(readFileSync(new URL('../site/code_smore.wasm', import.meta.url)))
+  const d = new Decoder(wasm, RATE)
+  const w = new Waterfall()
+  const heard = []              // of each row, the brightness at the pitch
+  const letters = []
+  let wpm = null
+  const take = (c) => {
+    wpm = c.telemetry.wpm ?? wpm
+    for (const t of c.tokens) if (t.text !== ' ') { w.write({ text: t.text, word: t.at, hz: 600, lane: 0, ...keyed(t, wpm) }, 0); letters.push(w.letters.at(-1)) }
+  }
+  for (let i = 0; i < pcm.length; i += 1600) {
+    take(d.push(pcm.subarray(i, i + 1600)))
+    const rows = d.waterfall()
+    for (let y = 0; y < rows.length; y += COLUMNS) heard.push(rows[y + column(600)])
+    w.add(rows)
+  }
+  take(d.close())
+  assert.equal(letters.map((l) => l.text).join(''), 'CQDEK')
+  // from the first row to the last with its signal; units of 60 ms: C 11, 3 between, Q 13, 5 between, D 7, 3 between, E 1, 5 between, K 9
+  const begins = [0, 14, 32, 42, 48].map((units) => 3 + units * 0.06)
+  letters.forEach((l, i) => near(l.from, (begins[i] + 0.08) / 0.05, 1.5))
+  letters.forEach((l, i) => near(l.to - l.from, [11, 13, 7, 1, 9][i] * 0.06 / 0.05, 1.5))
+  near(heard.findIndex((v) => v > 128), letters[0].from, 2)
 })

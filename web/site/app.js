@@ -127,6 +127,10 @@ picture.height = HEIGHT
 const paint = picture.getContext('2d')
 const image = paint.createImageData(COLUMNS, HEIGHT)
 const pointer = el('b')
+const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim()
+const MONO = css('--mono')
+const COLOR = { call: css('--cyan'), lanes: [css('--green'), css('--peach')] }
+const BESIDE = 25               // Hz from the pitch of a signal to the edge of what is seen of it
 for (let hz = LOW; hz <= HIGH; hz += 100) {
   const label = el('span', { textContent: hz === HIGH ? 'Hz' : hz })
   label.style.left = place(hz)
@@ -157,6 +161,7 @@ $('waterfall').onkeydown = (e) => {
 function drawWaterfall() {
   new Uint32Array(image.data.buffer).set(session.waterfall.pixels)
   paint.putImageData(image, 0, 0)
+  drawLetters()
   const { lock } = session
   const hz = lock ?? (session.signal ? session.telemetry.hz : null)
   pointer.hidden = hz == null
@@ -173,6 +178,41 @@ function drawWaterfall() {
   const right = lock < (LOW + HIGH) / 2
   $('unlock').style.left = right ? `calc(${place(lock + width / 2)} + 6px)` : ''
   $('unlock').style.right = right ? '' : `calc(${100 - (lock - width / 2 - LOW) / (HIGH - LOW) * 100}% + 6px)`
+}
+
+/** Each character level with its keying, one step further to the side than the one before it, so that a word can be read. */
+function drawLetters() {
+  const c = $('letters')
+  c.hidden = !session.settings.letters
+  if (c.hidden) return
+  const [wide, high] = [c.clientWidth, c.clientHeight]
+  const [w, h] = [wide, high].map((v) => Math.round(v * devicePixelRatio))
+  if (c.width !== w || c.height !== h) { c.width = w; c.height = h }
+  const g = c.getContext('2d')
+  g.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0)
+  g.clearRect(0, 0, wide, high)
+  g.font = `bold 13px ${MONO}`
+  g.textBaseline = 'middle'
+  g.lineJoin = 'round'
+  const step = g.measureText('0').width + 1
+  const { waterfall } = session
+  const words = new Map()
+  for (const l of waterfall.letters) words.set(l.word, (words.get(l.word) ?? '') + l.text)
+  for (const l of waterfall.letters) {
+    const word = words.get(l.word)
+    const left = l.hz > LOW + (HIGH - LOW) * 0.75         // no room to the right of it
+    const side = left ? -1 : 1
+    const x = (l.hz - LOW + side * BESIDE) / (HIGH - LOW) * wide + side * 4
+    const [top, bottom] = [l.to, l.from].map((row) => waterfall.y(row) / HEIGHT * high)
+    const y = (top + bottom) / 2
+    const at = left ? x - 6 - (word.length - l.column) * step : x + 6 + l.column * step
+    g.fillStyle = isCall(word) ? COLOR.call : COLOR.lanes[l.lane]
+    g.fillRect(x - 1, top, 2, Math.max(2, bottom - top))
+    g.strokeStyle = 'rgb(2 3 15 / .85)'
+    g.lineWidth = 4
+    g.strokeText(l.text, at, y)
+    g.fillText(l.text, at, y)
+  }
 }
 
 function drawTelemetry() {

@@ -2,7 +2,7 @@
 import { Library } from './library.js'
 import { Player } from './player.js'
 import { RATE } from './recording.js'
-import { add, EMPTY, textOf } from './transcript.js'
+import { add, EMPTY, keyed, textOf } from './transcript.js'
 import { Waterfall } from './waterfall.js'
 
 const MARGIN = 0.5
@@ -15,7 +15,7 @@ export const DISPLAY = 'display'
 export const FILE = 'file'
 const END = { tokens: [], guess: '', pitch: null, end: true, signal: false, level: -100, telemetry: {} }
 
-const DEFAULTS = { width: 120, size: 22, guess: true, screenOn: true, deaf: true, source: '', output: '' }
+const DEFAULTS = { width: 120, size: 22, guess: true, letters: true, screenOn: true, deaf: true, source: '', output: '' }
 
 export class Session {
   /** Called when anything here has changed. */
@@ -270,6 +270,8 @@ export class Session {
 
   #on = {
     copy: ({ id, offset, copy, rows }) => {
+      const from = this.#receivings.get(id)
+      if (from) from.row ??= this.waterfall.rows
       this.#take(id, offset, copy)
       this.waterfall.add(rows)
       if (this.#receiving?.id === id) {
@@ -300,6 +302,7 @@ export class Session {
     const was = this.transcript
     const now = add(was, copy, { offset, epoch: from.epoch, run: this.#run, after: from.after, file: from.file })
     this.transcript = now
+    this.#annotate(copy, offset, from.row ?? this.waterfall.rows)
     // those that were open, or are new, and are not open any more
     const open = now.open ? now.messages.at(-1) : null
     const before = was.messages.at(-1)?.id ?? 0
@@ -307,6 +310,18 @@ export class Session {
     if (open && copy.tokens.length && performance.now() - this.#saved > 10_000) {
       this.#saved = performance.now()       // while it is being received, so that it is not lost with the page
       this.#keep(this.library.add(open))
+    }
+  }
+
+  /** Writes what was copied on the waterfall, in the words and lanes of the transcript. */
+  #annotate(copy, offset, row) {
+    for (const token of copy.tokens) {
+      if (!token.text.trim()) continue
+      const at = offset + token.at
+      const m = this.transcript.messages.findLast((m) => m.words[0].from <= at)
+      if (!m) continue
+      const word = m.words.findLast((w) => w.from <= at).from
+      this.waterfall.write({ text: token.text, word, hz: token.hz ?? m.pitch, lane: m.lane, ...keyed(token, copy.telemetry.wpm ?? m.telemetry.wpm) }, row)
     }
   }
 

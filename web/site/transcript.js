@@ -8,6 +8,7 @@ const APART = 30        // Hz; one station wanders by less than ten
 /** Words of their own, though they are often keyed close to the next. */
 const SIGNS = new Set(['<BK>', '<KN>', '<SK>', '<AS>', '+', '=', 'R~'])
 const SLOW = 13         // when the speed is not known: rather too much sound than too little
+const USUAL = 20        // the same, for where a character is on the waterfall
 
 const CODE = {
   A: '.-', B: '-...', C: '-.-.', D: '-..', E: '.', F: '..-.', G: '--.', H: '....', I: '..', J: '.---', K: '-.-', L: '.-..', M: '--',
@@ -21,6 +22,18 @@ export function keyingSeconds(token, wpm) {
   let units = 0
   for (const c of token.replace(/^[<>]+|[<>]+$/g, '')) for (const e of CODE[c] ?? '--..--') units += e === '-' ? 4 : 2
   return units * 1.2 / Math.max(wpm, 5)
+}
+
+/**
+ * When this character or prosign was on the air, about, in the seconds of its token's time: {from, to}. The decoder hears
+ * a character only as its first element ends, and says that time; of a prosign, and only of that, it says the beginning.
+ */
+export function keyed({ text, at }, wpm) {
+  wpm ??= USUAL
+  const unit = 1.2 / Math.max(wpm, 5)
+  const dit = CODE[text] ? CODE[text][0] === '.' : '.?+'.includes(text)
+  const from = text.startsWith('<') || text === 'R~' ? at : at - (dit ? 0.75 : 2.8) * unit
+  return { from, to: from + keyingSeconds(text, wpm) - unit }
 }
 
 /** What the decoder says, for the screen: tokens are {text, at, hz}. */

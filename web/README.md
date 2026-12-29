@@ -8,6 +8,9 @@ It does what the [Android app](../android/README.md) does:
 
 - **Waterfall**: 300 to 1200 Hz, the newest on top. Tap a signal to lock the
   decoder on to it, tap it again to let go; or use the arrow keys and Escape.
+- **Letters on the waterfall**: each character that is final is written beside its
+  signal, with a line along its keying. That is a few seconds after it was heard, so part of the way down.
+  A setting hides them.
 - **Live telemetry**: speed, SNR, estimated RST and the decoder's confidence.
 - **Live copy**: callsigns in cyan. The dim text at the end may still change;
   a setting hides it, so that only what is final is shown, a few seconds later.

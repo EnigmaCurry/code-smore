@@ -3,6 +3,10 @@ import { COLUMNS, HIGH, LOW } from './decoder.js'
 export const HEIGHT = 160           // eight seconds
 const STEP = (HIGH - LOW) / (COLUMNS - 1)
 const NEAR = 40
+// of spectrum.rs: seconds from one row to the next, and from the middle of a row's sound to its end
+const ROW = 0.05
+const LATE = 0.08
+const GAP = 2               // rows, at least, between the lines of two characters
 
 export const column = (hz) => Math.max(0, Math.min(COLUMNS - 1, Math.round((hz - LOW) / STEP)))
 export const pitch = (column) => LOW + column * STEP
@@ -24,11 +28,18 @@ const COLORS = Uint32Array.from({ length: 256 }, (_, i) => {
 export class Waterfall {
   pixels = new Uint32Array(COLUMNS * HEIGHT).fill(COLORS[0])
   #values = new Uint8Array(COLUMNS * HEIGHT)
+  /** How many there have been. */
+  rows = 0
+  /** Those of the words still in the picture, oldest first: {text, word, column, hz, lane, from, to}; from and to are rows. */
+  letters = []
 
   /** Rows from Decoder.waterfall. */
   add(rows) {
     const n = rows.length / COLUMNS
     const fresh = Math.min(n, HEIGHT)
+    this.rows += n
+    const seen = new Set(this.letters.filter((l) => this.y(l.to) < HEIGHT).map((l) => l.word))
+    this.letters = this.letters.filter((l) => seen.has(l.word))
     this.#values.copyWithin(fresh * COLUMNS, 0)
     this.pixels.copyWithin(fresh * COLUMNS, 0)
     for (let y = 0; y < fresh; y++) {
@@ -39,6 +50,24 @@ export class Waterfall {
       }
     }
   }
+
+  /**
+   * A character beside its signal. from, to: when it was keyed, in seconds after the row `start`; word: the same for all
+   * of a word. The word stays at the pitch of its first character.
+   */
+  write({ text, word, hz, lane, from, to }, start) {
+    const before = this.letters.findLast((l) => l.word === word)
+    if (before) hz = before.hz
+    if (hz == null) return
+    const row = (t) => start + (t + LATE) / ROW
+    // the speed is not exact: the line of the one before is to end before this one's begins
+    const last = this.letters.at(-1)
+    if (last) last.to = Math.max(last.from, Math.min(last.to, row(from) - GAP))
+    this.letters.push({ text, word, hz, lane, column: before ? before.column + before.text.length : 0, from: row(from), to: row(to) })
+  }
+
+  /** How far down the picture this row is, in rows. */
+  y(row) { return this.rows + 0.5 - row }
 
   /** The strongest signal of the last few seconds close to this pitch. */
   nearest(hz) {

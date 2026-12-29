@@ -34,6 +34,7 @@
     <div id="scale" aria-hidden="true"></div>
     <div id="waterfall" tabindex="0" role="slider" aria-label="Pitch to lock on to" aria-valuemin="300" aria-valuemax="1200">
       <canvas id="picture"></canvas>
+      <canvas id="letters" aria-hidden="true"></canvas>
       <p id="hint">Tap a signal to lock on to it</p>
       <div id="band" hidden></div>
       <button id="unlock" tabindex="-1" hidden></button>
@@ -83,6 +84,7 @@
   <fieldset data-setting="size"><legend>Size of the copy text</legend>
     <button class="chip" value="18">Small</button><button class="chip" value="22">Medium</button><button class="chip" value="28">Large</button></fieldset>
   <label><span>Show the dim text, which may still change. Without it, the copy appears a few seconds later</span><input type="checkbox" data-setting="guess"></label>
+  <label><span>Show the copied letters on the waterfall, beside their signal</span><input type="checkbox" data-setting="letters"></label>
   <label><span>Keep the screen on while receiving</span><input type="checkbox" data-setting="screenOn"></label>
   <label><span>Do not copy a replay that the microphone hears. Turn this off if you listen with headphones</span><input type="checkbox" data-setting="deaf"></label>
   <label id="output-row"><span>Replay plays on</span><select id="output"></select></label>
