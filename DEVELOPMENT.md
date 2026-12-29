@@ -144,10 +144,15 @@ just android-keystore
 This makes `~/code-smore.jks` (keep a backup of it and of its password)
 and stores it with `gh secret set` as `ANDROID_KEYSTORE_BASE64`,
 `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_PASSWORD` and
-`ANDROID_KEY_ALIAS`. Without them the APK is signed with a debug key,
-which is different on every run, so no release would install over the
-one before it. See [android/README.md](android/README.md#release-apk).
+`ANDROID_KEY_ALIAS`. See
+[android/README.md](android/README.md#release-apk).
 
-The release workflow can also be started by hand on any branch (Actions
-→ Release → Run workflow): it builds everything, the APK too, and keeps
-it as artifacts of the run without releasing or publishing anything.
+A tagged release of the upstream repository needs these secrets: without
+them the workflow fails, rather than publish an APK signed with a debug
+key, which no later release could be installed over. Forks, and runs
+started by hand, sign with the debug key when the secrets are not set.
+
+The release workflow can be started by hand on any branch or tag
+(Actions → Release → Run workflow): it builds everything, the APK too,
+and keeps it as artifacts of the run. Only the push of a tag releases
+and publishes.

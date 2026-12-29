@@ -182,21 +182,16 @@ jobs:
         shell: bash
         run: echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION" >> "$GITHUB_ENV"
 
-      - name: Cache the NDK
-        id: ndk_cache
-        uses: actions/cache@v4
-        with:
-          path: ${{ env.ANDROID_NDK_HOME }}
-          key: ${{ runner.os }}-ndk-${{ env.ANDROID_NDK_VERSION }}
-
+      # The runner image has this NDK already. Should it ever not, this fetches it:
       - name: Install the NDK
-        if: steps.ndk_cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ANDROID_NDK_VERSION" >/dev/null || true
+          if [ ! -d "$ANDROID_NDK_HOME" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ANDROID_NDK_VERSION" >/dev/null || true
+          fi
           test -d "$ANDROID_NDK_HOME"
 
-      # So that Gradle can fetch what the runner does not have, such as platforms;android-37:
+      # So that Gradle can fetch what the runner does not have, such as platforms;android-37.0:
       - name: Accept the SDK licenses
         shell: bash
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
@@ -239,15 +234,21 @@ jobs:
             exit 1
           fi
 
-      # Without the secret (a fork, or before `just android-keystore`) the APK is signed with the debug key.
+      # A tagged release of the upstream repository must be signed with the release key: an APK signed with the
+      # debug key would not install over the release before it, nor the next one over it. Anything else (a run by
+      # hand, a fork) is signed with the debug key when there is no secret.
       - name: Decode the signing keystore
         shell: bash
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          REQUIRE_RELEASE_KEY: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.repository == 'EnigmaCurry/code-smore' }}
         run: |
           if [[ -n "${ANDROID_KEYSTORE_BASE64}" ]]; then
             printf %s "${ANDROID_KEYSTORE_BASE64}" | base64 -d > "$RUNNER_TEMP/code-smore.jks"
             echo "ANDROID_KEYSTORE=$RUNNER_TEMP/code-smore.jks" >> "$GITHUB_ENV"
+          elif [[ "${REQUIRE_RELEASE_KEY}" == "true" ]]; then
+            echo "::error::The ANDROID_KEYSTORE_BASE64 secret is not set, and a release is not to be signed with the debug key. Run \`just android-keystore\` once to make the keystore and store the secrets, then tag again."
+            exit 1
           else
             echo "::warning::ANDROID_KEYSTORE_BASE64 is not set: the APK is signed with the debug key"
           fi
@@ -272,7 +273,7 @@ jobs:
   release:
     name: Release
     needs: [build, android]
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -289,11 +290,12 @@ jobs:
       uses: softprops/action-gh-release@v2
       with:
         files: dist/*
+        fail_on_unmatched_files: true
 
   publish:
     name: Publish crate
     needs: release
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     steps:
     - name: Checkout

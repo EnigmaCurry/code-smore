@@ -3,6 +3,11 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// The version of code-smore, of which this is a part.
+val cargoVersion = Regex("""(?m)^version\s*=\s*"([^"]+)"""")
+    .find(rootProject.file("../Cargo.toml").readText())
+    ?.groupValues?.get(1) ?: "0.0.0"
+
 android {
     namespace = "com.enigmacurry.code_smore"
     compileSdk = 37
@@ -11,11 +16,11 @@ android {
         applicationId = "com.enigmacurry.code_smore"
         minSdk = 26
         targetSdk = 36
-        // A release build gets its name from `just android-apk` (Cargo.toml's version). The code is the minutes since
+        // The name is Cargo.toml's version, unless `just android-apk` gives another. The code is the minutes since
         // 2020, so each build installs over the one before it without anybody keeping count.
         versionCode = (findProperty("codeSmoreVersionCode") as String?)?.toInt()
             ?: ((System.currentTimeMillis() - 1_577_836_800_000L) / 60_000).toInt()
-        versionName = findProperty("codeSmoreVersionName") as String? ?: "0.2.0"
+        versionName = findProperty("codeSmoreVersionName") as String? ?: cargoVersion
         ndk { abiFilters += "arm64-v8a" }
     }
 
@@ -25,11 +30,13 @@ android {
     val keystore = System.getenv("ANDROID_KEYSTORE")?.takeIf { it.isNotEmpty() }
     signingConfigs {
         if (keystore != null) {
+            val storePass = System.getenv("ANDROID_KEYSTORE_PASSWORD")?.takeIf { it.isNotEmpty() }
+            require(storePass != null) { "ANDROID_KEYSTORE is set, but ANDROID_KEYSTORE_PASSWORD is empty or unset" }
             create("release") {
                 storeFile = file(keystore)
-                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                storePassword = storePass
                 keyAlias = System.getenv("ANDROID_KEY_ALIAS")?.takeIf { it.isNotEmpty() } ?: "code-smore"
-                keyPassword = System.getenv("ANDROID_KEY_PASSWORD")?.takeIf { it.isNotEmpty() } ?: storePassword
+                keyPassword = System.getenv("ANDROID_KEY_PASSWORD")?.takeIf { it.isNotEmpty() } ?: storePass
             }
         }
     }

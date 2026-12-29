@@ -56,8 +56,8 @@ their GitHub releases and updates them when a new one is published.
 
 A release has one `.apk`, `code-smore-v<version>-android-arm64.apk`, beside the
 desktop archives, which Obtainium does not look at. So there is nothing to
-choose and no filter to set. Should you want one anyway, **Custom APK link
-filter by regular expression** takes `code-smore-.*-android-arm64\.apk$`.
+choose and no filter to set. Should you want one anyway, **Filter links by
+regex** takes `code-smore-.*-android-arm64\.apk$`.
 
 ### By hand
 
@@ -116,7 +116,9 @@ then offers to store it as the GitHub Actions secrets of the repository, with
 `gh`: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`,
 `ANDROID_KEY_PASSWORD` and `ANDROID_KEY_ALIAS`. The
 [release workflow](../.github/workflows/release.yml) signs the APK of each
-tagged release with them, and attaches it to the release. Back the keystore up:
+tagged release with them, and attaches it to the release. Without them it
+fails for a tagged release of this repository, and signs with the debug key
+anywhere else (a fork, or a run started by hand). Back the keystore up:
 with another key, everybody has to uninstall before they can update.
 
 `native/` is the JNI face of the receiver, which is in [../receiver](../receiver) and

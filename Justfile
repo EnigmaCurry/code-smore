@@ -157,6 +157,12 @@ android-apk VERSION="":
     if [ -n "${ANDROID_HOME:-}" ] && [ ! -f android/local.properties ]; then
       echo "sdk.dir=$ANDROID_HOME" > android/local.properties
     fi
+    # Gradle would look for a relative keystore in android/app, and knows nothing of ~.
+    if [ -n "${ANDROID_KEYSTORE:-}" ]; then
+      ANDROID_KEYSTORE="${ANDROID_KEYSTORE/#\~/$HOME}"
+      [[ "$ANDROID_KEYSTORE" == /* ]] || ANDROID_KEYSTORE="$PWD/$ANDROID_KEYSTORE"
+      export ANDROID_KEYSTORE
+    fi
     (cd android && ./gradlew assembleRelease -PcodeSmoreVersionName="$ver")
     name="code-smore-v${ver}-android-arm64.apk"
     mkdir -p dist
@@ -181,6 +187,7 @@ android-keystore KEYSTORE="":
     fi
     keystore="{{KEYSTORE}}"
     keystore="${keystore:-$HOME/code-smore.jks}"
+    keystore="${keystore/#\~/$HOME}"
     alias=code-smore
     read -rsp "Keystore password: " ANDROID_KEYSTORE_PASSWORD; echo
     export ANDROID_KEYSTORE_PASSWORD
@@ -199,7 +206,13 @@ android-keystore KEYSTORE="":
       chmod 600 "$keystore"
       echo "created $keystore; back it up: updates must be signed with the same key"
     fi
-    read -rp "Store it as secrets of $(gh repo view --json nameWithOwner -q .nameWithOwner)? [y/N] " ok
+    if ! command -v gh >/dev/null 2>&1; then
+      echo "gh not found: the keystore is at $keystore, and no secrets were set"
+      exit 0
+    fi
+    repo="$(gh repo view --json nameWithOwner -q .nameWithOwner)" \
+      || { echo "gh repo view failed; keystore kept at $keystore" >&2; exit 1; }
+    read -rp "Store it as secrets of $repo? [y/N] " ok
     [ "$ok" = y ] || [ "$ok" = Y ] || exit 0
     base64 < "$keystore" | tr -d '\n' | gh secret set ANDROID_KEYSTORE_BASE64
     printf %s "$ANDROID_KEYSTORE_PASSWORD" | gh secret set ANDROID_KEYSTORE_PASSWORD
