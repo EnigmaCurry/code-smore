@@ -93,6 +93,13 @@ export class Session {
 
   #say(text, action = null, act = null) { this.problem = text ? { text, action, act } : null; this.onchange() }
   dismiss() { this.#say(null) }
+  /** Something that the user may do. */
+  offer(text, action, act) { this.#say(text, action, act) }
+
+  /** Would nothing be lost with the page? The sound of what is not bookmarked would. */
+  get untouched() {
+    return !this.live && !this.starting && !this.clip && !this.file && !this.transcript.messages.length && !this.library.messages.some((m) => m.run === this.#run)
+  }
 
   // -- where the sound comes from --
 

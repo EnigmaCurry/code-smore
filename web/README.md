@@ -68,7 +68,8 @@ just web-serve      # http://localhost:8080
 give the microphone only to pages with https, or from localhost.
 
 Each push to master publishes it at <https://EnigmaCurry.github.io/code-smore/app/>
-(`.github/workflows/web.yml`). `root/` is the front page of that site, which leads there.
+(`.github/workflows/web.yml`). Browsers get the new version with the next load. A page that is open looks for one every
+half hour and when it is shown again, and loads it by itself if nothing would be lost, or else offers to. `root/` is the front page of that site, which leads there.
 
 `native/` is the WebAssembly face of the receiver, which is in [../receiver](../receiver)
 and is the Android app's too. There is no framework and no bundler: `worker.js` decodes and keeps the

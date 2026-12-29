@@ -766,4 +766,22 @@ function changed() {
 session.onchange = changed
 draw()
 
-navigator.serviceWorker?.register('sw.js').catch(() => {})
+// -- a new version of the page --
+
+const { serviceWorker } = navigator
+// not the first one: that is of this version
+let had = !!serviceWorker?.controller
+serviceWorker?.addEventListener('controllerchange', async () => {
+  if (!had) { had = true; return }
+  // this page may be of the new one already
+  const page = await fetch('./').then((r) => r.text()).catch(() => '')
+  const version = page.match(/data-version="([^"]*)"/)?.[1]
+  if (!version || version === document.documentElement.dataset.version) return
+  if (session.untouched && !document.querySelector('dialog[open]')) location.reload()
+  else session.offer('There is a new version of this page. Loading it clears the copy, and only bookmarks keep their sound.', 'Load it', () => location.reload())
+})
+serviceWorker?.register('sw.js', { updateViaCache: 'none' }).then((registration) => {
+  const look = () => { if (document.visibilityState === 'visible') registration.update().catch(() => {}) }
+  document.addEventListener('visibilitychange', look)
+  setInterval(look, 30 * 60_000)
+}).catch(() => {})

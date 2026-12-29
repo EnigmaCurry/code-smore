@@ -35,6 +35,13 @@ jobs:
     - name: Build and test
       run: just web-test
 
+    # So that pages that are open find out that there is another
+    - name: Write the version
+      run: |
+        sed -i "s/^const VERSION = 'dev'$/const VERSION = '${GITHUB_SHA}'/" web/site/sw.js
+        sed -i "s/data-version=\"dev\"/data-version=\"${GITHUB_SHA}\"/" web/site/index.html
+        grep -q "$GITHUB_SHA" web/site/sw.js && grep -q "$GITHUB_SHA" web/site/index.html
+
     # Only its own directory: the coverage report is on the same site
     - name: Publish to github pages
       if: github.event_name == 'push' && github.ref == 'refs/heads/master'
