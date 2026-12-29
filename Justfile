@@ -192,6 +192,10 @@ web-zip VERSION="": web-build
     fi
     echo "packaged dist/$name.zip"
 
+# Generate headless web app screenshots into docs/screenshots/ (needs firefox and node)
+screenshots: web-build
+    node web/screenshots.mjs
+
 # Build the Android release APK into dist/ (signed with ANDROID_KEYSTORE if set, else the debug key)
 android-apk VERSION="":
     #!/usr/bin/env bash

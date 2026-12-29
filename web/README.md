@@ -4,6 +4,17 @@ Live CW copy in a browser, with code-smore's own decoder as WebAssembly. It is a
 static site: everything is decoded on your own device, and the page is not even
 allowed to send anything anywhere. Once opened, it also works without a network.
 
+![Code-Smore offline WebAssembly CW receiver decoding a two-station QSO](../docs/screenshots/web-dark-wide.png)
+
+| Light "Ink-on-Paper" theme, tall keying waterfall & selection replay | Custom four-color palette & built-in color picker |
+| :---: | :---: |
+| ![Light Ink-on-Paper theme with tall keying waterfall and Copy/Play selection popover](../docs/screenshots/web-light-tall.png) | ![Settings panel with custom four-color palette and built-in color picker](../docs/screenshots/web-themes.png) |
+
+<p align="center">
+  <img src="../docs/screenshots/web-mobile.png" alt="Mobile portrait view of Code-Smore web app" width="260"><br>
+  <em>Mobile portrait layout with spectrum waterfall, two-lane QSO copy, and waveform replay.</em>
+</p>
+
 It does what the [Android app](../android/README.md) does:
 
 - **Waterfall**: 300 to 1200 Hz. In the wide one, tap a signal to lock the
@@ -71,6 +82,7 @@ just web-build      # makes web/site/code_smore.wasm
 just web-test
 just web-serve      # http://localhost:8080
 just web-zip        # makes dist/code-smore-v<version>-web.zip
+just screenshots    # captures headless screenshots into docs/screenshots/ (needs firefox)
 ```
 
 `site/` is then the whole site, for any web server, in any directory of it. Browsers

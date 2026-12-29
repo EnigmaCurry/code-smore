@@ -10,7 +10,7 @@ keywords = ["morse", "cw", "amateur-radio", "ham-radio", "audio"]
 categories = ["command-line-utilities", "multimedia::audio"]
 readme = "README.md"
 documentation = "https://docs.rs/code-smore"
-exclude = ["android/", "ml/", "receiver/", "sample/", "web/"]
+exclude = ["android/", "docs/", "ml/", "receiver/", "sample/", "web/"]
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(coverage,coverage_nightly)'] }

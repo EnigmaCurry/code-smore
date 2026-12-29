@@ -6,6 +6,9 @@
 
 An offline Morse code (CW) decoder, sender, and character-recognition trainer.
 
+![Code-Smore offline WebAssembly CW receiver decoding a two-station QSO](docs/screenshots/web-dark-wide.png)
+*Offline WebAssembly CW receiver decoding a two-station QSO (`W1AW` and `K6XYZ`) with the 300–1200 Hz spectrum waterfall, two-lane copy, and decoded dit/dah replay.*
+
 ## Why copying real CW is hard
 
 Textbook Morse code has exact 1:3:7 timing (dit, dah, word space) on a steady
@@ -283,6 +286,15 @@ Available at [EnigmaCurry.github.io/code-smore/app/](https://EnigmaCurry.github.
   replaying audio when a radio sound adapter (such as a Digirig) may be
   connected, the app prompts so playback does not accidentally key a
   transmitter.
+
+| Light "Ink-on-Paper" theme, tall keying waterfall & selection replay | Custom four-color palette & built-in color picker |
+| :---: | :---: |
+| ![Light Ink-on-Paper theme with tall keying waterfall and Copy/Play selection popover](docs/screenshots/web-light-tall.png) | ![Settings panel with custom four-color palette and built-in color picker](docs/screenshots/web-themes.png) |
+
+<p align="center">
+  <img src="docs/screenshots/web-mobile.png" alt="Mobile portrait view of Code-Smore web app" width="260"><br>
+  <em>Mobile portrait layout with spectrum waterfall, two-lane QSO copy, and waveform replay.</em>
+</p>
 
 ### Android App
 
