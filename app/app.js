@@ -1,7 +1,7 @@
 // The page: draws what session has, and hands on what the user does.
 import { COLUMNS, HIGH, LOW } from './decoder.js'
 import { Picker } from './picker.js'
-import { Player } from './player.js'
+import { Player, waveformOf } from './player.js'
 import { wav } from './recording.js'
 import { DISPLAY, FILE, Session } from './session.js'
 import { isTheme, random, scheme, USUAL } from './theme.js'
@@ -562,18 +562,25 @@ const DIT = 6                   // px, at least: a clip that is then too long fo
 const WIDEST = 14               // px, at most
 let tape = { px: 1, left: 0, still: true }      // as it was drawn
 
-/** Its dits and dahs, as long as they were keyed, and their letters; what is played now is lit. Gray: not copied. */
+/** Its dits and dahs with their letters, or its full-clip waveform; what is played now is lit. Gray: not copied. */
 function drawCode() {
   const { playing, at } = session.player
   const c = $('code')
   const [wide, high] = [c.clientWidth, c.clientHeight]
+  const { seconds } = session.clip.sound
+  if (!wide || !high || !(seconds > 0)) return
   const [w, h] = [wide, high].map((v) => Math.round(v * devicePixelRatio))
   if (c.width !== w || c.height !== h) { c.width = w; c.height = h }
   const g = c.getContext('2d')
   g.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0)
   g.globalAlpha = 1
   g.clearRect(0, 0, wide, high)
-  const { seconds } = session.clip.sound
+  const fresh = !playing && !at
+  if (!session.settings.dits) {
+    drawWaveform(g, wide, high, seconds, at, fresh)
+    if (playing) changed()
+    return
+  }
   const dit = session.dit ?? 0.06
   const px = Math.min(WIDEST / dit, Math.max(DIT / dit, wide / seconds))       // to a second
   // if it is too long, the middle is what is played now; or it goes page by page, if things are not to move
@@ -581,7 +588,6 @@ function drawCode() {
   const left = !goes ? 0 : calm.matches ? Math.floor(at * px / wide) * wide : at * px - wide / 2
   tape = { px, left, still: !goes || calm.matches }
   const x = (t) => t * px - left
-  const fresh = !playing && !at
   const color = (letter, lane) => !letter ? '#c4c8cc' : letter.call ? COLOR.call : COLOR.lanes[lane]
   const bar = (from, to, top, tall) => { g.beginPath(); g.roundRect(from, top, Math.max(2, to - from), tall, Math.min(3, Math.max(2, to - from) / 2)); g.fill() }
 
@@ -619,6 +625,37 @@ function drawCode() {
     g.fillRect(x(at) - 0.5, 0, 1, 24)
   }
   if (playing) changed()
+}
+
+/** Symmetric amplitude waveform fitted edge-to-edge across the whole clip. */
+function drawWaveform(g, wide, high, seconds, at, fresh) {
+  const px = wide / seconds
+  tape = { px, left: 0, still: true }
+  const mid = high / 2
+  const maxHalf = Math.max(1, mid - 2)
+  const bars = Math.max(1, Math.floor(wide / 3))
+  const step = wide / bars
+  const barWidth = Math.max(1, step - 1)
+  const pad = (step - barWidth) / 2
+  const atX = at * px
+
+  g.globalAlpha = 1
+  g.fillStyle = css('--line')
+  g.fillRect(0, mid - 0.5, wide, 1)
+
+  const peaks = waveformOf(session.clip.sound, bars)
+  g.fillStyle = COLOR.lanes[session.clip.message?.lane ?? 0] ?? COLOR.lanes[0]
+  for (let i = 0; i < peaks.length; i++) {
+    const half = peaks[i] * maxHalf
+    if (half < 0.5) continue
+    g.globalAlpha = fresh || (i + 0.5) * step <= atX ? 1 : 0.35
+    g.fillRect(i * step + pad, mid - half, barWidth, half * 2)
+  }
+  if (!fresh) {
+    g.globalAlpha = 0.8
+    g.fillStyle = css('--text')
+    g.fillRect(atX - 0.5, 0, 1, high)
+  }
 }
 $('play').onclick = () => session.playClip()
 $('seek').oninput = () => session.scrub(Number($('seek').value))
@@ -764,6 +801,7 @@ function changed() {
   requestAnimationFrame(() => { due = false; draw() })
 }
 session.onchange = changed
+addEventListener('resize', changed)
 draw()
 
 // -- a new version of the page --

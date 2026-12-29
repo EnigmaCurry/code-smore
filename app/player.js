@@ -2,12 +2,16 @@
 
 const FADE = 0.005              // seconds: without it there is a click
 const LOUD = 0.67               // the loudest of it is played so
+const FLOOR = 0.01              // quietest peak to scale up by
+const PEAKS = 2048              // peak buckets kept for a sound's waveform
+const CHUNK = 65536             // samples read at once, so long files stay light
+const envelopes = new WeakMap() // AudioBuffer -> normalized peak envelope
 
 /** What the player plays: samples of any scale, as a sound of this rate. */
 export function soundOf(samples, rate, scale = 1) {
   const buffer = new AudioBuffer({ length: Math.max(1, samples.length), numberOfChannels: 1, sampleRate: rate })
   const to = buffer.getChannelData(0)
-  let peak = 0.01
+  let peak = FLOOR
   for (let i = 0; i < samples.length; i++) { to[i] = samples[i] * scale; peak = Math.max(peak, Math.abs(to[i])) }
   return { buffer, gain: LOUD / peak, seconds: buffer.duration }
 }
@@ -17,6 +21,61 @@ export function samplesOf({ buffer }, from, to) {
   const piece = new Float32Array(Math.max(0, Math.min(to, buffer.length) - from))
   if (piece.length) buffer.copyFromChannel(piece, 0, from)
   return piece
+}
+
+/** Normalized peak amplitude across the whole buffer, read in bounded chunks and kept per buffer. */
+function peaksOf(buffer) {
+  const total = buffer.length
+  if (!(total > 0)) return new Float32Array(0)
+  const kept = envelopes.get(buffer)
+  if (kept) return kept
+  const bins = Math.min(total, PEAKS)
+  const out = new Float32Array(bins)
+  const scratch = new Float32Array(Math.min(total, CHUNK))
+  let peak = FLOOR
+  let b = 0
+  for (let start = 0; start < total; start += scratch.length) {
+    const n = Math.min(scratch.length, total - start)
+    const slice = n === scratch.length ? scratch : scratch.subarray(0, n)
+    buffer.copyFromChannel(slice, 0, start)
+    const end = start + n
+    while (b < bins) {
+      const binStart = Math.floor(b * total / bins)
+      if (binStart >= end) break
+      const binEnd = Math.floor((b + 1) * total / bins)
+      const from = Math.max(start, binStart) - start
+      const to = Math.min(end, binEnd) - start
+      let max = out[b]
+      for (let i = from; i < to; i++) {
+        const v = Math.abs(slice[i])
+        if (v > max) max = v
+      }
+      out[b] = max
+      if (max > peak) peak = max
+      if (binEnd > end) break
+      b++
+    }
+  }
+  for (let i = 0; i < bins; i++) out[i] /= peak
+  envelopes.set(buffer, out)
+  return out
+}
+
+/** Normalized peak amplitude of `sound` (0..1) in `bars` buckets across the whole clip. */
+export function waveformOf(sound, bars) {
+  const buffer = sound?.buffer
+  const count = Number.isFinite(bars) ? Math.floor(bars) : 0
+  if (!(buffer?.length > 0) || count < 1) return new Float32Array(0)
+  const env = peaksOf(buffer)
+  const out = new Float32Array(count)
+  for (let i = 0; i < count; i++) {
+    const from = Math.floor(i * env.length / count)
+    const to = Math.max(from + 1, Math.floor((i + 1) * env.length / count))
+    let max = 0
+    for (let j = from; j < to; j++) if (env[j] > max) max = env[j]
+    out[i] = max
+  }
+  return out
 }
 
 export class Player {

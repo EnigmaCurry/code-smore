@@ -16,7 +16,19 @@ export const DISPLAY = 'display'
 export const FILE = 'file'
 const END = { tokens: [], guess: '', pitch: null, end: true, signal: false, level: -100, telemetry: {} }
 
-const DEFAULTS = { width: 120, size: 22, guess: true, letters: true, view: 'tall', minimized: false, rising: true, zoom: 1, screenOn: true, deaf: true, source: '', output: '', theme: null }
+const DEFAULTS = { width: 120, size: 22, guess: true, letters: true, dits: true, view: 'tall', minimized: false, rising: true, zoom: 1, screenOn: true, deaf: true, source: '', output: '', theme: null }
+
+/** Just this word's sound and keying out of an opened recording, or null if it has no samples. */
+export function wordClipOf(file, message, word, toSound = soundOf) {
+  const at = (t) => Math.max(0, Math.min(file.sound.seconds, t - file.tape.offset))
+  const from = at(beganAt(word, message.telemetry.wpm) - BEFORE)
+  const to = at(word.to + BEFORE)
+  if (!(to > from)) return null
+  const samples = samplesOf(file.sound, Math.round(from * RATE), Math.round(to * RATE))
+  if (!samples.length) return null
+  const keying = keyingOf(samples.map((v) => v * 32767), [word.text], { hz: message.pitch ?? message.telemetry.hz, wpm: message.telemetry.wpm })
+  return { message, word, sound: toSound(samples, RATE), title: word.text, keying }
+}
 
 export class Session {
   /** Called when anything here has changed. */
@@ -424,14 +436,21 @@ export class Session {
     return message.run === this.#run ? this.#read(from, to) : null
   }
 
-  /** In the recording that was opened, it is played there. */
+  /** In the recording that was opened, a whole message is played there; a word gets a clip of its own. */
   async replay(message, word = null) {
     const { file } = this
     if (file && this.#inFile(message)) {
-      const [first, last] = word ? [word, word] : [message.words[0], message.words.at(-1)]
+      if (word) {
+        const clip = wordClipOf(file, message, word)
+        if (!clip) return
+        this.player.stop()
+        this.clip = clip
+        this.onchange()
+        return this.#play()
+      }
       const at = (t) => Math.max(0, Math.min(file.sound.seconds, t - file.tape.offset))
       if (this.clip !== file) { this.player.stop(); this.clip = file }
-      return this.#play(at(beganAt(first, message.telemetry.wpm) - BEFORE), at(last.to + BEFORE))
+      return this.#play(at(beganAt(message.words[0], message.telemetry.wpm) - BEFORE), at(message.words.at(-1).to + BEFORE))
     }
     const pcm = await this.sound(message, word)
     if (!pcm) return this.#say(GONE)
