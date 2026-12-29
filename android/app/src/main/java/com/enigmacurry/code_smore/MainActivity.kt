@@ -68,6 +68,7 @@ class MainActivity : ComponentActivity() {
 
     private fun toggle() {
         if (session.live) session.stop()
+        else if (session.source == Source.Simulated) session.startSimulated()
         else if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) begin()
         else askToRecord.launch(
             listOfNotNull(Manifest.permission.RECORD_AUDIO, if (Build.VERSION.SDK_INT >= 33) Manifest.permission.POST_NOTIFICATIONS else null).toTypedArray(),

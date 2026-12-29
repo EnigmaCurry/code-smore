@@ -105,7 +105,12 @@ private fun SourceRow(session: Session, toggle: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f)) {
             Row(Modifier.clickable { open = true }.padding(vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(if (session.source == Source.System) Icons.speaker else Icons.mic, null, Modifier.size(20.dp))
+                val sourceIcon = when (session.source) {
+                    Source.System -> Icons.speaker
+                    Source.Simulated -> Icons.receive
+                    else -> Icons.mic
+                }
+                Icon(sourceIcon, null, Modifier.size(20.dp))
                 Text(session.source?.let(session::name) ?: "No microphone", Modifier.weight(1f, fill = false).padding(start = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Icon(Icons.down, "Choose", Modifier.size(20.dp))
             }
@@ -125,9 +130,51 @@ private fun SourceRow(session: Session, toggle: () -> Unit) {
             Text("%02d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60), fontFamily = FontFamily.Monospace)
         }
     }
+    if (session.source == Source.Simulated) {
+        SimControls(session)
+    }
     warn?.let { Text(
         it, Modifier.fillMaxWidth().background(Color(0xFF3A2A08)).padding(horizontal = 14.dp, vertical = 6.dp), color = AMBER, fontSize = 13.sp,
     ) }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SimControls(session: Session) {
+    Row(
+        Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        FlowRow(
+            Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            for (preset in SimPreset.entries) {
+                val selected = session.simPreset == preset
+                Text(
+                    preset.label,
+                    Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(if (selected) Color(0xFF1C3326) else Color.Transparent)
+                        .border(1.dp, if (selected) GREEN.copy(alpha = .5f) else LINE, RoundedCornerShape(14.dp))
+                        .clickable { session.simPreset = preset }
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    color = if (selected) GREEN else DIM,
+                    fontSize = 12.sp,
+                    fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                    maxLines = 1,
+                )
+            }
+        }
+        IconButton({ session.simSound = !session.simSound }) {
+            Icon(
+                if (session.simSound) Icons.speaker else Icons.speakerOff,
+                if (session.simSound) "Mute simulated band" else "Unmute simulated band",
+                tint = if (session.simSound) GREEN else DIM,
+            )
+        }
+    }
 }
 
 /** Of the sound: too quiet at the left, too loud when red. */
@@ -236,6 +283,7 @@ private fun LiveCopy(session: Session, toggle: () -> Unit, modifier: Modifier) {
         if (copy.messages.isEmpty() && copy.guess.isBlank()) Column(Modifier.fillMaxSize().padding(24.dp), Arrangement.Center, Alignment.CenterHorizontally) {
             Text(
                 when {
+                    session.source == Source.Simulated && !session.live -> "Practice with a built-in CW band: multiple stations, QSB fading, and realistic QSOs. Tap a signal on the waterfall to lock on. Needs no microphone permission."
                     session.source == Source.System && !session.live -> "Copy what another app plays, such as a web receiver in the browser. Android asks for your consent; only the sound is taken."
                     session.source == Source.System && session.level < -95 -> "No sound yet. Play something in another app. Some apps do not let their sound be captured."
                     session.live -> "Listening…"

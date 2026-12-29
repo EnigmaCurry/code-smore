@@ -36,6 +36,7 @@ class ReceiveService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == STOP) session.stop()
         val grant = intent?.let { IntentCompat.getParcelableExtra(it, GRANT, Intent::class.java) }
+        val simulated = intent?.getBooleanExtra(SIMULATED, false) == true || session.source == Source.Simulated
         if (!session.live && grant == null) { stopSelf(); return START_NOT_STICKY }
         try {
             if (grant != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -43,7 +44,11 @@ class ReceiveService : Service() {
                 getSystemService(MediaProjectionManager::class.java).getMediaProjection(Activity.RESULT_OK, grant)?.let(session::startSystem)
                 if (!session.live) { stopSelf(); return START_NOT_STICKY }
             } else {
-                ServiceCompat.startForeground(this, RECEIVING, receiving(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+                val fgsType = when {
+                    simulated -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK else 0
+                    else -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
+                }
+                ServiceCompat.startForeground(this, RECEIVING, receiving(), fgsType)
             }
         } catch (e: RuntimeException) {         // SecurityException, or not allowed from the background
             session.problem = if (grant == null) "Receiving will stop when the screen goes off: ${e.message}" else "Android would not give the system audio: ${e.message}"
@@ -75,6 +80,7 @@ class ReceiveService : Service() {
     companion object {
         private const val STOP = "stop"
         private const val GRANT = "grant"
+        private const val SIMULATED = "simulated"
         private const val RECEIVING = 1
         private const val STOPPED = 2
 
@@ -87,9 +93,13 @@ class ReceiveService : Service() {
         }
 
         /** The app is in sight. [grant]: the user's consent to capture the system audio, which then starts too. */
-        fun start(context: Context, grant: Intent? = null) {
+        fun start(context: Context, grant: Intent? = null, simulated: Boolean = false) {
             context.getSystemService(NotificationManager::class.java).cancel(STOPPED)
-            context.startService(Intent(context, ReceiveService::class.java).putExtra(GRANT, grant))
+            context.startService(
+                Intent(context, ReceiveService::class.java)
+                    .putExtra(GRANT, grant)
+                    .putExtra(SIMULATED, simulated),
+            )
         }
 
         fun stop(context: Context) { context.stopService(Intent(context, ReceiveService::class.java)) }

@@ -1,5 +1,6 @@
 package com.enigmacurry.code_smore
 
+import android.media.AudioDeviceInfo
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -111,5 +112,77 @@ class ReceiveTest {
         assertEquals(650f, w.nearest(675f), 4f)
         assertEquals(900f, w.nearest(900f), 4f)     // nothing there: just where it was tapped
         w.add(ByteArray(Waterfall.WIDTH * 500))     // more than fits
+    }
+
+    @Test fun `sim presets match Rust ids and persist cleanly`() {
+        assertEquals(SimPreset.Normal, SimPreset.DEFAULT)
+        assertEquals(
+            listOf(
+                Triple(0, "quiet", "Quiet QSO"),
+                Triple(1, "normal", "Active band"),
+                Triple(2, "busy", "Busy / QRM"),
+                Triple(3, "dx", "Weak DX"),
+            ),
+            SimPreset.entries.map { Triple(it.id, it.key, it.label) },
+        )
+        for (preset in SimPreset.entries) {
+            assertEquals(preset, SimPreset.fromId(preset.id))
+            assertEquals(preset, SimPreset.fromKey(preset.key))
+            assertEquals(preset, SimPreset.fromKey(preset.key.uppercase()))
+        }
+        assertEquals(SimPreset.DEFAULT, SimPreset.fromId(-1))
+        assertEquals(SimPreset.DEFAULT, SimPreset.fromId(99))
+        assertEquals(SimPreset.DEFAULT, SimPreset.fromKey(null))
+        assertEquals(SimPreset.DEFAULT, SimPreset.fromKey("unknown"))
+    }
+
+    @Test fun `safe output picker rejects USB devices and prefers private listening`() {
+        data class FakeOut(val name: String, val type: Int)
+
+        // USB radio adapters must NEVER be selected, even when they are the only outputs.
+        val usbOnly = listOf(
+            FakeOut("Digirig", AudioDeviceInfo.TYPE_USB_DEVICE),
+            FakeOut("USB Headset", AudioDeviceInfo.TYPE_USB_HEADSET),
+            FakeOut("USB Accessory", AudioDeviceInfo.TYPE_USB_ACCESSORY),
+        )
+        assertNull(pickSafeOutput(usbOnly) { it.type })
+
+        // Unrecognized or non-safe types (e.g. earpiece, HDMI) are also rejected.
+        assertNull(pickSafeOutput(listOf(FakeOut("Earpiece", AudioDeviceInfo.TYPE_BUILTIN_EARPIECE))) { it.type })
+
+        // Built-in speaker is chosen over any USB adapter.
+        val usbAndSpeaker = usbOnly + FakeOut("Speaker", AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
+        assertEquals("Speaker", pickSafeOutput(usbAndSpeaker) { it.type }?.name)
+
+        // Private listening devices beat built-in speaker and USB, in priority order.
+        val btAndSpeaker = listOf(
+            FakeOut("Digirig", AudioDeviceInfo.TYPE_USB_DEVICE),
+            FakeOut("Speaker", AudioDeviceInfo.TYPE_BUILTIN_SPEAKER),
+            FakeOut("BT", AudioDeviceInfo.TYPE_BLUETOOTH_A2DP),
+        )
+        assertEquals("BT", pickSafeOutput(btAndSpeaker) { it.type }?.name)
+
+        val headsetAndBt = btAndSpeaker + FakeOut("Headset", AudioDeviceInfo.TYPE_WIRED_HEADSET)
+        assertEquals("Headset", pickSafeOutput(headsetAndBt) { it.type }?.name)
+
+        val phonesAndAll = headsetAndBt + FakeOut("Headphones", AudioDeviceInfo.TYPE_WIRED_HEADPHONES)
+        assertEquals("Headphones", pickSafeOutput(phonesAndAll) { it.type }?.name)
+    }
+
+    @Test fun `source keys and names cover simulated, system, and hardware devices`() {
+        assertEquals("simulated", sourceKey(Source.Simulated))
+        assertEquals("Simulated band", sourceName(Source.Simulated))
+        assertEquals("system", sourceKey(Source.System))
+        assertEquals("System audio", sourceName(Source.System))
+        assertEquals("Phone mic", deviceSourceName(AudioDeviceInfo.TYPE_BUILTIN_MIC, "Built-in"))
+        assertEquals("USB: Digirig", deviceSourceName(AudioDeviceInfo.TYPE_USB_DEVICE, "Digirig"))
+        assertEquals("USB: SignaLink", deviceSourceName(AudioDeviceInfo.TYPE_USB_HEADSET, "SignaLink"))
+        assertEquals("Headset mic", deviceSourceName(AudioDeviceInfo.TYPE_WIRED_HEADSET, "Wired"))
+    }
+
+    @Test fun `sim deadline pacing compensates drift and clamps long stalls`() {
+        assertEquals(1100L to 98L, advanceSimDeadline(1000L, 1002L))
+        assertEquals(1100L to 0L, advanceSimDeadline(1000L, 1150L))
+        assertEquals(1800L to 0L, advanceSimDeadline(1000L, 1800L))
     }
 }

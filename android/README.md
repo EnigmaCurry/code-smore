@@ -1,8 +1,8 @@
 # Code-Smore for Android
 
 Live CW copy on a phone, with code-smore's own decoder: from the phone's
-microphone held near a radio, from a USB sound adapter, or from what another
-app plays. Everything is
+microphone held near a radio, from a USB sound adapter, from what another
+app plays, or from the built-in **Simulated band**. Everything is
 decoded on the phone; the app has no network permission.
 
 - **Waterfall**: 300 to 1200 Hz, the newest on top. Tap a signal to lock the
@@ -19,13 +19,24 @@ decoded on the phone; the app has no network permission.
 - **Bookmarks**: keep a transmission with its sound, for later. Under History,
   with the text of the last 500 others.
 
+Choose **Simulated band** as the source to practice or test with a built-in
+multi-signal CW band — realistic amateur QSOs, operator fists, QSB fading, and
+receiver noise — with four live presets (**Quiet QSO**, **Active band**,
+**Busy / QRM**, **Weak DX**) and a live audio monitor toggle. It needs no
+microphone or network permission, feeds the same waterfall, pitch lock,
+two-lane copy, 1-hour touch-to-replay, and bookmark pipeline as live radio
+audio, and keeps working in the background or Picture-in-Picture.
+
 Choose **System audio** as the source to copy what other apps play, such as a web
 receiver in the browser (Android 10 or later). Android asks for consent each time, in words about
 recording the screen: only the sound is taken. Some apps do not let theirs be
 captured, and calls never are.
 
-Replay goes to headphones or the phone's speaker, and never to a USB device: an
-adapter such as a Digirig keys the radio when sound is played to it. The phone's
+Both touch-to-replay and the simulated band's live audio monitor go to
+headphones or the phone's speaker, and never to a USB device: an
+adapter such as a Digirig keys the radio when sound is played to it. While a
+replay plays, the simulated band's live audio monitor silences itself so the two
+do not talk over each other. The phone's
 other sounds are not the app's to stop: turn on Do Not Disturb (the app says so when
 an adapter is plugged in). With the phone's microphone as the source, the
 decoder is deaf while a replay plays, so as not to copy it again.

@@ -19,6 +19,12 @@ object Decoder {
     @JvmStatic external fun lock(handle: Long, hz: Float, width: Float)
     /** Returns the last of the copy. */
     @JvmStatic external fun close(handle: Long): String
+
+    /** Built-in CW band simulator. Handles are thread-safe between [simNext] and [simSetPreset]. */
+    @JvmStatic external fun simOpen(rate: Int, preset: Int, seed: Long): Long
+    @JvmStatic external fun simNext(handle: Long, out: ShortArray, count: Int)
+    @JvmStatic external fun simSetPreset(handle: Long, preset: Int)
+    @JvmStatic external fun simClose(handle: Long)
 }
 
 /** A character, or a space, and when it was keyed: seconds since the decoder was opened; and its pitch, if known. */

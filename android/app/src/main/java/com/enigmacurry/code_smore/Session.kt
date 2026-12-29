@@ -37,11 +37,69 @@ data class Clip(val message: Message, val word: Word?, val pcm: ShortArray) {
     val seconds get() = pcm.size.toFloat() / RATE
 }
 
+/** Band activity preset for [Source.Simulated]. Numeric [id] matches Rust `SimPreset`. */
+enum class SimPreset(val id: Int, val key: String, val label: String) {
+    Quiet(0, "quiet", "Quiet QSO"),
+    Normal(1, "normal", "Active band"),
+    Busy(2, "busy", "Busy / QRM"),
+    Dx(3, "dx", "Weak DX");
+
+    companion object {
+        val DEFAULT = Normal
+        fun fromId(id: Int): SimPreset = entries.firstOrNull { it.id == id } ?: DEFAULT
+        fun fromKey(key: String?): SimPreset = entries.firstOrNull { it.key.equals(key, ignoreCase = true) } ?: DEFAULT
+    }
+}
+
 /** Where the sound comes from. */
 sealed interface Source {
     data class Device(val info: AudioDeviceInfo) : Source
     /** What the other apps play. Android asks the user each time. */
     data object System : Source
+    /** Built-in multi-station CW band simulator. Requires no microphone permission. */
+    data object Simulated : Source
+}
+
+internal val USB_DEVICE_TYPES = listOf(
+    AudioDeviceInfo.TYPE_USB_DEVICE,
+    AudioDeviceInfo.TYPE_USB_HEADSET,
+    AudioDeviceInfo.TYPE_USB_ACCESSORY,
+)
+
+internal fun deviceSourceName(type: Int, productName: CharSequence): String = when {
+    type == AudioDeviceInfo.TYPE_BUILTIN_MIC -> "Phone mic"
+    type in USB_DEVICE_TYPES -> "USB: $productName"
+    else -> "Headset mic"
+}
+
+internal fun sourceKey(s: Source): String = when (s) {
+    is Source.Device -> "${s.info.type} ${s.info.productName}"
+    Source.System -> "system"
+    Source.Simulated -> "simulated"
+}
+
+internal fun sourceName(s: Source): String = when (s) {
+    is Source.Device -> deviceSourceName(s.info.type, s.info.productName)
+    Source.System -> "System audio"
+    Source.Simulated -> "Simulated band"
+}
+
+/**
+ * Computes the next drift-compensated real-time deadline and sleep duration for the simulator
+ * capture loop, clamping if the thread stalled past [maxLagMs] so it never bursts stale chunks.
+ */
+internal fun advanceSimDeadline(
+    prevDueMs: Long,
+    nowMs: Long,
+    stepMs: Long = 100L,
+    maxLagMs: Long = 500L,
+): Pair<Long, Long> {
+    val nextDue = prevDueMs + stepMs
+    return if (nowMs - nextDue > maxLagMs) {
+        nowMs to 0L
+    } else {
+        nextDue to (nextDue - nowMs).coerceAtLeast(0L)
+    }
 }
 
 /** Everything the screens show. Its state, and all that is not private, is for the UI thread. */
@@ -95,12 +153,36 @@ class Session(private val app: Application) {
     var smallWindow: Boolean
         get() = smallWindowState
         set(v) { smallWindowState = v; prefs.edit { putBoolean("smallWindow", v) } }
+    @Volatile private var simPresetValue = SimPreset.fromKey(prefs.getString("simPreset", null))
+    private var simPresetState by mutableStateOf(simPresetValue)
+    var simPreset: SimPreset
+        get() = simPresetState
+        set(v) {
+            simPresetValue = v
+            simPresetState = v
+            prefs.edit { putString("simPreset", v.key) }
+            receiving?.setSimPreset(v)
+        }
+    private var simSoundState by mutableStateOf(prefs.getBoolean("simSound", true))
+    var simSound: Boolean
+        get() = simSoundState
+        set(v) {
+            simSoundState = v
+            prefs.edit { putBoolean("simSound", v) }
+            receiving?.setSimSound(v)
+        }
     /** The app is in sight. */
     var visible = false
 
     private val devices = object : AudioDeviceCallback() {
-        override fun onAudioDevicesAdded(added: Array<AudioDeviceInfo>) = findSources()
-        override fun onAudioDevicesRemoved(removed: Array<AudioDeviceInfo>) = findSources()
+        override fun onAudioDevicesAdded(added: Array<AudioDeviceInfo>) {
+            findSources()
+            receiving?.onAudioDevicesChanged()
+        }
+        override fun onAudioDevicesRemoved(removed: Array<AudioDeviceInfo>) {
+            findSources()
+            receiving?.onAudioDevicesChanged()
+        }
     }
 
     init {
@@ -113,23 +195,15 @@ class Session(private val app: Application) {
     private fun findSources() {
         val devices = audio.getDevices(AudioManager.GET_DEVICES_INPUTS).filter { it.type in SOURCES }.distinctBy { it.type to it.productName.toString() }
             .sortedBy { SOURCES.indexOf(it.type) }.map(Source::Device)
-        sources = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) devices + Source.System else devices
+        sources = (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) devices + Source.System else devices) + Source.Simulated
         if (live) return                    // what it listens to does not change by itself
         val wanted = prefs.getString("source", null)
         source = sources.firstOrNull { key(it) == wanted } ?: sources.firstOrNull { it is Source.Device && it.info.type in USB } ?: sources.firstOrNull()
     }
 
-    private fun key(s: Source) = when (s) {
-        is Source.Device -> "${s.info.type} ${s.info.productName}"
-        Source.System -> "system"
-    }
+    private fun key(s: Source) = sourceKey(s)
 
-    fun name(s: Source) = when {
-        s !is Source.Device -> "System audio"
-        s.info.type == AudioDeviceInfo.TYPE_BUILTIN_MIC -> "Phone mic"
-        s.info.type in USB -> "USB: ${s.info.productName}"
-        else -> "Headset mic"
-    }
+    fun name(s: Source) = sourceName(s)
 
     /** Stops receiving; the caller may start again. */
     fun choose(s: Source) {
@@ -147,11 +221,22 @@ class Session(private val app: Application) {
 
     // -- receiving --
 
-    /** The caller has the permission to record. */
+    /** The caller has the permission to record (not needed for [Source.Simulated]). */
     fun start() {
+        if (source == Source.Simulated) return startSimulated()
         val from = source as? Source.Device ?: return run { problem = "No microphone or adapter" }
         begin(from) { open(from.info) }
         if (live) ReceiveService.start(app)
+    }
+
+    /** Starts the built-in simulated band with no microphone or network permission. */
+    fun startSimulated() {
+        if (live) return
+        problem = null
+        live = true
+        started = SystemClock.elapsedRealtime()
+        receiving = Receiving(null, Source.Simulated).also { it.begin() }
+        ReceiveService.start(app, simulated = true)
     }
 
     /** By [ReceiveService], which Android wants to be running before it gives out the [projection]. */
@@ -179,7 +264,7 @@ class Session(private val app: Application) {
             if (why != null && !visible) ReceiveService.tell(app, why)
         }
         val was = receiving
-        was?.stopping = true
+        was?.stop()
         receiving = null
         live = false; signal = false; level = -100f
         was?.projection?.stop()
@@ -221,39 +306,120 @@ class Session(private val app: Application) {
     }
 
     /** From one press of Start to its end. One thread takes in the sound, so that none is lost while the other decodes. */
-    private inner class Receiving(val record: AudioRecord, val from: Source) {
+    private inner class Receiving(val record: AudioRecord?, val from: Source) {
         var projection: MediaProjection? = null
         private val type = (from as? Source.Device)?.info?.type
         @Volatile var stopping = false
         private val pieces = LinkedBlockingQueue<ShortArray>()
         private val offset = recording.seconds
         private val epoch = System.currentTimeMillis()
+        private val simLock = Any()
+        private var simHandle = 0L
+        private val monitor = if (from == Source.Simulated) {
+            LiveMonitor(audio, simSound, { player.isActive }) { err -> ui.post { if (receiving === this) problem = err } }
+        } else {
+            null
+        }
 
         fun begin() {
-            thread(name = "record") { takeIn() }
+            monitor?.start()
+            thread(name = if (from == Source.Simulated) "sim" else "record") {
+                if (from == Source.Simulated) takeInSimulated() else takeInRecord()
+            }
             thread(name = "decode") { decode() }
         }
 
-        private fun fail(why: String) {
+        fun stop() {
             stopping = true
+            monitor?.stop()
+        }
+
+        fun setSimPreset(preset: SimPreset) {
+            synchronized(simLock) {
+                if (simHandle != 0L) try { Decoder.simSetPreset(simHandle, preset.id) } catch (_: IllegalStateException) {}
+            }
+        }
+
+        fun setSimSound(on: Boolean) {
+            monitor?.setEnabled(on)
+        }
+
+        fun onAudioDevicesChanged() {
+            monitor?.onDevicesChanged()
+        }
+
+        private fun fail(why: String) {
+            stop()
             ui.post { if (receiving === this) stop(why) }
         }
 
-        private fun takeIn() {
+        private fun takeInRecord() {
+            val rec = record ?: return
             var n = 0
             while (!stopping) {
                 val piece = ShortArray(PIECE)
-                val got = record.read(piece, 0, PIECE)
+                val got = rec.read(piece, 0, PIECE)
                 if (got < 0) { fail("The sound stopped (error $got)"); break }
                 pieces += if (got == PIECE) piece else piece.copyOf(got)
                 // unplugged, Android goes on with the phone's microphone: not what was asked for
-                if (type != null && ++n % 5 == 0 && record.routedDevice.let { it != null && it.type != type }) {
+                if (type != null && ++n % 5 == 0 && rec.routedDevice.let { it != null && it.type != type }) {
                     fail("${name(from)} is gone, or Android does not let the app listen to it")
                 }
                 if (pieces.size > 300) fail("This phone is too slow to decode")
             }
-            try { record.stop() } catch (_: IllegalStateException) {}
-            record.release()
+            try { rec.stop() } catch (_: IllegalStateException) {}
+            rec.release()
+        }
+
+        private fun takeInSimulated() {
+            val initialPreset = simPresetValue
+            val handle = try {
+                Decoder.simOpen(RATE, initialPreset.id, System.nanoTime())
+            } catch (e: IllegalStateException) {
+                fail("The simulator failed: ${e.message}")
+                return
+            } catch (_: UnsatisfiedLinkError) {
+                fail("The decoder does not run on this phone")
+                return
+            }
+            synchronized(simLock) {
+                if (stopping) {
+                    try { Decoder.simClose(handle) } catch (_: IllegalStateException) {}
+                    return
+                }
+                simHandle = handle
+                val latestPreset = simPresetValue
+                if (latestPreset != initialPreset) {
+                    try { Decoder.simSetPreset(handle, latestPreset.id) } catch (_: IllegalStateException) {}
+                }
+            }
+            try {
+                var nextDue = SystemClock.elapsedRealtime()
+                while (!stopping) {
+                    val piece = ShortArray(PIECE)
+                    Decoder.simNext(handle, piece, PIECE)
+                    pieces += piece
+                    monitor?.offer(piece)
+                    if (pieces.size > 300) {
+                        fail("This phone is too slow to decode")
+                        break
+                    }
+                    val (due, wait) = advanceSimDeadline(nextDue, SystemClock.elapsedRealtime(), PIECE_MS)
+                    nextDue = due
+                    if (wait > 0L) {
+                        try { Thread.sleep(wait) } catch (_: InterruptedException) { break }
+                    }
+                }
+            } catch (e: IllegalStateException) {
+                fail("The simulator failed: ${e.message}")
+            } finally {
+                monitor?.stop()
+                synchronized(simLock) {
+                    val h = simHandle
+                    simHandle = 0L
+                    if (h != 0L) try { Decoder.simClose(h) } catch (_: IllegalStateException) {}
+                }
+            }
         }
 
         private fun decode() {
@@ -383,10 +549,11 @@ class Session(private val app: Application) {
 
     private companion object {
         const val PIECE = RATE / 10
+        const val PIECE_MS = 100L
         const val MARGIN = 0.5
         const val BEFORE = 0.08
         const val GONE = "The sound of this one is gone: only bookmarks keep theirs"
-        val USB = listOf(AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_ACCESSORY)
+        val USB = USB_DEVICE_TYPES
         val SOURCES = listOf(AudioDeviceInfo.TYPE_BUILTIN_MIC, AudioDeviceInfo.TYPE_WIRED_HEADSET) + USB
     }
 }
