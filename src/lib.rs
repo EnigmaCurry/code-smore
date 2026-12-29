@@ -27,4 +27,10 @@ pub mod prelude;
 pub mod prosign;
 pub mod receive;
 pub mod resampler;
+#[cfg(all(
+    not(target_family = "wasm"),
+    not(target_os = "android"),
+    feature = "serve"
+))]
+pub mod serve;
 pub mod sim;

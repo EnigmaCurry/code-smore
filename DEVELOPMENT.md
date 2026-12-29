@@ -43,8 +43,16 @@ just deps
 
 ## Build and run development code-smore
 
+To embed the WebAssembly web app for `code-smore serve` when building from a git
+checkout, install the `wasm32-unknown-unknown` target once:
+
+```
+rustup target add wasm32-unknown-unknown
+```
+
 ```
 just run help
+just run serve
 just run [ARGS ...]
 ```
 

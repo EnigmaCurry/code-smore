@@ -10,7 +10,19 @@ keywords = ["morse", "cw", "amateur-radio", "ham-radio", "audio"]
 categories = ["command-line-utilities", "multimedia::audio"]
 readme = "README.md"
 documentation = "https://docs.rs/code-smore"
-exclude = ["android/", "docs/", "ml/", "receiver/", "sample/", "web/"]
+include = [
+    "/Cargo.toml",
+    "/Cargo.lock",
+    "/build.rs",
+    "/README.md",
+    "/CHANGELOG.md",
+    "/LICENSE.txt",
+    "/licenses.txt",
+    "/models/smore_cw_v1.bin",
+    "/src/**",
+    "/web/site/**",
+    "/web/site/code_smore.wasm",
+]
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(coverage,coverage_nightly)'] }
@@ -48,7 +60,8 @@ symphonia = { version = "0.5.5", default-features = false, features = ["flac"] }
 [features]
 audio = ["dep:rodio"]
 pipewire = ["dep:pipewire"]
-default = ["audio"]
+serve = []
+default = ["audio", "serve"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 alsa = { version = "0.9.1" }

@@ -35,7 +35,9 @@ instant character recognition practice (`fecr-quiz`).
   [EnigmaCurry.github.io/code-smore/app/](https://EnigmaCurry.github.io/code-smore/app/).
   It is a static WebAssembly site with a strict Content Security Policy
   (`default-src 'none'`), decodes 100% on your device, and works offline once
-  loaded. To keep it on your own computer, download `code-smore-v<version>-web.zip` from
+  loaded. To run it locally offline, either run `code-smore serve` from the CLI
+  binary (no external runtime required) or download
+  `code-smore-v<version>-web.zip` from
   [GitHub Releases](https://github.com/EnigmaCurry/code-smore/releases/latest)
   and run `start.sh` or `start.bat` in it. See [web/README.md](web/README.md).
 - **Android**: offline ARM64 receiver (Android 8.0+) with zero network
@@ -48,6 +50,9 @@ instant character recognition practice (`fecr-quiz`).
 
 ```sh
 cargo install code-smore
+
+# Launch the built-in offline WebAssembly web app in your browser:
+code-smore serve
 
 # Decode a WAV/FLAC recording (in a repo clone, try sample/straight-key-sample.flac):
 code-smore receive --file sample/straight-key-sample.flac
@@ -442,6 +447,29 @@ Options: `-B`/`--baseline-calibration`, `-b`/`--baseline <MS>` (default `500`),
 `--trials <N>` (default `26`), `--random` (with replacement instead of shuffle),
 and `--text` (display character cheat).
 
+#### `serve` — launch the built-in offline web app
+
+Serves the embedded WebAssembly web app over a self-contained localhost HTTP
+server (no external files, Node.js, or Python required) and opens it in your
+default browser:
+
+```sh
+code-smore serve                         # listen on localhost:8080 (or a free port) and open browser
+code-smore serve --port 9000             # listen on an exact port (0 picks any free port)
+code-smore serve --no-open               # print the URL on stdout without opening a browser
+code-smore serve --bind 0.0.0.0 --no-open
+```
+
+Options:
+- `-p`, `--port <PORT>`: TCP port to listen on. When omitted, tries `8080` and
+  automatically falls back to any free port if `8080` is in use. Passing an
+  explicit non-zero port fails if it is already occupied; `--port 0` always
+  picks a free OS-assigned port.
+- `--bind <ADDR>` (default `127.0.0.1`): IP address to bind to. The default
+  loopback address prints `http://localhost:<port>/`, which browsers treat as a
+  secure context for microphone capture, AudioWorklet, and Service Workers.
+- `--no-open`: suppress automatically opening the URL in the default browser.
+
 #### Utilities and shell completions
 
 - `code-smore test-sound`: plays a 20 WPM test transmission to verify audio output.
@@ -476,10 +504,10 @@ code-smore completions fish | source
   `code-smore-v<version>-android-arm64.apk` from
   [GitHub Releases](https://github.com/EnigmaCurry/code-smore/releases/latest).
   See [android/README.md#install](android/README.md#install).
-- **From crates.io / Cargo**: `default = ["audio"]` enables sound playback and
-  `list-devices`, while file/stdin and Linux ALSA receive are always built in.
-  PipeWire support is **opt-in** on Linux and is only required for
-  `receive --listen`:
+- **From crates.io / Cargo**: `default = ["audio", "serve"]` enables sound
+  playback, `list-devices`, and the embedded web app server (`serve`), while
+  file/stdin and Linux ALSA receive are always built in. PipeWire support is
+  **opt-in** on Linux and is only required for `receive --listen`:
 
 ```sh
 # Linux build dependencies (Debian/Ubuntu):

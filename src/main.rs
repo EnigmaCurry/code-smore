@@ -68,6 +68,38 @@ fn main() {
         (None, None) => 60, // Default dot duration @ 20WPM
     };
 
+    // Handle `serve` before loading the CLI ML model (the web app runs its own WASM model).
+    if let Some(("serve", sub_matches)) = matches.subcommand() {
+        let port = sub_matches.get_one::<u16>("port").copied();
+        let bind = *sub_matches
+            .get_one::<std::net::IpAddr>("bind")
+            .expect("Missing --bind arg default");
+        let no_open = sub_matches.get_flag("no-open");
+
+        #[cfg(all(
+            not(target_family = "wasm"),
+            not(target_os = "android"),
+            feature = "serve"
+        ))]
+        {
+            if let Err(e) = code_smore::serve::run(bind, port, no_open) {
+                eprintln!("Error: {e:#}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        #[cfg(not(all(
+            not(target_family = "wasm"),
+            not(target_os = "android"),
+            feature = "serve"
+        )))]
+        {
+            let _ = (port, bind, no_open);
+            eprintln!("Error: 'serve' feature is disabled in this Cargo build.");
+            std::process::exit(1);
+        }
+    }
+
     // Resolve the ML model (--model / CODE_SMORE_MODEL / default paths).
     let model_path = matches.get_one::<String>("model").map(|s| s.as_str());
     let legacy_decoder = matches.get_flag("legacy-decoder");

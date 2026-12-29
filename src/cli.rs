@@ -357,6 +357,32 @@ pub fn app() -> Command {
                 ),
         )
         .subcommand(
+            Command::new("serve")
+                .about("Start a self-contained local web server hosting the Code-Smore web app")
+                .arg(
+                    Arg::new("port")
+                        .short('p')
+                        .long("port")
+                        .value_name("PORT")
+                        .value_parser(value_parser!(u16))
+                        .help("TCP port to listen on (defaults to 8080, falling back to a free port if in use; 0 picks a free port)"),
+                )
+                .arg(
+                    Arg::new("bind")
+                        .long("bind")
+                        .value_name("ADDR")
+                        .value_parser(value_parser!(std::net::IpAddr))
+                        .default_value("127.0.0.1")
+                        .help("IP address to bind the web server to"),
+                )
+                .arg(
+                    Arg::new("no-open")
+                        .long("no-open")
+                        .action(clap::ArgAction::SetTrue)
+                        .help("Do not automatically open the web app in the default browser"),
+                ),
+        )
+        .subcommand(
             Command::new("completions")
                 .about(
                     "Generates shell completions

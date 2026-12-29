@@ -80,9 +80,21 @@ copy it again. Turn this off in the settings if you listen with headphones.
 A phone's browser stops the page when the screen is off or another app is in front. The
 screen stays on by itself while receiving; to go on in the background, use the Android app.
 
-## Build
+## Run locally & build
 
-Needs Rust with `rustup`; node is only for the tests and for serving it locally.
+If you already have the `code-smore` CLI installed, run:
+
+```
+code-smore serve
+```
+
+It serves the embedded WebAssembly web app directly from the single binary on
+`http://localhost:8080/` (falling back to a free port if busy) and opens your
+browser—with no Node.js, Python, or separate files needed (`--port`, `--bind`,
+and `--no-open` are supported).
+
+To build or develop from source, you need Rust with `rustup`; Node.js is only
+for the tests and `web-serve`:
 
 ```
 just web-build      # makes web/site/code_smore.wasm
