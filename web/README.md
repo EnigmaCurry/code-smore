@@ -17,10 +17,12 @@ It does what the [Android app](../android/README.md) does:
   double-click there for the usual size.
 - **Either way up**: the newest is at the bottom, so that words read downwards; a setting puts it on top.
 - **Live telemetry**: speed, SNR, estimated RST and the decoder's confidence.
-- **Live copy**: callsigns in cyan.
+- **Live copy**: callsigns in a color of their own.
 - **Unfinalized letters**: here and on the waterfall, a character is dim about a second after it was heard, because it
   may still change, and bright a few seconds later, when it is final. A setting hides those that are dim.
 - **Two lanes**: two stations that take turns at different pitches, told apart.
+- **Colors**: choose two in the settings, or let it choose at random, and the rest of the page and the waterfall are made to
+  go with them (`theme.js`). It stays dark, and what is written stays readable. Another button brings back the usual ones.
 - **Touch to replay**: tap a word to hear it as it was received. The last hour of
   sound is there while the page is open.
 - **Bookmarks**: keep a transmission with its sound, and save it as a WAV file.

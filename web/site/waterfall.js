@@ -32,9 +32,11 @@ function unlike(marks, at, its, code) {
 export const column = (hz) => Math.max(0, Math.min(COLUMNS - 1, Math.round((hz - LOW) / STEP)))
 export const pitch = (column) => LOW + column * STEP
 
-/** Black, blue, cyan, yellow; in the byte order of an ImageData. */
-const COLORS = Uint32Array.from({ length: 256 }, (_, i) => {
-  const stops = [[0, 0x02030f], [70, 0x0a1e78], [130, 0x1478dc], [180, 0x28e6e6], [220, 0xe6ff32], [256, 0xffffa0]]
+/** Black, blue, cyan, yellow. */
+const STOPS = [[0, 0x02030f], [70, 0x0a1e78], [130, 0x1478dc], [180, 0x28e6e6], [220, 0xe6ff32], [256, 0xffffa0]]
+
+/** The color of each value, in the byte order of an ImageData. */
+const colorsOf = (stops) => Uint32Array.from({ length: 256 }, (_, i) => {
   const k = stops.findLastIndex(([at]) => at <= i)
   const [[a, from], [b, to]] = [stops[k], stops[k + 1]]
   const part = (shift) => {
@@ -47,7 +49,8 @@ const COLORS = Uint32Array.from({ length: 256 }, (_, i) => {
 
 /** The picture: the newest row on top. */
 export class Waterfall {
-  pixels = new Uint32Array(COLUMNS * HEIGHT).fill(COLORS[0])
+  #colors = colorsOf(STOPS)
+  pixels = new Uint32Array(COLUMNS * HEIGHT).fill(this.#colors[0])
   #values = new Uint8Array(COLUMNS * KEPT)
   /** How many there have been. */
   rows = 0
@@ -72,7 +75,13 @@ export class Waterfall {
     this.#values.copyWithin(fresh * COLUMNS, 0)
     for (let y = 0; y < fresh; y++) this.#values.set(rows.subarray((n - 1 - y) * COLUMNS, (n - y) * COLUMNS), y * COLUMNS)
     this.pixels.copyWithin(fresh * COLUMNS, 0)
-    for (let i = 0; i < Math.min(fresh, HEIGHT) * COLUMNS; i++) this.pixels[i] = COLORS[this.#values[i]]
+    for (let i = 0; i < Math.min(fresh, HEIGHT) * COLUMNS; i++) this.pixels[i] = this.#colors[this.#values[i]]
+  }
+
+  /** In other colors, also what is there already. stops: [value, 0xrrggbb] from 0 to 256; the usual ones if there are none. */
+  recolor(stops = STOPS) {
+    this.#colors = colorsOf(stops)
+    for (let i = 0; i < this.pixels.length; i++) this.pixels[i] = this.#colors[this.#values[i]]
   }
 
   /** Into `pixels`, `across` wide and the newest row on top: only what is around the pitch that hzOf says for a row. */
@@ -81,7 +90,7 @@ export class Waterfall {
       const first = column(hzOf(this.rows - y)) - (across - 1) / 2
       for (let x = 0; x < across; x++) {
         const c = first + x
-        pixels[y * across + x] = COLORS[c >= 0 && c < COLUMNS && y < KEPT ? this.#values[y * COLUMNS + c] : 0]
+        pixels[y * across + x] = this.#colors[c >= 0 && c < COLUMNS && y < KEPT ? this.#values[y * COLUMNS + c] : 0]
       }
     }
   }

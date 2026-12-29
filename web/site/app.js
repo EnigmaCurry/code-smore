@@ -3,6 +3,7 @@ import { COLUMNS, HIGH, LOW } from './decoder.js'
 import { Player } from './player.js'
 import { RATE, wav } from './recording.js'
 import { DISPLAY, FILE, Session } from './session.js'
+import { isTheme, random, scheme, USUAL } from './theme.js'
 import { certain, guessGoesOn, isCall, textOf } from './transcript.js'
 import { HEIGHT, KEPT, ROW } from './waterfall.js'
 
@@ -133,7 +134,27 @@ const image = paint.createImageData(COLUMNS, HEIGHT)
 const pointer = el('b')
 const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim()
 const MONO = css('--mono')
-const COLOR = { call: css('--cyan'), lanes: [css('--green'), css('--peach')] }
+const COLOR = {}                // for what is drawn on a canvas
+
+/** The colors that are chosen, or else those of style.css. */
+function drawTheme() {
+  const theme = isTheme(session.settings.theme) ? session.settings.theme : null
+  put(document.documentElement, String(theme), (root) => {
+    const { css: its, stops } = theme ? scheme(theme) : {}
+    root.removeAttribute('style')
+    for (const [name, color] of Object.entries(its ?? {})) root.style.setProperty(name, color)
+    session.waterfall.recolor(stops)
+    Object.assign(COLOR, { call: css('--call'), lanes: [css('--copy'), css('--other')], deep: css('--deep') })
+    document.querySelector('meta[name=theme-color]').content = css('--back')
+  })
+  pickers.forEach((e, i) => { const color = (theme ?? USUAL)[i]; if (e.value !== color) e.value = color })
+  $('theme-reset').disabled = !theme
+}
+const pickers = [...document.querySelectorAll('#theme input')]
+for (const e of pickers) e.oninput = () => session.set('theme', pickers.map((p) => p.value))
+$('theme-random').onclick = () => session.set('theme', random())
+$('theme-reset').onclick = () => session.set('theme', null)
+
 const BESIDE = 25               // Hz from the pitch of a signal to the edge of what is seen of it
 for (let hz = LOW; hz <= HIGH; hz += 100) {
   const label = el('span', { textContent: hz === HIGH ? 'Hz' : hz })
@@ -245,7 +266,7 @@ function drawLetters() {
     g.globalAlpha = l.maybe ? 0.55 : 1
     g.fillStyle = colorOf(l, words)
     g.fillRect(x - 1, top, 2, Math.max(2, bottom - top))
-    g.strokeStyle = 'rgb(2 3 15 / .85)'
+    g.strokeStyle = `${COLOR.deep}d9`
     g.lineWidth = 4
     g.strokeText(l.text, at, y)
     g.fillText(l.text, at, y)
@@ -360,7 +381,7 @@ function drawTall() {
 
   // darker behind the marks, so that the gaps between them are seen
   g.globalAlpha = 0.7
-  g.fillStyle = '#02030f'
+  g.fillStyle = COLOR.deep
   const thick = 18 * zoom
   g.fillRect((lane - thick) / 2, 0, thick, high)
 
@@ -520,7 +541,7 @@ function drawBars(clip, player) {
   c.height = c.clientHeight * devicePixelRatio
   const g = c.getContext('2d')
   const step = c.width / BARS
-  g.fillStyle = '#90f5b0'
+  g.fillStyle = COLOR.lanes[0]
   clip.bars.forEach((b, i) => {
     const h = Math.max(2 * devicePixelRatio, b / peak * c.height)
     g.globalAlpha = !player.playing || i < player.progress * BARS ? 1 : 0.35
@@ -598,12 +619,12 @@ async function save(m) {
 for (const e of document.querySelectorAll('[data-close]')) e.onclick = () => e.closest('dialog').close()
 for (const e of document.querySelectorAll('dialog')) e.addEventListener('click', (c) => { if (c.target === e) e.close() })
 $('open-settings').onclick = () => $('settings').showModal()
-for (const e of document.querySelectorAll('fieldset .chip')) e.onclick = () => session.set(e.closest('fieldset').dataset.setting, Number(e.value))
+for (const e of document.querySelectorAll('fieldset[data-setting] .chip')) e.onclick = () => session.set(e.closest('fieldset').dataset.setting, Number(e.value))
 for (const e of document.querySelectorAll('input[data-setting]')) e.onchange = () => session.set(e.dataset.setting, e.checked)
 $('output').onchange = () => session.set('output', $('output').value)
 
 function drawSettings() {
-  for (const e of document.querySelectorAll('fieldset .chip')) e.setAttribute('aria-pressed', session.settings[e.closest('fieldset').dataset.setting] === Number(e.value))
+  for (const e of document.querySelectorAll('fieldset[data-setting] .chip')) e.setAttribute('aria-pressed', session.settings[e.closest('fieldset').dataset.setting] === Number(e.value))
   for (const e of document.querySelectorAll('input[data-setting]')) e.checked = session.settings[e.dataset.setting]
   $('output-row').hidden = !Player.canChoose
   const names = [['', 'The usual output'], ...session.outputs.filter((d) => d.deviceId !== 'default').map((d) => [d.deviceId, d.label || 'An output'])]
@@ -628,7 +649,7 @@ $('act').onclick = () => session.problem?.act?.()
 $('dismiss').onclick = () => session.dismiss()
 
 function draw() {
-  drawFrame(); drawSource(); drawView(); drawTelemetry(); drawCopy(); drawPlayer(); drawHistory(); drawSettings()
+  drawTheme(); drawFrame(); drawSource(); drawView(); drawTelemetry(); drawCopy(); drawPlayer(); drawHistory(); drawSettings()
 }
 let due = false
 /** Draws with the next frame, and not at all while the page is hidden. */

@@ -91,6 +91,11 @@
     <button class="chip" value="80">80 Hz</button><button class="chip" value="120">120 Hz</button><button class="chip" value="200">200 Hz</button></fieldset>
   <fieldset data-setting="size"><legend>Size of the copy text</legend>
     <button class="chip" value="18">Small</button><button class="chip" value="22">Medium</button><button class="chip" value="28">Large</button></fieldset>
+  <fieldset id="theme" aria-describedby="theme-about"><legend>Colors</legend>
+    <p class="dim" id="theme-about">Choose two, and the rest of the page is made to go with them. One that is too dark to read is made lighter.</p>
+    <label><span>The copy</span><input type="color"></label>
+    <label><span>Callsigns and links</span><input type="color"></label>
+    <button class="chip" id="theme-random">Random</button><button class="chip" id="theme-reset">Reset to default</button></fieldset>
   <label><span>Show unfinalized copied letters</span><input type="checkbox" data-setting="guess"></label>
   <label><span>Show the newest at the bottom of the waterfall</span><input type="checkbox" data-setting="rising"></label>
   <label><span>Show the copied letters on the waterfall, beside their signal</span><input type="checkbox" data-setting="letters"></label>

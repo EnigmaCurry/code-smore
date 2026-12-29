@@ -1,6 +1,6 @@
 // So that it also works without a network: what is new comes from the site, and else from here.
 const FILES = ['./', 'app.js', 'capture.js', 'code_smore.wasm', 'decoder.js', 'icon.svg', 'library.js', 'manifest.webmanifest', 'player.js',
-  'recording.js', 'session.js', 'style.css', 'transcript.js', 'waterfall.js', 'worker.js']
+  'recording.js', 'session.js', 'style.css', 'theme.js', 'transcript.js', 'waterfall.js', 'worker.js']
 const CACHE = 'code-smore'
 
 addEventListener('install', (e) => {

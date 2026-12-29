@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { COLUMNS, Decoder } from '../site/decoder.js'
 import { RATE, Recording, Resampler, wav } from '../site/recording.js'
+import { apart, contrast, hex, isTheme, lch, random, scheme, USUAL } from '../site/theme.js'
 import { add, certain, EMPTY, guessGoesOn, isCall, keyed, parseCopy, textOf } from '../site/transcript.js'
 import { column, HEIGHT, KEPT, Waterfall } from '../site/waterfall.js'
 
@@ -228,4 +229,49 @@ test('letters are level with their keying', () => {
   assert.equal(w.marks.map((m) => m.letter?.text).join(''), 'CCCCQQQQDDDEKKK')
   letters.forEach((l, i) => near(l.from, (begins[i] + 0.08) / 0.05, 0.3))
   letters.forEach((l, i) => near(l.to - l.from, [11, 13, 7, 1, 9][i] * 0.06 / 0.05, 0.4))
+})
+
+test('colors there and back', () => {
+  for (const c of ['#000000', '#ffffff', '#90f5b0', '#22e5f5', '#ff0000', '#0000ff', '#808080']) {
+    const { l, c: chroma, h } = lch(c)
+    assert.ok(apart(hex(l, chroma, h), c) < 0.01, `${c} became ${hex(l, chroma, h)}`)
+  }
+})
+
+test('any two colors make a scheme that can be read', () => {
+  const some = ['#000000', '#ffffff', '#808080', '#ff0000', '#00ff00', '#0000ff', '#ffff00', '#400040', '#90f5b0', '#22e5f5']
+  const pairs = some.flatMap((a) => some.map((b) => [a, b]))
+  let seed = 1
+  const any = () => (seed = seed * 16807 % 2147483647) / 2147483647
+  for (let i = 0; i < 300; i++) pairs.push(random(any))
+  for (const pair of pairs) {
+    assert.ok(isTheme(pair), String(pair))
+    const { css, stops } = scheme(pair)
+    for (const color of Object.values(css)) assert.match(color, /^#[0-9a-f]{6}$/)
+    for (const text of ['--copy', '--call', '--other', '--mark', '--dim', '--text']) {
+      for (const back of ['--back', '--panel']) assert.ok(contrast(css[text], css[back]) >= 4.5, `${pair}: ${text} on ${back}`)
+    }
+    assert.ok(contrast(css['--copy'], css['--chosen']) >= 4.5, String(pair))
+    assert.ok(contrast(css['--mark'], css['--warn']) >= 4.5, String(pair))
+    assert.ok(apart(css['--copy'], css['--call']) > 0.08, `${pair}: ${css['--copy']} ${css['--call']}`)
+    // the waterfall gets lighter as it gets louder
+    const light = stops.map(([, c]) => lch('#' + c.toString(16).padStart(6, '0')).l)
+    assert.ok(light.every((l, i) => !i || l > light[i - 1]), `${pair}: ${light}`)
+  }
+})
+
+test('a color that can be read is kept as it was chosen', () => {
+  const { css } = scheme(USUAL)
+  assert.deepEqual([css['--copy'], css['--call']], USUAL)
+  assert.ok(![null, 'red', ['#90f5b0'], ['#90f5b0', 'red;'], [1, 2]].some(isTheme))
+})
+
+test('the waterfall changes its colors and back', () => {
+  const w = new Waterfall()
+  w.add(new Uint8Array(COLUMNS * 3).map((_, i) => i))
+  const usual = w.pixels.slice()
+  w.recolor(scheme(['#ff0000', '#ffff00']).stops)
+  assert.notDeepEqual(w.pixels, usual)
+  w.recolor()
+  assert.deepEqual(w.pixels, usual)
 })
