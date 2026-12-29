@@ -79,6 +79,7 @@ function toggle() {
 }
 $('toggle').onclick = toggle
 $('begin').onclick = toggle
+$('open-file').onclick = () => $('file').click()
 
 $('source').onchange = () => {
   const source = $('source').value
@@ -116,7 +117,7 @@ function drawSource() {
     e.replaceChildren(...session.live ? [el('i'), 'LIVE'] : [icon('play'), 'START'])
     e.setAttribute('aria-label', session.live ? 'Live: stop receiving' : 'Start receiving')
     e.disabled = session.starting
-    $('begin').disabled = session.starting
+    $('begin').disabled = $('open-file').disabled = session.starting
   })
   $('live').hidden = !session.live
   $('level').style.width = `${Math.max(0, Math.min(1, (session.level + 70) / 70)) * 100}%`
@@ -501,6 +502,7 @@ function drawCopy() {
   })
   $('empty').hidden = !!last || !!guess
   $('begin').hidden = session.live
+  $('open-file').hidden = session.live || session.source === FILE        // the other one does it then
   const display = session.source === DISPLAY
   say('advice', session.starting ? 'One moment…'
     : session.live ? (display && session.level < -95 ? 'No sound yet. Play something there.' : 'Listening…')

@@ -140,6 +140,8 @@ dd { font: 18px var(--mono); white-space: nowrap; }
 #transcript { padding: 8px 14px; }
 #empty { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; text-align: center; color: var(--dim); padding: 0 10px; }
 #advice { max-width: 34em; }
+.ways { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
+.ways .pill { color: var(--text); border-radius: 22px; padding: 9px 20px; }
 .message { margin-bottom: 10px; color: var(--copy); }
 .message .when { display: flex; align-items: center; gap: 10px; font: 14px var(--mono); color: var(--dim); }
 .message .when svg { width: 14px; height: 14px; color: var(--mark); }
