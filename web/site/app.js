@@ -2,7 +2,7 @@
 import { COLUMNS, HIGH, LOW } from './decoder.js'
 import { Picker } from './picker.js'
 import { Player } from './player.js'
-import { RATE, wav } from './recording.js'
+import { wav } from './recording.js'
 import { DISPLAY, FILE, Session } from './session.js'
 import { isTheme, random, scheme, USUAL } from './theme.js'
 import { certain, guessGoesOn, isCall, textOf } from './transcript.js'
@@ -539,30 +539,61 @@ function drawPlayer() {
   setIcon($('play'), player.playing ? 'stop' : 'play')
   $('play').setAttribute('aria-label', player.playing ? 'Stop' : 'Play')
   say('title', clip.title)
-  say('seconds', `${(clip.pcm.length / RATE).toFixed(1)} s`)
-  drawBars(clip, player)
+  const whole = clip.keying.seconds.toFixed(1)
+  say('seconds', player.playing ? `${player.at.toFixed(1)} / ${whole} s` : `${whole} s`)
+  drawCode(clip, player)
 }
 
-const BARS = 70
-function drawBars(clip, player) {
-  clip.bars ??= Array.from({ length: BARS }, (_, i) => {
-    let most = 0
-    for (let at = Math.floor(i * clip.pcm.length / BARS); at < (i + 1) * clip.pcm.length / BARS && at < clip.pcm.length; at++) most = Math.max(most, Math.abs(clip.pcm[at]))
-    return most
-  })
-  const peak = Math.max(1, ...clip.bars)
-  const c = $('bars')
-  c.width = c.clientWidth * devicePixelRatio
-  c.height = c.clientHeight * devicePixelRatio
+const DIT = 6                   // px, at least: a clip that is then too long for its place goes by
+const WIDEST = 14               // px, at most
+
+/** Its dits and dahs, as long as they were keyed, and their letters; what is played now is lit. Gray: not copied. */
+function drawCode({ message, keying }, player) {
+  const c = $('code')
+  const [wide, high] = [c.clientWidth, c.clientHeight]
+  const [w, h] = [wide, high].map((v) => Math.round(v * devicePixelRatio))
+  if (c.width !== w || c.height !== h) { c.width = w; c.height = h }
   const g = c.getContext('2d')
-  const step = c.width / BARS
-  g.fillStyle = COLOR.lanes[0]
-  clip.bars.forEach((b, i) => {
-    const h = Math.max(2 * devicePixelRatio, b / peak * c.height)
-    g.globalAlpha = !player.playing || i < player.progress * BARS ? 1 : 0.35
-    g.fillRect((i + 0.2) * step, (c.height - h) / 2, step * 0.6, h)
-  })
-  if (player.playing) changed()
+  g.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0)
+  g.globalAlpha = 1
+  g.clearRect(0, 0, wide, high)
+  const { seconds, dit, marks, letters } = keying
+  const { playing, at } = player
+  const px = Math.min(WIDEST / dit, Math.max(DIT / dit, wide / seconds))       // to a second
+  const long = seconds * px
+  // the middle is what is played now, except at both ends; or page by page, if things are not to move
+  const left = long <= wide ? 0 : calm.matches ? Math.floor(at * px / wide) * wide : Math.max(0, Math.min(long - wide, at * px - wide / 2))
+  const x = (t) => t * px - left
+  const color = (letter) => !letter ? '#c4c8cc' : letter.call ? COLOR.call : COLOR.lanes[message.lane ?? 0]
+  const bar = (from, to, top, tall) => { g.beginPath(); g.roundRect(from, top, Math.max(2, to - from), tall, Math.min(3, Math.max(2, to - from) / 2)); g.fill() }
+
+  for (const m of marks) {
+    const [from, to] = [x(m.from), x(m.to)]
+    if (to < 0 || from > wide) continue
+    const now = playing && m.from <= at && at < m.to
+    g.fillStyle = color(m.letter)
+    g.globalAlpha = !playing || m.to <= at ? 1 : 0.35
+    bar(from, to, 5, 14)
+    // lit as far as it was heard
+    if (now) { g.globalAlpha = 1; bar(from, x(at), 2, 20) }
+  }
+  g.font = `bold 13px ${MONO}`
+  g.textAlign = 'center'
+  g.textBaseline = 'alphabetic'
+  for (const l of letters) {
+    const middle = (x(l.from) + x(l.to)) / 2
+    if (middle < -30 || middle > wide + 30) continue
+    const now = playing && l.from <= at && at < l.to
+    g.globalAlpha = !playing || l.from <= at ? 1 : 0.35
+    g.fillStyle = now ? css('--text') : color(l)
+    g.fillText(l.text, middle, 37)
+  }
+  if (playing) {
+    g.globalAlpha = 0.8
+    g.fillStyle = css('--text')
+    g.fillRect(x(at) - 0.5, 0, 1, 24)
+    changed()
+  }
 }
 $('play').onclick = () => session.playClip()
 $('close-clip').onclick = () => session.closeClip()

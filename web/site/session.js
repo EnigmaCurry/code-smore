@@ -1,8 +1,9 @@
 // Everything the page shows, and what can be done. After Session.kt of the Android app.
+import { keyingOf } from './keying.js'
 import { Library } from './library.js'
 import { Player } from './player.js'
 import { RATE } from './recording.js'
-import { add, EMPTY, keyed, textOf } from './transcript.js'
+import { add, beganAt, EMPTY, keyed, textOf } from './transcript.js'
 import { Waterfall } from './waterfall.js'
 
 const MARGIN = 0.5
@@ -42,7 +43,7 @@ export class Session {
   lock = null
   /** Bookmarked before they are complete: to be bookmarked again, whole, when they are. */
   pending = new Set()
-  /** What was chosen for playing: {message, word, pcm}. */
+  /** What was chosen for playing: {message, word, pcm, title, keying}. */
   clip = null
 
   inputs = []
@@ -398,7 +399,7 @@ export class Session {
 
   /** Of a message, all of it if there is no word; or null. */
   async sound(message, word = null) {
-    const from = (word ?? message.words[0]).from - BEFORE
+    const from = beganAt(word ?? message.words[0], message.telemetry.wpm) - BEFORE
     const to = (word ?? message.words.at(-1)).to + BEFORE
     const m = this.library.get(message.id)
     const own = await this.library.sound(message.id).catch(() => null)
@@ -413,7 +414,9 @@ export class Session {
     const pcm = await this.sound(message, word)
     if (!pcm) return this.#say(GONE)
     this.player.stop()
-    this.clip = { message, word, pcm, title: word?.text ?? textOf(message) }
+    const words = word ? [word.text] : message.words.map((w) => w.text)
+    const keying = keyingOf(pcm, words, { hz: message.pitch ?? message.telemetry.hz, wpm: message.telemetry.wpm })
+    this.clip = { message, word, pcm, title: word?.text ?? textOf(message), keying }
     this.onchange()
     await this.playClip()
   }

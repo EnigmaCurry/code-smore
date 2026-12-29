@@ -176,8 +176,8 @@ button.word:hover { background: rgb(255 255 255 / .08); }
 #player > div { flex: 1; min-width: 0; }
 #player p { display: flex; gap: 14px; }
 #title { font-family: var(--mono); color: var(--call); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#seconds { color: var(--dim); white-space: nowrap; }
-#bars { width: 100%; height: 26px; display: block; }
+#seconds { font-variant-numeric: tabular-nums; color: var(--dim); white-space: nowrap; }
+#code { width: 100%; height: 40px; display: block; }
 .round { width: 48px; height: 48px; border-radius: 50%; background: var(--copy); color: var(--back); display: grid; place-items: center; flex: none; }
 nav { display: flex; gap: 6px; padding: 6px; border-top: 1px solid var(--line); }
 nav button { flex: 1; display: flex; flex-direction: column; align-items: center; padding: 6px; border-radius: 14px; font-size: 13px; }

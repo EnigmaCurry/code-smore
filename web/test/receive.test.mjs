@@ -4,9 +4,10 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { COLUMNS, Decoder } from '../site/decoder.js'
 import { fromHsv, toHsv, typed } from '../site/picker.js'
+import { keyingOf, marksOf } from '../site/keying.js'
 import { RATE, Recording, Resampler, wav } from '../site/recording.js'
 import { apart, contrast, hex, isTheme, lch, random, scheme, USUAL } from '../site/theme.js'
-import { add, certain, EMPTY, guessGoesOn, isCall, keyed, parseCopy, textOf } from '../site/transcript.js'
+import { add, beganAt, certain, EMPTY, guessGoesOn, isCall, keyed, parseCopy, textOf } from '../site/transcript.js'
 import { column, HEIGHT, KEPT, Waterfall } from '../site/waterfall.js'
 
 const near = (a, b, by) => assert.ok(Math.abs(a - b) <= by, `${a} is not ${b}`)
@@ -284,4 +285,41 @@ test('the picker gives back the color it shows', () => {
   }
   assert.equal(fromHsv({ h: 120, s: 1, v: 1 }), '#00ff00')
   assert.deepEqual(['#FF5fa2', ' ff5fa2', '#f0a', 'f0', '#12345g', ''].map(typed), ['#ff5fa2', '#ff5fa2', '#ff00aa', null, null, null])
+})
+
+test('the player has the dits and dahs of a clip', () => {
+  for (const loud of [0.2, 0.02]) {
+    const sound = noise(6)
+    key(sound, '-.- .---- .- -... -.-.', 1, 600, loud)
+    key(sound, '... --- ... ... --- ...', 1, 900, loud)          // another station
+    const pcm = Int16Array.from(sound, (v) => v * 32767)
+    const marks = marksOf(pcm, 612)
+    assert.equal(marks.map((m) => m.to - m.from > 0.12 ? '-' : '.').join(''), '-.-.----.--...-.-.')
+    near(marks[0].from, 1, 0.01)
+    near(marks[0].to, 1.18, 0.01)
+    const k = keyingOf(pcm, ['K1ABC'], { hz: 612, wpm: 20 })
+    near(k.dit, 0.06, 0.008)
+    near(k.seconds, 6, 1e-9)
+    assert.equal(k.letters.map((l) => l.text).join(''), 'K1ABC')
+    assert.ok(k.letters.every((l) => l.call))
+    assert.equal(k.marks.map((m) => m.letter?.text).join(''), 'KKK11111AABBBBCCCC')
+  }
+})
+
+test('the marks around a word, and those copied wrong, are of no letter', () => {
+  const sound = noise(6)
+  key(sound, '.  -.-. --.-  -', 1, 700, 0.2)
+  const pcm = Int16Array.from(sound, (v) => v * 32767)
+  const by = (...words) => keyingOf(pcm, words, { hz: null, wpm: 20 }).marks.map((m) => m.letter?.text ?? '_').join('')
+  assert.equal(by('CQ'), '_CCCCQQQQ_')
+  assert.equal(by('E', 'CQ', 'T'), 'ECCCCQQQQT')
+  assert.equal(by('C'), '_CCCC_____')
+  assert.equal(keyingOf(new Int16Array(16000), ['E']).marks.length, 0)
+  assert.equal(keyingOf(new Int16Array(0), ['E']).marks.length, 0)
+})
+
+test('a word begins with its first dit or dah, not after it', () => {
+  near(beganAt({ text: 'K1ABC', from: 10 }, 20), 10 - 2.8 * 0.06, 1e-9)
+  near(beganAt({ text: 'EE', from: 10 }, 20), 10 - 0.75 * 0.06, 1e-9)
+  assert.equal(beganAt({ text: '<BK>', from: 10 }, 20), 10)
 })

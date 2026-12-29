@@ -10,8 +10,8 @@ export class Player {
   #began = 0
   #seconds = 1
 
-  /** 0 to 1. */
-  get progress() { return this.playing ? Math.min(1, Math.max(0, (this.#context.currentTime - this.#began) / this.#seconds)) : 0 }
+  /** How many seconds of it have been heard: the sound comes out a little after it was handed over. */
+  get at() { return this.playing ? Math.min(this.#seconds, Math.max(0, this.#context.currentTime - this.#began - (this.#context.outputLatency || 0))) : 0 }
 
   static get canChoose() { return 'setSinkId' in (globalThis.AudioContext?.prototype ?? {}) }
 
