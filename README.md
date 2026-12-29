@@ -32,7 +32,9 @@ instant character recognition practice (`fecr-quiz`).
   [EnigmaCurry.github.io/code-smore/app/](https://EnigmaCurry.github.io/code-smore/app/).
   It is a static WebAssembly site with a strict Content Security Policy
   (`default-src 'none'`), decodes 100% on your device, and works offline once
-  loaded. See [web/README.md](web/README.md).
+  loaded. To keep it on your own computer, download `code-smore-v<version>-web.zip` from
+  [GitHub Releases](https://github.com/EnigmaCurry/code-smore/releases/latest)
+  and run `start.sh` or `start.bat` in it. See [web/README.md](web/README.md).
 - **Android**: offline ARM64 receiver (Android 8.0+) with zero network
   permissions, foreground background copy, and Picture-in-Picture. Install it
   with [Obtainium](https://github.com/ImranR98/Obtainium) or from the APK on
@@ -419,6 +421,11 @@ code-smore completions fish | source
 
 - **Prebuilt binaries**: download `Linux-x86_64` or `Windows-x86_64` archives
   from [GitHub Releases](https://github.com/EnigmaCurry/code-smore/releases/latest).
+- **Web app, offline**: download `code-smore-v<version>-web.zip` from
+  [GitHub Releases](https://github.com/EnigmaCurry/code-smore/releases/latest),
+  unpack it, and run `./start.sh` (Linux, macOS) or `start.bat` (Windows): it
+  serves the app on localhost with Python 3 or Node.js. See
+  [web/README.md](web/README.md#build).
 - **Android**: add `https://github.com/EnigmaCurry/code-smore` to
   [Obtainium](https://github.com/ImranR98/Obtainium), or download
   `code-smore-v<version>-android-arm64.apk` from

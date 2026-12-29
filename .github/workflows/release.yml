@@ -270,9 +270,73 @@ jobs:
             dist/code-smore-v${{ steps.cargo_version.outputs.value }}-android-arm64.apk.sha256
           if-no-files-found: error
 
+  web:
+    name: Build - Web-wasm
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache the Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: wasm32-unknown-unknown
+          workspaces: "web/native -> target"
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install just
+        uses: taiki-e/install-action@v2
+        with:
+          tool: just
+
+      - name: Get version from Cargo.toml
+        id: cargo_version
+        shell: bash
+        run: |
+          VERSION=$(awk -F'"' '/^version =/{print $2; exit}' Cargo.toml)
+          echo "value=${VERSION}" >> "${GITHUB_OUTPUT}"
+
+      - name: Verify package version is equal to tag version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          TAG_VERSION="${GITHUB_REF#refs/tags/v}"
+          if [[ "${{ steps.cargo_version.outputs.value }}" != "${TAG_VERSION}" ]]; then
+            echo "Cargo.toml version: ${{ steps.cargo_version.outputs.value }}"
+            echo "Tag version: ${TAG_VERSION}"
+            exit 1
+          fi
+
+      - name: Test the web app
+        shell: bash
+        run: just web-test
+
+      # The site with the version of the release in it, and launchers that serve it on localhost:
+      - name: Package the web app
+        shell: bash
+        run: just web-zip "${{ steps.cargo_version.outputs.value }}"
+
+      - name: Upload Web artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: code-smore-v${{ steps.cargo_version.outputs.value }}-web.zip
+          path: |
+            dist/code-smore-v${{ steps.cargo_version.outputs.value }}-web.zip
+            dist/code-smore-v${{ steps.cargo_version.outputs.value }}-web.zip.sha256
+          if-no-files-found: error
+
   release:
     name: Release
-    needs: [build, android]
+    needs: [build, android, web]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     permissions:

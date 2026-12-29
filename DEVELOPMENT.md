@@ -129,7 +129,8 @@ just release
 
 New binaries will be automatically built by github actions, and a new
 packaged release will be posted, with the Android APK
-(`code-smore-v{VERSION}-android-arm64.apk`) among them.
+(`code-smore-v{VERSION}-android-arm64.apk`) and the web app to run
+offline (`code-smore-v{VERSION}-web.zip`) among them.
 
 ### Android signing key (once)
 

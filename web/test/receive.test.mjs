@@ -9,7 +9,7 @@ import { samplesOf, waveformOf } from '../site/player.js'
 import { Session, wordClipOf } from '../site/session.js'
 import { joined, RATE, Recording, Resampler, toPcm, wav } from '../site/recording.js'
 import { Replay } from '../site/replay.js'
-import { apart, contrast, hex, isTheme, lch, random, scheme, USUAL } from '../site/theme.js'
+import { adaptTheme, apart, contrast, hex, isTheme, lch, normalizeTheme, random, scheme, USUAL, USUAL_DARK, USUAL_LIGHT } from '../site/theme.js'
 import { add, beganAt, certain, EMPTY, guessGoesOn, isCall, keyed, parseCopy, textOf } from '../site/transcript.js'
 import { column, HEIGHT, KEPT, Waterfall } from '../site/waterfall.js'
 
@@ -286,32 +286,106 @@ test('colors there and back', () => {
   }
 })
 
-test('any two colors make a scheme that can be read', () => {
+const seeded = (seed) => () => (seed = seed * 16807 % 2147483647) / 2147483647
+const lightOf = (stops) => stops.map(([, c]) => lch('#' + c.toString(16).padStart(6, '0')).l)
+
+test('any colors make a scheme that can be read, dark or light', () => {
   const some = ['#000000', '#ffffff', '#808080', '#ff0000', '#00ff00', '#0000ff', '#ffff00', '#400040', '#90f5b0', '#22e5f5']
-  const pairs = some.flatMap((a) => some.map((b) => [a, b]))
-  let seed = 1
-  const any = () => (seed = seed * 16807 % 2147483647) / 2147483647
-  for (let i = 0; i < 300; i++) pairs.push(random(any))
-  for (const pair of pairs) {
-    assert.ok(isTheme(pair), String(pair))
-    const { css, stops } = scheme(pair)
-    for (const color of Object.values(css)) assert.match(color, /^#[0-9a-f]{6}$/)
-    for (const text of ['--copy', '--call', '--other', '--mark', '--dim', '--text']) {
-      for (const back of ['--back', '--panel']) assert.ok(contrast(css[text], css[back]) >= 4.5, `${pair}: ${text} on ${back}`)
+  const themes = [USUAL, USUAL_DARK, USUAL_LIGHT, ...some.flatMap((a) => some.map((b) => [a, b])), ...some.map((a) => [a, a, a, a]),
+    ['#000000', '#ffffff', '#000000', '#ffffff'], ['#ffffff', '#000000', '#808080', '#7f7f7f'], ['#808080', '#90f5b0', '#90f5b1', '#8ff5b0']]
+  const any = seeded(1)
+  for (let i = 0; i < 120; i++) themes.push(random(i % 2 ? 'light' : 'dark', any), some.map(() => some[Math.floor(any() * some.length)]).slice(0, 4))
+  for (const theme of themes) {
+    assert.ok(isTheme(theme), String(theme))
+    for (const mode of ['dark', 'light']) {
+      const { css, stops } = scheme(theme, mode)
+      const about = `${mode} ${theme}`
+      for (const color of Object.values(css)) assert.match(color, /^#[0-9a-f]{6}$/)
+      for (const text of ['--copy', '--call', '--other', '--mark', '--dim', '--text', '--red']) {
+        for (const back of ['--back', '--panel']) assert.ok(contrast(css[text], css[back]) >= 4.5, `${about}: ${text} on ${back}`)
+      }
+      for (const text of ['--copy', '--call', '--other']) assert.ok(contrast(css[text], css['--chosen']) >= 4.5, `${about}: ${text} on what is chosen`)
+      assert.ok(contrast(css['--mark'], css['--warn']) >= 4.5, about)
+      for (const [a, b] of [['--copy', '--call'], ['--copy', '--other'], ['--call', '--other']]) assert.ok(apart(css[a], css[b]) >= 0.1, `${about}: ${a} ${css[a]}, ${b} ${css[b]}`)
+      // the page is as dark or as light as it is to be, and a surface is never vivid
+      const [back, text] = [lch(css['--back']), lch(css['--text'])]
+      assert.ok(mode === 'dark' ? back.l < 0.2 && text.l > 0.95 : back.l > 0.94 && text.l < 0.22, `${about}: ${css['--back']} ${css['--text']}`)
+      for (const surface of ['--back', '--panel', '--deep']) assert.ok(lch(css[surface]).c <= 0.045, `${about}: ${surface} ${css[surface]}`)
+      // the waterfall gets lighter as it gets louder; and on a light page darker, as ink on paper
+      const light = lightOf(stops)
+      assert.equal(stops.length, 6)
+      assert.deepEqual([stops[0][0], stops[5][0]], [0, 256])
+      assert.ok(light.every((l, i) => !i || (mode === 'dark' ? l > light[i - 1] : l < light[i - 1])), `${about}: ${light}`)
+      assert.ok(mode === 'dark' ? light[0] < 0.15 && light[5] > 0.9 : light[0] > 0.95 && light[5] < 0.35, `${about}: ${light}`)
     }
-    assert.ok(contrast(css['--copy'], css['--chosen']) >= 4.5, String(pair))
-    assert.ok(contrast(css['--mark'], css['--warn']) >= 4.5, String(pair))
-    assert.ok(apart(css['--copy'], css['--call']) > 0.08, `${pair}: ${css['--copy']} ${css['--call']}`)
-    // the waterfall gets lighter as it gets louder
-    const light = stops.map(([, c]) => lch('#' + c.toString(16).padStart(6, '0')).l)
-    assert.ok(light.every((l, i) => !i || l > light[i - 1]), `${pair}: ${light}`)
   }
 })
 
 test('a color that can be read is kept as it was chosen', () => {
-  const { css } = scheme(USUAL)
-  assert.deepEqual([css['--copy'], css['--call']], USUAL)
-  assert.ok(![null, 'red', ['#90f5b0'], ['#90f5b0', 'red;'], [1, 2]].some(isTheme))
+  const dark = scheme(USUAL_DARK, 'dark').css
+  assert.deepEqual([dark['--copy'], dark['--call'], dark['--other']], USUAL_DARK.slice(1))
+  const light = scheme(USUAL_LIGHT, 'light').css
+  assert.deepEqual([light['--copy'], light['--call'], light['--other']], USUAL_LIGHT.slice(1))
+  assert.equal(USUAL, USUAL_DARK)
+  assert.ok(![null, 'red', ['#90f5b0'], ['#90f5b0', 'red;'], [1, 2], ['#90f5b0', '#22e5f5', '#ffc59a'], ['#0b0c0e', '#90f5b0', '#22e5f5', 'red']].some(isTheme))
+  assert.ok(isTheme(['#90f5b0', '#22e5f5']) && isTheme(USUAL_DARK) && isTheme(USUAL_LIGHT))
+})
+
+test('two colors that were chosen before are four', () => {
+  const old = ['#90f5b0', '#22e5f5']
+  for (const mode of ['dark', 'light']) {
+    const four = normalizeTheme(old, mode)
+    assert.ok(four.length === 4 && isTheme(four))
+    assert.deepEqual(four.slice(1, 3), old)
+    assert.ok(lch(four[0]).c <= 0.03 && (lch(four[0]).l > 0.5) === (mode === 'light'), four[0])
+    assert.deepEqual(scheme(old, mode), scheme(four, mode))
+  }
+  assert.deepEqual(normalizeTheme(USUAL_LIGHT), USUAL_LIGHT)
+  assert.notEqual(normalizeTheme(USUAL_LIGHT), USUAL_LIGHT)         // a new one, that can be changed
+  assert.deepEqual(scheme(old).css['--copy'], old[0])
+})
+
+test('random colors are a harmony for a dark page or a light one', () => {
+  const any = seeded(7)
+  for (let i = 0; i < 200; i++) {
+    const mode = i % 2 ? 'light' : 'dark'
+    const theme = random(mode, any)
+    assert.ok(theme.length === 4 && isTheme(theme), String(theme))
+    const [surface, ...inks] = theme.map(lch)
+    assert.ok(surface.c <= 0.035 && (mode === 'dark' ? surface.l < 0.25 : surface.l > 0.94), `${mode} ${theme}`)
+    for (const ink of inks) assert.ok(ink.c > 0.03 && (mode === 'dark' ? ink.l > 0.7 : ink.l < 0.5), `${mode} ${theme}`)
+    // shown as they are: none has to be changed much to be read
+    const { css } = scheme(theme, mode)
+    for (const [i, name] of ['--copy', '--call', '--other'].entries()) assert.ok(apart(css[name], theme[i + 1]) < 0.12, `${mode} ${theme}: ${name} ${css[name]}`)
+  }
+  assert.deepEqual(random(seeded(3)), random('dark', seeded(3)))          // as it was called before
+  assert.equal(random().length, 4)
+})
+
+test('colors go from a dark page to a light one and back', () => {
+  const any = seeded(11)
+  const hueApart = (a, b) => Math.abs((lch(a).h - lch(b).h + 540) % 360 - 180)
+  const themes = [USUAL_DARK, USUAL_LIGHT]
+  for (let i = 0; i < 60; i++) themes.push(random(i % 2 ? 'light' : 'dark', any))
+  for (const [i, theme] of themes.entries()) {
+    const [mode, other] = i % 2 ? ['light', 'dark'] : ['dark', 'light']
+    assert.deepEqual(adaptTheme(theme, mode), theme, `${mode} ${theme}`)               // it is of that page already
+    const there = adaptTheme(theme, other)
+    assert.ok(isTheme(there) && there.length === 4)
+    const [surface, ...inks] = there.map(lch)
+    assert.ok(other === 'dark' ? surface.l < 0.27 : surface.l > 0.92, `${other} ${there}`)
+    assert.ok(surface.c <= 0.045, `${other} ${there}`)
+    for (const [j, ink] of inks.entries()) {
+      assert.ok(other === 'dark' ? ink.l > 0.7 : ink.l < 0.52, `${other} ${there}`)
+      if (lch(theme[j + 1]).c > 0.04 && ink.c > 0.02) assert.ok(hueApart(there[j + 1], theme[j + 1]) < 12, `${theme} to ${there}`)
+    }
+    assert.deepEqual(adaptTheme(there, other), there)
+    // and back: much as it was
+    const back = adaptTheme(there, mode)
+    for (const [j, color] of back.entries()) assert.ok(apart(color, theme[j]) < 0.05, `${theme} came back as ${back}`)
+  }
+  // two colors of before
+  assert.equal(adaptTheme(['#90f5b0', '#22e5f5'], 'light').length, 4)
 })
 
 test('the waterfall changes its colors and back', () => {
@@ -640,6 +714,66 @@ test('a word clicked in a saved transcript becomes its own clip, with replay wat
     for (const [k, v] of Object.entries(savedGlobals)) {
       if (v === undefined) delete globalThis[k]
       else globalThis[k] = v
+    }
+  }
+})
+
+test('the usual settings', () => {
+  const saved = { Worker: globalThis.Worker, document: globalThis.document, localStorage: Object.getOwnPropertyDescriptor(globalThis, 'localStorage') }
+  globalThis.Worker = class { postMessage() {} }
+  globalThis.document = { addEventListener() {}, visibilityState: 'hidden' }
+  Object.defineProperty(globalThis, 'localStorage', { value: undefined, configurable: true, writable: true })       // nothing saved
+  try {
+    const { guess, rising, letters, dits, screenOn, deaf, mode, theme } = new Session().settings
+    assert.deepEqual({ guess, rising, letters, dits, screenOn, deaf, mode, theme }, { guess: false, rising: true, letters: true, dits: false, screenOn: true, deaf: true, mode: 'dark', theme: null })
+  } finally {
+    if (saved.localStorage) Object.defineProperty(globalThis, 'localStorage', saved.localStorage)
+    else delete globalThis.localStorage
+    for (const k of ['Worker', 'document']) {
+      if (saved[k] === undefined) delete globalThis[k]
+      else globalThis[k] = saved[k]
+    }
+  }
+})
+
+test('the waterfall has the letters that may still change, whether or not the live copy shows them', async () => {
+  const names = ['Worker', 'document', 'AudioBuffer', 'OfflineAudioContext']
+  const saved = Object.fromEntries(names.map((k) => [k, globalThis[k]]))
+  const storage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  let worker
+  class StubAudioBuffer {
+    constructor({ length, sampleRate }) { this.length = length; this.sampleRate = sampleRate; this.duration = length / sampleRate; this.numberOfChannels = 1; this.data = new Float32Array(length) }
+    getChannelData() { return this.data }
+    copyFromChannel(to, channel, start = 0) { to.set(this.data.subarray(start, start + to.length)) }
+  }
+  globalThis.Worker = class { constructor() { worker = this } postMessage() {} }
+  globalThis.document = { addEventListener() {}, visibilityState: 'hidden' }
+  globalThis.AudioBuffer = StubAudioBuffer
+  globalThis.OfflineAudioContext = class { async decodeAudioData() { return new StubAudioBuffer({ length: RATE * 4, sampleRate: RATE }) } }
+  Object.defineProperty(globalThis, 'localStorage', { value: undefined, configurable: true, writable: true })
+  try {
+    for (const shown of [false, true]) {
+      const session = new Session()
+      session.settings.guess = shown
+      session.player = { playing: false, at: 0, stop() {}, pause() {} }
+      await session.open({ name: 'cq.wav', arrayBuffer: async () => new ArrayBuffer(8) })
+      const { id } = session.file
+      const said = { ...copy([['C', 1, 600]], { guess: 'Q' }), guesses: [{ text: 'Q', at: 1.5, hz: 600 }] }
+      worker.onmessage({ data: { type: 'copy', id, offset: 0, copy: said, rows: [] } })
+      assert.deepEqual(session.waterfall.letters.map((l) => [l.text, l.maybe]), [['C', false], ['Q', true]])
+      assert.equal(session.transcript.guess, 'Q')
+      assert.equal(certain(session.transcript).guess, '')       // what the live copy shows when the setting is off
+      assert.deepEqual(session.transcript.messages.map(textOf), ['C'])
+      // and when it is final, it is written again as such
+      worker.onmessage({ data: { type: 'copy', id, offset: 0, copy: copy([['Q', 1.5, 600]]), rows: [] } })
+      assert.deepEqual(session.waterfall.letters.map((l) => [l.text, l.maybe]), [['C', false], ['Q', false]])
+    }
+  } finally {
+    if (storage) Object.defineProperty(globalThis, 'localStorage', storage)
+    else delete globalThis.localStorage
+    for (const k of names) {
+      if (saved[k] === undefined) delete globalThis[k]
+      else globalThis[k] = saved[k]
     }
   }
 })

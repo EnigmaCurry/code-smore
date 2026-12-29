@@ -11,7 +11,7 @@ It does what the [Android app](../android/README.md) does:
 - **Letters on the waterfall**: each character is written beside its signal, with a line
   along its keying. The waterfall is darker behind them. A setting hides them, and it is as bright as it can be.
 - **Tall or wide**: at first the waterfall is a tall one beside the copy, with only the signal that is copied and more of
-  its past. One button in its corner changes it for the wide one and back, the other minimizes it. The tall one has each
+  its past. One button in its corner changes it for the wide one and back, the other minimizes it; a button beside the sound source brings it back. The tall one has each
   dit and dah as long as it was keyed: gray when just heard, and in color when it is of a letter. Those that stay gray
   were not copied. Tap a letter to hear its word. Drag its side to zoom in, up to twice as wide and as fast;
   double-click there for the usual size.
@@ -19,14 +19,17 @@ It does what the [Android app](../android/README.md) does:
 - **Either way up**: the newest is at the bottom, so that words read downwards; a setting puts it on top.
 - **Live telemetry**: speed, SNR, estimated RST and the decoder's confidence.
 - **Live copy**: callsigns in a color of their own.
-- **Unfinalized letters**: here and on the waterfall, a character is dim about a second after it was heard, because it
-  may still change, and bright a few seconds later, when it is final. A setting hides those that are dim.
+- **Unfinalized letters**: on the waterfall, a character is dim about a second after it was heard, because it
+  may still change, and bright a few seconds later, when it is final. A setting shows those that are dim in the live copy too.
 - **Two lanes**: two stations that take turns at different pitches, told apart.
-- **Colors**: choose two in the settings, or let it choose at random, and the rest of the page and the waterfall are made to
-  go with them (`theme.js`). The picker is the page's own (`picker.js`), the same in every browser. It stays dark, and what is written stays readable. Another button brings back the usual ones.
+- **Colors**: Dark and Light modes in the settings (in Light, the waterfall is ink on paper: louder is darker). Random
+  makes a harmonious palette for the mode. "Choose colors" opens the page's own picker (`picker.js`), the same in every
+  browser, for four colors — surface, copy, callsigns and 2nd station — and the rest of the page and the waterfall are
+  made to go with them (`theme.js`), kept readable. Reset brings back the usual ones.
 - **Touch to replay**: tap a word to hear it as it was received. The last hour of
-  sound is there while the page is open. The player shows the dits and dahs of it, as long as they were keyed and with
-  their letters, and lights each as it is heard. The gray ones are of no letter that was copied.
+  sound is there while the page is open. The player shows the waveform of it; a setting shows the decoded dits and dahs
+  instead, as long as they were keyed and with their letters, each lit as it is heard. The gray ones are of no letter
+  that was copied.
 - **Bookmarks**: each transmission has a button that keeps it with its sound, and it can be saved as a WAV file.
   Under History, with the text of the last 500 others. All of it is in the browser's own
   storage, and is gone when that is cleared. The bin above the history deletes it all at once, and the
@@ -42,7 +45,7 @@ The sound comes from:
 - **a tab or the system**, such as a web receiver in another tab: in Chrome, Edge and other
   Chromium browsers on a computer. Turn on "Also share audio" when it asks.
 - **a recording**: choose or drop a file. It is decoded faster than real time, and can be played at once: drag the bar below
-  it, or its dits and dahs, to go anywhere in it. Until it is all read, the button at the top cancels it, and nothing of it stays but bookmarks. The word that is heard is marked in the copy, and a tap on a word plays it there.
+  it, or its waveform, to go anywhere in it. Until it is all read, the button at the top cancels it, and nothing of it stays but bookmarks. The word that is heard is marked in the copy, and a tap on a word plays it there.
 
 ## Before you replay with a radio connected
 
@@ -67,10 +70,15 @@ Needs Rust with `rustup`; node is only for the tests and for serving it locally.
 just web-build      # makes web/site/code_smore.wasm
 just web-test
 just web-serve      # http://localhost:8080
+just web-zip        # makes dist/code-smore-v<version>-web.zip
 ```
 
 `site/` is then the whole site, for any web server, in any directory of it. Browsers
 give the microphone only to pages with https, or from localhost.
+
+The zip is that site with the version in it, to run offline: each release has one. Beside the site it has
+`start.sh` and `start.bat`, which serve it on localhost with Node.js or Python 3 (`serve.mjs`, `offline/serve.py`) and
+open the browser, because a browser does not load WebAssembly, or give the microphone, from `file://`.
 
 Each push to master publishes it at <https://EnigmaCurry.github.io/code-smore/app/>
 (`.github/workflows/web.yml`). Browsers get the new version with the next load. A page that is open looks for one every

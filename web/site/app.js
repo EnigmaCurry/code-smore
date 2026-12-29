@@ -4,7 +4,7 @@ import { Picker } from './picker.js'
 import { Player, waveformOf } from './player.js'
 import { wav } from './recording.js'
 import { DISPLAY, FILE, Session } from './session.js'
-import { isTheme, random, scheme, USUAL } from './theme.js'
+import { adaptTheme, isTheme, normalizeTheme, random, scheme, USUAL_DARK, USUAL_LIGHT } from './theme.js'
 import { certain, guessGoesOn, isCall, textOf } from './transcript.js'
 import { HEIGHT, KEPT, ROW } from './waterfall.js'
 
@@ -24,7 +24,6 @@ const LINES = {
   wide: 'M3,7.5h18v9H3zM9,7.5v9',
   tall: 'M7.5,3h9v18h-9zM7.5,9h9',
   minimize: 'M5,18h14',
-  restore: 'M6,14.5L12,8.5L18,14.5',
   settings: 'M12,8.8a3.2,3.2 0,1 1,-0.01 0zM10.3,2.8h3.4l0.6,2.6l1.9,1.1l2.6,-0.8l1.7,3l-2,1.8v2.2l2,1.8l-1.7,3l-2.6,-0.8l-1.9,1.1l-0.6,2.6h-3.4l-0.6,-2.6l-1.9,-1.1l-2.6,0.8l-1.7,-3l2,-1.8v-2.2l-2,-1.8l1.7,-3l2.6,0.8l1.9,-1.1z',
 }
 const SOLID = { bookmarked: LINES.bookmark, play: 'M8,5v14l11,-7z', pause: 'M7,5h3.5v14h-3.5zM13.5,5h3.5v14h-3.5z' }
@@ -141,25 +140,45 @@ const css = (name) => getComputedStyle(document.documentElement).getPropertyValu
 const MONO = css('--mono')
 const COLOR = {}                // for what is drawn on a canvas
 
+const modeOf = () => session.settings.mode === 'light' ? 'light' : 'dark'
+let activeRole = 1
+let colors = USUAL_DARK
+const picker = new Picker($('color-picker'))
+
 /** The colors that are chosen, or else those of style.css. */
 function drawTheme() {
-  const theme = isTheme(session.settings.theme) ? session.settings.theme : null
-  put(document.documentElement, String(theme), (root) => {
-    const { css: its, stops } = theme ? scheme(theme) : {}
+  const mode = modeOf()
+  const theme = isTheme(session.settings.theme) ? normalizeTheme(session.settings.theme, mode) : null
+  put(document.documentElement, `${mode}|${theme}`, (root) => {
+    root.dataset.mode = mode
+    const chosen = theme ?? (mode === 'light' ? USUAL_LIGHT : null)
+    const { css: its, stops } = chosen ? scheme(chosen, mode) : {}
     root.removeAttribute('style')
     for (const [name, color] of Object.entries(its ?? {})) root.style.setProperty(name, color)
     for (const w of [session.waterfall, session.replay]) w.recolor(stops)
-    Object.assign(COLOR, { call: css('--call'), lanes: [css('--copy'), css('--other')], deep: css('--deep') })
+    Object.assign(COLOR, { call: css('--call'), lanes: [css('--copy'), css('--other')], deep: css('--deep'), dim: css('--dim') })
     document.querySelector('meta[name=theme-color]').content = css('--back')
   })
-  colors = theme ?? USUAL
-  pickers.forEach((p, i) => p.show(colors[i]))
+  colors = theme ?? (mode === 'light' ? USUAL_LIGHT : USUAL_DARK)
+  for (const e of document.querySelectorAll('button[data-mode]')) e.setAttribute('aria-pressed', e.dataset.mode === mode)
+  for (const e of document.querySelectorAll('.swatch')) {
+    const role = Number(e.dataset.role)
+    e.setAttribute('aria-pressed', role === activeRole)
+    e.querySelector('i').style.backgroundColor = colors[role]
+  }
+  picker.show(colors[activeRole])
   $('theme-reset').disabled = !theme
 }
-let colors = USUAL
-const pickers = [...document.querySelectorAll('.picker')].map((e) => new Picker(e))
-pickers.forEach((p, i) => { p.onpick = (color) => session.set('theme', colors.with(i, color)) })
-$('theme-random').onclick = () => session.set('theme', random())
+for (const e of document.querySelectorAll('button[data-mode]')) e.onclick = () => {
+  const mode = modeOf()
+  const next = e.dataset.mode
+  if (next === mode) return
+  if (isTheme(session.settings.theme)) session.set('theme', adaptTheme(normalizeTheme(session.settings.theme, mode), next))
+  session.set('mode', next)
+}
+for (const e of document.querySelectorAll('.swatch')) e.onclick = () => { activeRole = Number(e.dataset.role); drawTheme() }
+picker.onpick = (color) => session.set('theme', colors.with(activeRole, color))
+$('theme-random').onclick = () => session.set('theme', random(modeOf()))
 $('theme-reset').onclick = () => session.set('theme', null)
 
 const BESIDE = 25               // Hz from the pitch of a signal to the edge of what is seen of it
@@ -193,8 +212,17 @@ $('waterfall').onkeydown = (e) => {
 const OTHER = { wide: ['tall', 'Show the waterfall tall, with only the signal that is copied'], tall: ['wide', 'Show the waterfall wide, to choose a signal'] }
 const turns = document.querySelectorAll('.view:not(.minimize)')
 for (const e of turns) e.onclick = () => session.set('view', OTHER[session.settings.view][0])
-for (const e of document.querySelectorAll('.minimize')) e.onclick = () => session.set('minimized', true)
-$('no-waterfall').onclick = () => session.set('minimized', false)
+for (const e of document.querySelectorAll('.minimize')) e.onclick = () => {
+  session.set('minimized', true)
+  drawView()
+  if (!$('show-waterfall').closest('[hidden]')) $('show-waterfall').focus()
+}
+$('show-waterfall').onclick = () => {
+  session.set('minimized', false)
+  drawView()
+  const target = document.querySelector(session.settings.view === 'tall' ? '#tall .minimize' : '.corner .minimize')
+  if (target && !target.closest('[hidden]')) target.focus()
+}
 
 function drawView() {
   const { settings } = session
@@ -204,7 +232,8 @@ function drawView() {
   $('tall').hidden = view !== 'tall'
   document.body.dataset.view = view
   document.body.classList.toggle('rising', settings.rising)
-  $('no-waterfall').hidden = view !== 'off'
+  $('show-waterfall').hidden = view !== 'off'
+  setIcon($('waterfall-icon'), settings.view)
   const [other, label] = OTHER[settings.view]
   for (const e of turns) { setIcon(e, other); e.title = label; e.setAttribute('aria-label', label) }
   if (view === 'wide') drawWaterfall()
@@ -412,7 +441,7 @@ function drawTall() {
     const [top, bottom] = span(m)
     if (top > high || bottom < 0) continue
     g.globalAlpha = (m.letter ? m.letter.maybe ? 0.6 : 1 : 0.65) * (0.45 + 0.55 * m.strength)
-    g.fillStyle = m.letter ? colorOf(m.letter, words) : '#c4c8cc'
+    g.fillStyle = m.letter ? colorOf(m.letter, words) : COLOR.dim
     g.fillRect((lane - thick) / 2, top, thick, Math.max(1.5, bottom - top))
   }
 
@@ -608,7 +637,7 @@ function drawCode() {
   const left = !goes ? 0 : calm.matches ? Math.floor(at * px / wide) * wide : at * px - wide / 2
   tape = { px, left, still: !goes || calm.matches }
   const x = (t) => t * px - left
-  const color = (letter, lane) => !letter ? '#c4c8cc' : letter.call ? COLOR.call : COLOR.lanes[lane]
+  const color = (letter, lane) => !letter ? COLOR.dim : letter.call ? COLOR.call : COLOR.lanes[lane]
   const bar = (from, to, top, tall) => { g.beginPath(); g.roundRect(from, top, Math.max(2, to - from), tall, Math.min(3, Math.max(2, to - from) / 2)); g.fill() }
 
   g.font = `bold 13px ${MONO}`
