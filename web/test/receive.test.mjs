@@ -6,11 +6,11 @@ import { COLUMNS, Decoder } from '../site/decoder.js'
 import { fromHsv, toHsv, typed } from '../site/picker.js'
 import { keyingOf, marksOf, Tape } from '../site/keying.js'
 import { samplesOf, waveformOf } from '../site/player.js'
-import { Session, wordClipOf } from '../site/session.js'
+import { selectionClipOf, Session, wordClipOf } from '../site/session.js'
 import { joined, RATE, Recording, Resampler, toPcm, wav } from '../site/recording.js'
 import { Replay } from '../site/replay.js'
 import { adaptTheme, apart, contrast, hex, isTheme, lch, normalizeTheme, random, scheme, USUAL, USUAL_DARK, USUAL_LIGHT } from '../site/theme.js'
-import { add, beganAt, certain, EMPTY, guessGoesOn, isCall, keyed, parseCopy, textOf } from '../site/transcript.js'
+import { add, beganAt, certain, EMPTY, expandTokenSpan, guessGoesOn, isCall, keyed, parseCopy, textOf } from '../site/transcript.js'
 import { column, HEIGHT, KEPT, Waterfall } from '../site/waterfall.js'
 
 const near = (a, b, by) => assert.ok(Math.abs(a - b) <= by, `${a} is not ${b}`)
@@ -774,6 +774,295 @@ test('the waterfall has the letters that may still change, whether or not the li
     for (const k of names) {
       if (saved[k] === undefined) delete globalThis[k]
       else globalThis[k] = saved[k]
+    }
+  }
+})
+
+test('expandTokenSpan expands partially selected prosigns without altering plain text', () => {
+  assert.deepEqual(expandTokenSpan('K1ABC', 1, 4), { startCol: 1, endCol: 4, text: '1AB' })
+  assert.deepEqual(expandTokenSpan('<SK>', 0, 2), { startCol: 0, endCol: 4, text: '<SK>' })
+  assert.deepEqual(expandTokenSpan('<SK>', 2, 3), { startCol: 0, endCol: 4, text: '<SK>' })
+  assert.deepEqual(expandTokenSpan('R~', 1, 2), { startCol: 0, endCol: 2, text: 'R~' })
+  assert.deepEqual(expandTokenSpan('AB<SK>CD', 1, 4), { startCol: 1, endCol: 6, text: 'B<SK>' })
+  assert.deepEqual(expandTokenSpan('AB<SK>CD', 0, 2), { startCol: 0, endCol: 2, text: 'AB' })
+  assert.deepEqual(expandTokenSpan('CQ', 2, 2), { startCol: 2, endCol: 2, text: '' })
+})
+
+test('selectionClipOf slices multi-word and sub-word selections from an opened recording or transcript', () => {
+  const pcm = noise(14)
+  key(pcm, '-.-. --.-', 1.5, 600, 0.25)                    // CQ: ~1.5..3.06
+  key(pcm, '-.. .', 3.6, 600, 0.25)                        // DE: ~3.6..4.26
+  key(pcm, '-.- .---- .- -... -.-.', 5.0, 600, 0.25)       // K1ABC: ~5.0..8.66
+  const offset = 100
+  const fullSound = fakeSound(pcm)
+  const container = { sound: fullSound, tape: new Tape((from, to) => samplesOf(fullSound, from, to), offset) }
+  const m1 = {
+    id: 1001,
+    words: [
+      { text: 'CQ', from: offset + 1.5 + 0.168, to: offset + 3.15 },
+      { text: 'DE', from: offset + 3.6 + 0.168, to: offset + 4.35 },
+    ],
+    telemetry: { wpm: 20, hz: 600 },
+    pitch: 600,
+    lane: 0,
+  }
+  const m2 = {
+    id: 1002,
+    words: [
+      { text: 'K1ABC', from: offset + 5.0 + 0.168, to: offset + 8.8 },
+    ],
+    telemetry: { wpm: 20, hz: 600 },
+    pitch: 600,
+    lane: 0,
+  }
+
+  // 1. Multi-word selection across two messages
+  const multi = selectionClipOf(container, [
+    { message: m1, word: m1.words[0], startCol: 0, endCol: 2, text: 'CQ' },
+    { message: m1, word: m1.words[1], startCol: 0, endCol: 2, text: 'DE' },
+  ], (s, r) => fakeSound(s, r))
+  assert.ok(multi)
+  assert.equal(multi.title, 'CQ DE')
+  assert.equal(multi.within, container)
+  assert.equal(multi.word, null)
+  assert.equal(multi.words.size, 2)
+  assert.ok(multi.words.has(m1.words[0]) && multi.words.has(m1.words[1]))
+  near(multi.from, Math.round((beganAt(m1.words[0], 20) - 0.08 - offset) * RATE) / RATE, 1e-12)
+  assert.ok(multi.sound.seconds > 2.5 && multi.sound.seconds < 3.5)
+  assert.equal(multi.keying.letters.map((l) => l.text).join(''), 'CQDE')
+
+  // 2. Sub-word partial character selection: "1AB" inside "K1ABC"
+  const wholeCall = wordClipOf(container, m2, m2.words[0], (s, r) => fakeSound(s, r))
+  const subWord = selectionClipOf(container, [
+    { message: m2, word: m2.words[0], startCol: 1, endCol: 4, text: '1AB' },
+  ], (s, r) => fakeSound(s, r))
+  assert.ok(subWord)
+  assert.equal(subWord.title, '1AB')
+  assert.equal(subWord.within, container)
+  assert.equal(subWord.word, null)
+  assert.ok(subWord.words.has(m2.words[0]))
+  assert.ok(subWord.sound.seconds < wholeCall.sound.seconds - 0.8, `expected trimmed duration ${subWord.sound.seconds} < ${wholeCall.sound.seconds}`)
+  assert.ok(subWord.from > wholeCall.from + 0.3)
+  assert.equal(subWord.keying.letters.map((l) => l.text).join(''), '1AB')
+
+  // 3. Multi-word selection spanning messages with partial first and last words: "Q DE K1"
+  const partialMulti = selectionClipOf(container, [
+    { message: m1, word: m1.words[0], startCol: 1, endCol: 2, text: 'Q' },
+    { message: m1, word: m1.words[1], startCol: 0, endCol: 2, text: 'DE' },
+    { message: m2, word: m2.words[0], startCol: 0, endCol: 2, text: 'K1' },
+  ], (s, r) => fakeSound(s, r))
+  assert.ok(partialMulti)
+  assert.equal(partialMulti.title, 'Q DE K1')
+  assert.equal(partialMulti.keying.letters.map((l) => l.text).join(''), 'QDEK1')
+  assert.ok(partialMulti.from > multi.from + 0.4)
+
+  // 4. Single whole-word selection preserves clip.word and messages set
+  const singleWhole = selectionClipOf(container, [
+    { message: m1, word: m1.words[0], startCol: 0, endCol: 2, text: 'CQ' },
+  ], (s, r) => fakeSound(s, r))
+  assert.ok(singleWhole)
+  assert.equal(singleWhole.title, 'CQ')
+  assert.equal(singleWhole.word, m1.words[0])
+  assert.equal(singleWhole.words.size, 1)
+  assert.ok(singleWhole.messages.has(m1.id))
+
+  // 5. Silent audio uses proportional keyingSeconds fallback for sub-word slicing
+  const silent = { sound: fakeSound(new Float32Array(14 * RATE)), tape: { offset } }
+  const silentWhole = wordClipOf(silent, m2, m2.words[0], (s, r) => fakeSound(s, r))
+  const silentSub = selectionClipOf(silent, [
+    { message: m2, word: m2.words[0], startCol: 1, endCol: 4, text: '1AB' },
+  ], (s, r) => fakeSound(s, r))
+  assert.ok(silentSub)
+  assert.equal(silentSub.title, '1AB')
+  assert.ok(silentSub.sound.seconds < silentWhole.sound.seconds - 0.5)
+})
+
+test('Session canPlaySelection and replaySelection across saved transcripts, live/file copy, and history', async () => {
+  const pcm = noise(12)
+  key(pcm, '-.-. --.-', 1.5, 600, 0.25)                    // CQ
+  key(pcm, '-.- .---- .- -... -.-.', 4.0, 600, 0.25)       // K1ABC
+  const audioFrom = 200
+  const savedGlobals = { Worker: globalThis.Worker, document: globalThis.document, AudioBuffer: globalThis.AudioBuffer }
+  let worker
+  class StubAudioBuffer {
+    constructor({ length, sampleRate }) { this.length = length; this.sampleRate = sampleRate; this.numberOfChannels = 1; this.duration = length / sampleRate; this.data = new Float32Array(length) }
+    getChannelData() { return this.data }
+    copyFromChannel(to, channel, start = 0) { to.set(this.data.subarray(start, start + to.length)) }
+  }
+  const pcm16 = toPcm(pcm)
+  globalThis.Worker = class {
+    constructor() { worker = this }
+    postMessage(msg) {
+      if (msg.type === 'read') {
+        const s0 = Math.max(0, Math.round((msg.from - audioFrom) * RATE))
+        const s1 = Math.min(pcm16.length, Math.round((msg.to - audioFrom) * RATE))
+        const slice = s1 > s0 ? pcm16.slice(s0, s1) : null
+        queueMicrotask(() => worker.onmessage({ data: { type: 'sound', ask: msg.ask, pcm: slice, from: audioFrom + s0 / RATE } }))
+      }
+    }
+  }
+  globalThis.document = { addEventListener() {}, visibilityState: 'hidden' }
+  globalThis.AudioBuffer = StubAudioBuffer
+
+  try {
+    const session = new Session()
+    const playedRanges = []
+    let playerAt = 0
+    session.player = {
+      playing: false,
+      get at() { return playerAt },
+      async play(sound, _sink, from = 0, to = sound.seconds) {
+        playedRanges.push({ sound, from, to })
+        playerAt = from
+        this.playing = true
+      },
+      pause() { this.playing = false },
+      move(at) { this.playing = false; playerAt = at },
+      stop() { this.playing = false; playerAt = 0 },
+    }
+
+    const oldRun = 1
+    const mEarly = {
+      id: 2001,
+      run: oldRun,
+      audio: true,
+      audioFrom,
+      words: [
+        { text: 'CQ', from: audioFrom + 1.5 + 0.168, to: audioFrom + 3.15 },
+      ],
+      telemetry: { wpm: 20, hz: 600 },
+      pitch: 600,
+      lane: 0,
+    }
+    const mLate = {
+      id: 2002,
+      run: oldRun,
+      audio: true,
+      audioFrom,
+      words: [
+        { text: 'K1ABC', from: audioFrom + 4.0 + 0.168, to: audioFrom + 7.8 },
+      ],
+      telemetry: { wpm: 20, hz: 600 },
+      pitch: 600,
+      lane: 0,
+    }
+    const mGone = {
+      id: 2003,
+      run: oldRun,
+      audio: false,
+      audioFrom: 0,
+      words: [{ text: 'OLD', from: 10, to: 11 }],
+      telemetry: { wpm: 20, hz: 600 },
+      pitch: 600,
+      lane: 0,
+    }
+    const transcriptA = { id: 3001, messages: [mEarly, mLate], audioFrom, seconds: 12 }
+    const transcriptB = { id: 3002, messages: [mGone], audioFrom: 50, seconds: 5 }
+    session.library.messages = [mLate, mEarly, mGone]
+    session.library.transcripts = [transcriptA, transcriptB]
+    session.library.sound = async (id) => (id === mLate.id || id === mEarly.id ? pcm16 : null)
+    session.library.transcriptSound = async (id) => (id === transcriptA.id ? pcm16 : null)
+
+    // canPlaySelection edge cases
+    assert.equal(session.canPlaySelection([]), false)
+    assert.equal(session.canPlaySelection([{ message: mGone, word: mGone.words[0], transcript: null, startCol: 0, endCol: 3, text: 'OLD' }]), false)
+    assert.equal(session.canPlaySelection([{ message: mLate, word: mLate.words[0], transcript: null, startCol: 1, endCol: 4, text: '1AB' }]), true)
+    // Reverse-chronological past history articles (mLate before mEarly) -> not playable
+    assert.equal(session.canPlaySelection([
+      { message: mLate, word: mLate.words[0], transcript: null, startCol: 0, endCol: 5, text: 'K1ABC' },
+      { message: mEarly, word: mEarly.words[0], transcript: null, startCol: 0, endCol: 2, text: 'CQ' },
+    ]), false)
+    // Disconnected old-run messages (not in file, not current run) -> not playable
+    assert.equal(session.canPlaySelection([
+      { message: mEarly, word: mEarly.words[0], transcript: null, startCol: 0, endCol: 2, text: 'CQ' },
+      { message: mLate, word: mLate.words[0], transcript: null, startCol: 0, endCol: 5, text: 'K1ABC' },
+    ]), false)
+    // Saved transcript: same transcript playable, cross-transcript or before audioFrom not playable
+    const tHits = [
+      { message: mEarly, word: mEarly.words[0], transcript: transcriptA, startCol: 0, endCol: 2, text: 'CQ' },
+      { message: mLate, word: mLate.words[0], transcript: transcriptA, startCol: 0, endCol: 2, text: 'K1' },
+    ]
+    assert.equal(session.canPlaySelection(tHits), true)
+    assert.equal(session.canPlaySelection([
+      tHits[0],
+      { message: mGone, word: mGone.words[0], transcript: transcriptB, startCol: 0, endCol: 3, text: 'OLD' },
+    ]), false)
+    assert.equal(session.canPlaySelection([
+      { message: mGone, word: mGone.words[0], transcript: transcriptB, startCol: 0, endCol: 3, text: 'OLD' },
+    ]), false)
+
+    // 1. replaySelection on saved transcript sets within + from + words and plays
+    await session.replaySelection(tHits)
+    assert.equal(session.clip.title, 'CQ K1')
+    assert.equal(session.clip.within.transcript, transcriptA)
+    assert.ok(session.clip.from > 1 && session.clip.from < 2)
+    assert.equal(session.clip.words.size, 2)
+    assert.equal(session.clip.keying.letters.map((l) => l.text).join(''), 'CQK1')
+    assert.equal(session.played, session.clip)
+    session.closeClip()
+    assert.equal(session.clip.transcript, transcriptA)
+
+    // 2. replaySelection on bookmarked history message with sub-word "1AB" trims cleanly
+    await session.replaySelection([
+      { message: mLate, word: mLate.words[0], transcript: null, startCol: 1, endCol: 4, text: '1AB' },
+    ])
+    assert.equal(session.clip.title, '1AB')
+    assert.equal(session.clip.word, null)
+    assert.ok(session.clip.words.has(mLate.words[0]))
+    assert.equal(session.clip.keying.letters.map((l) => l.text).join(''), '1AB')
+    assert.ok(session.clip.sound.seconds < 2.6)
+
+    // 3. Multi-message selection in current live run (via file container and worker ring buffer #read)
+    const fullSound = fakeSound(pcm)
+    const origOAC = globalThis.OfflineAudioContext
+    globalThis.OfflineAudioContext = class { async decodeAudioData() { return new StubAudioBuffer({ length: RATE * 12, sampleRate: RATE }) } }
+    try {
+      await session.open({ name: 'test.wav', arrayBuffer: async () => new ArrayBuffer(8) })
+      const openId = session.file.id
+      worker.onmessage({ data: { type: 'copy', id: openId, offset: audioFrom, copy: copy([['C', 1.668, 600], ['Q', 2.4, 600]], { end: true }), rows: [] } })
+      worker.onmessage({ data: { type: 'copy', id: openId, offset: audioFrom, copy: copy([['K', 4.168, 600], ['1', 4.9, 600], ['A', 5.8, 600], ['B', 6.4, 600], ['C', 7.1, 600]], { end: true }), rows: [] } })
+      const [live1, live2] = session.transcript.messages
+      session.file.sound = fullSound
+      const fileHits = [
+        { message: live1, word: live1.words[0], transcript: null, startCol: 0, endCol: 2, text: 'CQ' },
+        { message: live2, word: live2.words[0], transcript: null, startCol: 0, endCol: 5, text: 'K1ABC' },
+      ]
+      assert.equal(session.canPlaySelection(fileHits), true)
+      await session.replaySelection(fileHits)
+      assert.equal(session.clip.within, session.file)
+      assert.equal(session.clip.title, 'CQ K1ABC')
+      assert.equal(session.clip.words.size, 2)
+      assert.equal(session.clip.keying.letters.map((l) => l.text).join(''), 'CQK1ABC')
+
+      // Same messages when file is cleared use the current-run ring buffer (#read), including partial boundaries
+      session.file = null
+      assert.equal(session.canPlaySelection(fileHits), true)
+      await session.replaySelection(fileHits)
+      assert.equal(session.clip.within, undefined)
+      assert.equal(session.clip.title, 'CQ K1ABC')
+      assert.equal(session.clip.keying.letters.map((l) => l.text).join(''), 'CQK1ABC')
+
+      const partialLiveHits = [
+        { message: live1, word: live1.words[0], transcript: null, startCol: 1, endCol: 2, text: 'Q' },
+        { message: live2, word: live2.words[0], transcript: null, startCol: 0, endCol: 2, text: 'K1' },
+      ]
+      await session.replaySelection(partialLiveHits)
+      assert.equal(session.clip.title, 'Q K1')
+      assert.equal(session.clip.word, null)
+      assert.ok(session.clip.messages.has(live1.id) && session.clip.messages.has(live2.id))
+      assert.equal(session.clip.keying.letters.map((l) => l.text).join(''), 'QK1')
+
+      // Deleting a non-first message included in a selection clip closes the clip
+      await session.delete(live2)
+      assert.equal(session.clip, null)
+    } finally {
+      if (origOAC === undefined) delete globalThis.OfflineAudioContext
+      else globalThis.OfflineAudioContext = origOAC
+    }
+  } finally {
+    for (const [k, v] of Object.entries(savedGlobals)) {
+      if (v === undefined) delete globalThis[k]
+      else globalThis[k] = v
     }
   }
 })

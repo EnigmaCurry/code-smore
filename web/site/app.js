@@ -5,7 +5,7 @@ import { Player, waveformOf } from './player.js'
 import { wav } from './recording.js'
 import { DISPLAY, FILE, Session } from './session.js'
 import { adaptTheme, isTheme, normalizeTheme, random, scheme, USUAL_DARK, USUAL_LIGHT } from './theme.js'
-import { certain, guessGoesOn, isCall, textOf } from './transcript.js'
+import { certain, expandTokenSpan, guessGoesOn, isCall, textOf } from './transcript.js'
 import { HEIGHT, KEPT, ROW } from './waterfall.js'
 
 const $ = (id) => document.getElementById(id)
@@ -476,21 +476,35 @@ function drawTelemetry() {
 
 // -- the copy --
 
+const wordInfo = new WeakMap()  // span.word -> {message, word, transcript}
+
 /** Tap one to hear it: play does that, if there is sound. guess: what may come next, dim, if this message is still being received. */
-function words(m, { guess = null, spaced = false, cursor = false, sound = session.hasSound(m), play = (w) => session.replayMessage(m, w) } = {}) {
+function words(m, { guess = null, spaced = false, cursor = false, sound = session.hasSound(m), play = (w) => session.replayMessage(m, w), transcript = null } = {}) {
   // the guess may go on with the last word, or begin a new one
   const joined = guess == null || spaced || guess.startsWith(' ') ? '' : guess.split(' ', 1)[0]
   const rest = guess?.slice(joined.length).trim() ?? ''
-  const chosen = played?.message.id === m.id ? played.word?.from : null
+  const interactive = (w) => ({
+    tabIndex: 0,
+    onclick: (e) => {
+      if ((e.detail > 0 && Math.hypot(e.clientX - downX, e.clientY - downY) > 5) || globalThis.getSelection?.()?.isCollapsed === false) return
+      play(w)
+    },
+    onkeydown: (e) => {
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); play(w) }
+    },
+  })
   return el('div', { className: 'words' },
-    m.words.map((w, i) => {
+    m.words.flatMap((w, i) => {
       const last = i === m.words.length - 1
-      const e = el('button', { className: 'word', onclick: () => play(w), disabled: !sound }, w.text, last && joined && el('span', { className: 'maybe', textContent: joined }))
+      const e = el('span', { className: 'word', ...(sound ? interactive(w) : {}) }, w.text, last && joined && el('span', { className: 'maybe', textContent: joined }))
+      if (sound) e.setAttribute('role', 'button')
       e.classList.toggle('call', isCall(w.text))
-      e.classList.toggle('chosen', chosen === w.from)
+      e.classList.toggle('chosen', hasPlayedWord(m, w))
       e.classList.toggle('cursor', cursor && last && !rest)
-      return e
+      wordInfo.set(e, { message: m, word: w, transcript })
+      return i ? [' ', e] : [e]
     }),
+    m.words.length && rest && ' ',
     rest && el('span', { className: `word${cursor ? ' cursor' : ''}` }, el('span', { className: 'maybe', textContent: rest })))
 }
 
@@ -511,7 +525,12 @@ function drawList(list, items, before, key, make) {
   }
 }
 let played = null               // as session has it, for this drawing
-const chosenIn = (m) => played?.message.id === m.id ? played.word?.from ?? 'all' : ''
+const hasPlayedWord = (m, w) => played?.words
+  ? played.words.has(w) || (played.messages?.has(m.id) && [...played.words].some((pw) => pw.from === w.from && pw.text === w.text))
+  : played?.message.id === m.id && played.word?.from === w.from
+const chosenIn = (m) => played?.words
+  ? (played.messages && !played.messages.has(m.id) ? '' : m.words.filter((w) => hasPlayedWord(m, w)).map((w) => w.from).join(','))
+  : played?.message.id === m.id ? played.word?.from ?? 'all' : ''
 
 let follow = true
 $('transcript').onscroll = () => { const e = $('transcript'); follow = e.scrollHeight - e.scrollTop - e.clientHeight < 40 }
@@ -817,7 +836,7 @@ function drawTranscripts() {
     const { e } = kept.get(t.id)
     const [details, list] = [e.querySelector('details'), e.querySelector('details > div')]
     if (!details.open) continue
-    drawList(list, t.messages, inside.get(e), chosenIn, (m) => message(m, words(m, { sound: m.words.at(-1).to > t.audioFrom, play: (w) => session.replayTranscript(t, m, w) })))
+    drawList(list, t.messages, inside.get(e), chosenIn, (m) => message(m, words(m, { sound: m.words.at(-1).to > t.audioFrom, play: (w) => session.replayTranscript(t, m, w), transcript: t })))
     // along with what is heard
     if (session.player.playing && (session.clip?.within ?? session.clip)?.transcript === t && played) put(list, chosenIn(played.message), () => list.querySelector('.chosen')?.scrollIntoView({ block: 'nearest' }))
   }
@@ -848,12 +867,105 @@ function save(name, id, pcm) {
   setTimeout(() => URL.revokeObjectURL(href), 60_000)
 }
 
+// -- selection toolbar --
+
+let selectionState = null
+let selecting = false
+
+function hideSelectionBar() {
+  selectionState = null
+  $('selection-bar').hidden = true
+}
+
+function selectionHits(range, scope) {
+  const hits = []
+  const sub = document.createRange()
+  for (const span of scope.querySelectorAll('.word')) {
+    if (span.closest('details:not([open])')) continue
+    const info = wordInfo.get(span)
+    const node = info && span.firstChild
+    if (!node || node.nodeType !== 3) continue
+    sub.selectNodeContents(node)
+    if (range.compareBoundaryPoints(Range.START_TO_END, sub) <= 0) continue
+    if (range.compareBoundaryPoints(Range.END_TO_START, sub) >= 0) continue
+    if (range.compareBoundaryPoints(Range.START_TO_START, sub) > 0) sub.setStart(range.startContainer, range.startOffset)
+    if (range.compareBoundaryPoints(Range.END_TO_END, sub) < 0) sub.setEnd(range.endContainer, range.endOffset)
+    if (sub.startOffset >= sub.endOffset) continue
+    const { startCol, endCol, text } = expandTokenSpan(info.word.text, sub.startOffset, sub.endOffset)
+    if (text) hits.push({ ...info, startCol, endCol, text })
+  }
+  return hits
+}
+
+function updateSelectionBar() {
+  if (selecting) return
+  const sel = globalThis.getSelection?.()
+  if (!sel || sel.isCollapsed || !sel.rangeCount) return hideSelectionBar()
+  const text = sel.toString()
+  if (!text.trim()) return hideSelectionBar()
+  const range = sel.getRangeAt(0)
+  const ancestor = range.commonAncestorContainer
+  const elNode = ancestor.nodeType === 1 ? ancestor : ancestor.parentElement
+  const scope = elNode?.closest('#messages, #past, #saved')
+    ?? (elNode === $('transcript') && $('messages').childElementCount && range.intersectsNode($('messages')) ? $('messages') : null)
+  if (!scope) return hideSelectionBar()
+  const scroller = scope.closest('#transcript, #past, #saved')
+  const box = scroller.getBoundingClientRect()
+  const rect = range.getBoundingClientRect()
+  if (!(box.width > 0 && box.height > 0) || !(rect.width > 0 || rect.height > 0)) return hideSelectionBar()
+  const visTop = Math.max(rect.top, box.top, 0)
+  const visBottom = Math.min(rect.bottom, box.bottom, innerHeight)
+  const visLeft = Math.max(rect.left, box.left, 0)
+  const visRight = Math.min(rect.right, box.right, innerWidth)
+  if (visBottom <= visTop || visRight <= visLeft) return hideSelectionBar()
+
+  const hits = selectionHits(range, scope)
+  const playable = session.canPlaySelection(hits)
+  selectionState = { text, hits, playable }
+  const bar = $('selection-bar')
+  $('play-selection').disabled = !playable
+  bar.hidden = false
+  const { width, height } = bar.getBoundingClientRect()
+  const left = Math.max(8, Math.min(innerWidth - width - 8, (visLeft + visRight) / 2 - width / 2))
+  const top = visTop >= height + 16 ? visTop - height - 8 : Math.min(innerHeight - height - 8, visBottom + 8)
+  bar.style.left = `${Math.round(left)}px`
+  bar.style.top = `${Math.round(Math.max(8, top))}px`
+}
+
+$('selection-bar').onpointerdown = (e) => e.preventDefault()
+$('selection-bar').onmousedown = (e) => e.preventDefault()
+$('copy-selection').onclick = () => {
+  if (!selectionState) return
+  navigator.clipboard?.writeText(selectionState.text)?.catch?.(() => {})
+  globalThis.getSelection?.()?.removeAllRanges()
+  hideSelectionBar()
+}
+$('play-selection').onclick = () => {
+  if (!selectionState?.playable) return
+  const { hits } = selectionState
+  globalThis.getSelection?.()?.removeAllRanges()
+  hideSelectionBar()
+  session.replaySelection(hits)
+}
+
 // -- settings, tabs and what went wrong --
 
 for (const e of document.querySelectorAll('[data-close]')) e.onclick = () => e.closest('dialog').close()
 // beside it, and not where something that was dragged in it is let go
 let pressed = null
-addEventListener('pointerdown', (e) => { pressed = e.target }, true)
+let downX = 0, downY = 0
+addEventListener('pointerdown', (e) => {
+  pressed = e.target; downX = e.clientX; downY = e.clientY
+  if ((e.button === 0 || e.pointerType !== 'mouse') && !$('selection-bar').contains(e.target)) { selecting = true; hideSelectionBar() }
+}, true)
+addEventListener('pointerup', () => { if (selecting) { selecting = false; updateSelectionBar() } }, true)
+addEventListener('pointercancel', () => { if (selecting) { selecting = false; updateSelectionBar() } }, true)
+addEventListener('contextmenu', () => { selecting = false }, true)
+addEventListener('blur', () => { selecting = false })
+document.addEventListener('selectionchange', () => { if (!selecting) updateSelectionBar() })
+addEventListener('keyup', () => updateSelectionBar())
+for (const id of ['transcript', 'past', 'saved']) $(id).addEventListener('scroll', updateSelectionBar, { passive: true })
+addEventListener('resize', updateSelectionBar)
 for (const e of document.querySelectorAll('dialog')) e.addEventListener('click', (c) => { if (c.target === e && pressed === e) e.close() })
 $('open-settings').onclick = () => $('settings').showModal()
 for (const e of document.querySelectorAll('fieldset[data-setting] .chip')) e.onclick = () => session.set(e.closest('fieldset').dataset.setting, Number(e.value))
@@ -888,6 +1000,7 @@ $('dismiss').onclick = () => session.dismiss()
 function draw() {
   played = session.played
   drawTheme(); drawFrame(); drawSource(); drawView(); drawTelemetry(); drawCopy(); drawPlayer(); drawHistory(); drawSettings()
+  if (!$('selection-bar').hidden) updateSelectionBar()
 }
 let due = false
 /** Draws with the next frame, and not at all while the page is hidden. */

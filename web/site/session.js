@@ -4,7 +4,7 @@ import { Library } from './library.js'
 import { Player, samplesOf, soundOf } from './player.js'
 import { joined, RATE, toPcm } from './recording.js'
 import { Replay } from './replay.js'
-import { add, beganAt, EMPTY, keyed, textOf } from './transcript.js'
+import { add, beganAt, EMPTY, keyed, keyingSeconds, textOf } from './transcript.js'
 import { Waterfall } from './waterfall.js'
 
 const MARGIN = 0.5
@@ -19,6 +19,50 @@ const END = { tokens: [], guess: '', pitch: null, end: true, signal: false, leve
 
 const DEFAULTS = { width: 120, size: 22, guess: false, letters: true, dits: false, view: 'tall', minimized: false, rising: true, zoom: 1, screenOn: true, deaf: true, source: '', output: '', theme: null, mode: 'dark' }
 
+/** Tightens [from, to] to the selected character slice of a boundary word using keyingOf, with proportional fallback. */
+function trimWordBounds(pcm, pcmFrom, word, { startCol, endCol }, { hz, wpm }, trimStart, trimEnd) {
+  const coarseFrom = beganAt(word, wpm) - BEFORE
+  const coarseTo = word.to + BEFORE
+  const keying = pcm?.length ? keyingOf(pcm, [word.text], { hz, wpm }) : null
+  const tokens = [...word.text.matchAll(/<[^>]*>|R~|./gu)]
+  const unitWpm = wpm ?? 20
+  const durs = tokens.map(([t]) => keyingSeconds(t, unitWpm))
+  const total = durs.reduce((a, b) => a + b, 0)
+  const wordStart = beganAt(word, wpm)
+  const wordSpan = Math.max(0, word.to - wordStart)
+
+  let from = coarseFrom
+  if (trimStart) {
+    const hit = keying?.letters.find((l) => l.column >= startCol && l.column < endCol)
+    if (hit && hit.column === startCol) {
+      const prev = keying.letters.findLast((l) => l.column < startCol)
+      const pad = prev && hit.from > prev.to ? Math.min(BEFORE, (hit.from - prev.to) / 2) : BEFORE
+      from = pcmFrom + hit.from - pad
+    } else if (total > 0) {
+      const before = tokens.reduce((sum, t, i) => sum + (t.index < startCol ? durs[i] : 0), 0)
+      from = wordStart + wordSpan * (before / total) - BEFORE
+    }
+  }
+
+  let to = coarseTo
+  if (trimEnd) {
+    const lastToken = tokens.findLast((t) => t.index < endCol)
+    const hit = keying?.letters.findLast((l) => l.column >= startCol && l.column < endCol)
+    if (hit && lastToken && hit.column === lastToken.index) {
+      const next = keying.letters.find((l) => l.column >= endCol)
+      const pad = next && next.from > hit.to ? Math.min(BEFORE, (next.from - hit.to) / 2) : BEFORE
+      to = pcmFrom + hit.to + pad
+    } else if (total > 0) {
+      const upto = tokens.reduce((sum, t, i) => sum + (t.index < endCol ? durs[i] : 0), 0)
+      to = wordStart + wordSpan * (upto / total) + BEFORE
+    }
+  }
+
+  from = Math.max(coarseFrom, Math.min(coarseTo, from))
+  to = Math.max(coarseFrom, Math.min(coarseTo, to))
+  return to > from ? { from, to } : { from: coarseFrom, to: coarseTo }
+}
+
 /** Just this word's sound and keying out of an opened recording or saved transcript, or null if it has no samples. */
 export function wordClipOf(within, message, word, toSound = soundOf) {
   if (within?.tape?.offset == null || !within.sound) return null
@@ -31,6 +75,58 @@ export function wordClipOf(within, message, word, toSound = soundOf) {
   if (!samples.length) return null
   const keying = keyingOf(samples.map((v) => v * 32767), [word.text], { hz: message.pitch ?? message.telemetry.hz, wpm: message.telemetry.wpm })
   return { message, word, sound: toSound(samples, RATE), title: word.text, keying, within, from: first / RATE }
+}
+
+/** Just the selected words (or sub-word slice) out of an opened recording or saved transcript, or null if it has no samples. */
+export function selectionClipOf(within, hits, toSound = soundOf) {
+  if (within?.tape?.offset == null || !within.sound || !hits?.length) return null
+  const first = hits[0]
+  const last = hits.at(-1)
+  const offset = within.tape.offset
+  const at = (t) => Math.max(0, Math.min(within.sound.seconds, t - offset))
+  const readWordPcm = (h) => {
+    const f = at(beganAt(h.word, h.message.telemetry.wpm) - BEFORE)
+    const t = at(h.word.to + BEFORE)
+    if (!(t > f)) return null
+    const startSample = Math.round(f * RATE)
+    const samples = samplesOf(within.sound, startSample, Math.round(t * RATE))
+    return samples.length ? { pcm: samples.map((v) => v * 32767), from: offset + startSample / RATE } : null
+  }
+
+  let from = beganAt(first.word, first.message.telemetry.wpm) - BEFORE
+  let to = last.word.to + BEFORE
+  const firstStart = first.startCol ?? 0
+  const firstEnd = first.endCol ?? first.word.text.length
+  const lastStart = last.startCol ?? 0
+  const lastEnd = last.endCol ?? last.word.text.length
+  const trimFirst = firstStart > 0
+  const trimLast = lastEnd < last.word.text.length
+  if (first === last && (trimFirst || trimLast)) {
+    const w = readWordPcm(first)
+    if (w) ({ from, to } = trimWordBounds(w.pcm, w.from, first.word, { startCol: firstStart, endCol: firstEnd }, { hz: first.message.pitch ?? first.message.telemetry.hz, wpm: first.message.telemetry.wpm }, trimFirst, trimLast))
+  } else {
+    if (trimFirst) {
+      const w = readWordPcm(first)
+      if (w) from = trimWordBounds(w.pcm, w.from, first.word, { startCol: firstStart, endCol: firstEnd }, { hz: first.message.pitch ?? first.message.telemetry.hz, wpm: first.message.telemetry.wpm }, true, false).from
+    }
+    if (trimLast) {
+      const w = readWordPcm(last)
+      if (w) to = trimWordBounds(w.pcm, w.from, last.word, { startCol: lastStart, endCol: lastEnd }, { hz: last.message.pitch ?? last.message.telemetry.hz, wpm: last.message.telemetry.wpm }, false, true).to
+    }
+  }
+
+  const clipFrom = at(from)
+  const clipTo = at(to)
+  if (!(clipTo > clipFrom)) return null
+  const firstSample = Math.round(clipFrom * RATE)
+  const samples = samplesOf(within.sound, firstSample, Math.round(clipTo * RATE))
+  if (!samples.length) return null
+  const wordsText = hits.map((h) => h.text ?? h.word.text.slice(h.startCol ?? 0, h.endCol ?? h.word.text.length))
+  const title = wordsText.join(' ')
+  const keying = keyingOf(samples.map((v) => v * 32767), wordsText, { hz: first.message.pitch ?? first.message.telemetry.hz, wpm: first.message.telemetry.wpm })
+  const singleWholeWord = hits.length === 1 && !trimFirst && !trimLast ? first.word : null
+  const messages = new Set(hits.map((h) => h.message.id))
+  return { message: first.message, word: singleWholeWord, words: new Set(hits.map((h) => h.word)), messages, sound: toSound(samples, RATE), title, keying, within, from: firstSample / RATE }
 }
 
 export class Session {
@@ -452,7 +548,7 @@ export class Session {
   }
 
   delete(m) {
-    if (!this.clip?.within?.transcript && this.clip?.message?.id === m.id) this.closeClip()
+    if (!this.clip?.within?.transcript && (this.clip?.message?.id === m.id || this.clip?.messages?.has(m.id))) this.closeClip()
     this.pending.delete(m.id)
     return this.#keep(this.library.delete(m.id))
   }
@@ -539,7 +635,7 @@ export class Session {
   /** All that was received before; the bookmarks and the transcripts only if they are to go too. */
   clearHistory(bookmarksToo, transcriptsToo) {
     const gone = this.library.messages.filter((m) => bookmarksToo || !this.isBookmarked(m)).map((m) => m.id)
-    if (!this.clip?.within?.transcript && gone.includes(this.clip?.message?.id)) this.closeClip()
+    if (!this.clip?.within?.transcript && (gone.includes(this.clip?.message?.id) || gone.some((id) => this.clip?.messages?.has(id)))) this.closeClip()
     for (const id of gone) this.pending.delete(id)
     if (transcriptsToo && (this.clip?.within ?? this.clip)?.transcript) this.#dropClip()
     return this.#keep(this.library.deleteAll(gone, transcriptsToo ? this.library.transcripts.map((t) => t.id) : []))
@@ -592,6 +688,101 @@ export class Session {
     const words = word ? [word.text] : message.words.map((w) => w.text)
     const keying = keyingOf(pcm, words, { hz: message.pitch ?? message.telemetry.hz, wpm: message.telemetry.wpm })
     this.clip = { message, word, sound: soundOf(pcm, RATE, 1 / 32768), title: word?.text ?? textOf(message), keying }
+    this.onchange()
+    await this.#play()
+  }
+
+  /** Whether the selected word hits have contiguous playable audio. */
+  canPlaySelection(hits) {
+    if (!hits?.length) return false
+    const { transcript } = hits[0]
+    if (transcript) return hits.every((h) => h.transcript === transcript) && hits.at(-1).word.to > transcript.audioFrom
+    if (hits.some((h) => h.transcript)) return false
+    if (hits.every((h) => h.message.id === hits[0].message.id)) return this.hasSound(hits[0].message)
+    const messages = []
+    for (const { message } of hits) if (messages.at(-1)?.id !== message.id) messages.push(message)
+    for (let i = 1; i < messages.length; i++) if (messages[i].words[0].from < messages[i - 1].words[0].from) return false
+    return (!!this.file && messages.every((m) => this.#inFile(m))) || messages.every((m) => m.run === this.#run)
+  }
+
+  /** Slices and plays just the selected words (or sub-word characters) in the player. */
+  async replaySelection(hits) {
+    if (!this.canPlaySelection(hits)) return
+    const first = hits[0]
+    const last = hits.at(-1)
+    if (first.transcript) {
+      const { transcript } = first
+      let container = this.clip?.within?.transcript === transcript ? this.clip.within
+        : this.clip?.transcript === transcript ? this.clip : null
+      if (!container) {
+        const pcm = await this.library.transcriptSound(transcript.id).catch(() => null)
+        if (!pcm) return this.#say('The sound of this transcript is gone')
+        const sound = soundOf(pcm, RATE, 1 / 32768)
+        container = { transcript, sound, tape: new Tape((from, to) => samplesOf(sound, from, to), transcript.audioFrom) }
+      }
+      const clip = selectionClipOf(container, hits)
+      if (!clip) return this.#say('The sound of this transcript is gone')
+      this.player.stop()
+      this.clip = clip
+      this.onchange()
+      return this.#play()
+    }
+    const messages = []
+    for (const { message } of hits) if (messages.at(-1)?.id !== message.id) messages.push(message)
+    if (this.file && messages.every((m) => this.#inFile(m))) {
+      const clip = selectionClipOf(this.file, hits)
+      if (!clip) return
+      this.player.stop()
+      this.clip = clip
+      this.onchange()
+      return this.#play()
+    }
+    let from = beganAt(first.word, first.message.telemetry.wpm) - BEFORE
+    let to = last.word.to + BEFORE
+    let raw = null
+    if (messages.length === 1) {
+      const m = this.library.get(first.message.id)
+      const own = await this.library.sound(first.message.id).catch(() => null)
+      if (own && m) {
+        const at = (t) => Math.max(0, Math.min(own.length, Math.trunc((t - m.audioFrom) * RATE)))
+        const s0 = at(from), s1 = at(to)
+        if (s1 > s0) raw = { pcm: own.slice(s0, s1), from: m.audioFrom + s0 / RATE }
+      }
+    }
+    if (!raw && messages.every((m) => m.run === this.#run)) raw = await this.#read(from, to)
+    if (!raw?.pcm?.length) return this.#say(GONE)
+
+    const sliceRaw = (f, t) => {
+      const s0 = Math.max(0, Math.min(raw.pcm.length, Math.round((f - raw.from) * RATE)))
+      const s1 = Math.max(s0, Math.min(raw.pcm.length, Math.round((t - raw.from) * RATE)))
+      return s1 > s0 ? { pcm: raw.pcm.subarray(s0, s1), from: raw.from + s0 / RATE } : null
+    }
+    const firstStart = first.startCol ?? 0
+    const firstEnd = first.endCol ?? first.word.text.length
+    const lastStart = last.startCol ?? 0
+    const lastEnd = last.endCol ?? last.word.text.length
+    const trimFirst = firstStart > 0
+    const trimLast = lastEnd < last.word.text.length
+    if (first === last && (trimFirst || trimLast)) {
+      ({ from, to } = trimWordBounds(raw.pcm, raw.from, first.word, { startCol: firstStart, endCol: firstEnd }, { hz: first.message.pitch ?? first.message.telemetry.hz, wpm: first.message.telemetry.wpm }, trimFirst, trimLast))
+    } else {
+      if (trimFirst) {
+        const w = sliceRaw(beganAt(first.word, first.message.telemetry.wpm) - BEFORE, first.word.to + BEFORE)
+        if (w) from = trimWordBounds(w.pcm, w.from, first.word, { startCol: firstStart, endCol: firstEnd }, { hz: first.message.pitch ?? first.message.telemetry.hz, wpm: first.message.telemetry.wpm }, true, false).from
+      }
+      if (trimLast) {
+        const w = sliceRaw(beganAt(last.word, last.message.telemetry.wpm) - BEFORE, last.word.to + BEFORE)
+        if (w) to = trimWordBounds(w.pcm, w.from, last.word, { startCol: lastStart, endCol: lastEnd }, { hz: last.message.pitch ?? last.message.telemetry.hz, wpm: last.message.telemetry.wpm }, false, true).to
+      }
+    }
+    const trimmed = (trimFirst || trimLast) ? sliceRaw(from, to) : raw
+    const pcm = trimmed?.pcm?.length ? trimmed.pcm : raw.pcm
+    this.player.stop()
+    const wordsText = hits.map((h) => h.text ?? h.word.text.slice(h.startCol ?? 0, h.endCol ?? h.word.text.length))
+    const title = wordsText.join(' ')
+    const keying = keyingOf(pcm, wordsText, { hz: first.message.pitch ?? first.message.telemetry.hz, wpm: first.message.telemetry.wpm })
+    const singleWholeWord = hits.length === 1 && !trimFirst && !trimLast ? first.word : null
+    this.clip = { message: first.message, word: singleWholeWord, words: new Set(hits.map((h) => h.word)), messages: new Set(messages.map((m) => m.id)), sound: soundOf(pcm, RATE, 1 / 32768), title, keying }
     this.onchange()
     await this.#play()
   }
