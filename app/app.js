@@ -541,7 +541,7 @@ function drawCopy() {
   $('save-transcript').classList.toggle('on', saved)
   $('save-transcript').title = session.saving ? 'Saving the transcript…' : saved ? 'The transcript is saved: see the history' : 'Save the whole transcript, with its sound'
   $('save-transcript').setAttribute('aria-label', $('save-transcript').title)
-  if (session.player.playing && session.clip === session.file) {
+  if (session.player.playing && session.file && (session.clip?.within ?? session.clip) === session.file) {
     // along with what is heard
     if (played) put($('transcript'), chosenIn(played.message), (e) => e.querySelector('.chosen')?.scrollIntoView({ block: 'nearest' }))
   } else if (follow) $('transcript').scrollTop = $('transcript').scrollHeight
@@ -790,7 +790,7 @@ function drawTranscripts() {
     if (!details.open) continue
     drawList(list, t.messages, inside.get(e), chosenIn, (m) => message(m, words(m, { sound: m.words.at(-1).to > t.audioFrom, play: (w) => session.replayTranscript(t, m, w) })))
     // along with what is heard
-    if (session.player.playing && session.clip?.transcript === t && played) put(list, chosenIn(played.message), () => list.querySelector('.chosen')?.scrollIntoView({ block: 'nearest' }))
+    if (session.player.playing && (session.clip?.within ?? session.clip)?.transcript === t && played) put(list, chosenIn(played.message), () => list.querySelector('.chosen')?.scrollIntoView({ block: 'nearest' }))
   }
   if (transcripts.length) noTranscripts.remove(); else $('saved').append(noTranscripts)
 }
