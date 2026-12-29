@@ -3,7 +3,7 @@ import { COLUMNS, HIGH, LOW } from './decoder.js'
 import { Player } from './player.js'
 import { RATE, wav } from './recording.js'
 import { DISPLAY, FILE, Session } from './session.js'
-import { guessGoesOn, isCall, textOf } from './transcript.js'
+import { certain, guessGoesOn, isCall, textOf } from './transcript.js'
 import { HEIGHT } from './waterfall.js'
 
 const $ = (id) => document.getElementById(id)
@@ -226,7 +226,7 @@ let follow = true
 $('transcript').onscroll = () => { const e = $('transcript'); follow = e.scrollHeight - e.scrollTop - e.clientHeight < 40 }
 
 function drawCopy() {
-  const t = session.transcript
+  const t = session.settings.guess ? session.transcript : certain(session.transcript)
   const { messages } = t
   const last = messages.at(-1)
   const goesOn = guessGoesOn(t)

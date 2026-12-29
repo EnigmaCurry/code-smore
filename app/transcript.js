@@ -55,6 +55,9 @@ export const EMPTY = Object.freeze({ messages: [], open: false, spaced: false, g
 /** Is the guess of the last message? Else it is of the other station, or there is no open message. */
 export const guessGoesOn = (t) => t.open && t.guessLane === t.messages.at(-1).lane
 
+/** Only what stays as it is, without the guess. */
+export const certain = (t) => ({ ...t, guess: '', guessLane: t.messages.at(-1)?.lane ?? 0 })
+
 /**
  * offset: where in the recording the decoder's time begins, in seconds; epoch: when that was; after: ids up to this one are taken.
  * A new message begins where the pitch changes: then the other station is sending.
