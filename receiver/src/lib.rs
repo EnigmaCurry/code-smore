@@ -24,6 +24,8 @@ pub struct Copy {
     pub tokens: Vec<Token>,
     /// The decoder's guess at what comes next, which may still change.
     pub guess: String,
+    /// The same, with its times and pitches.
+    pub guesses: Vec<Token>,
     /// The pitch of the last second, which is the guess's.
     pub pitch: Option<f32>,
     /// The transmission is over.
@@ -90,28 +92,34 @@ impl Receiver {
         std::mem::take(&mut self.spectrum.waterfall)
     }
 
-    fn copy(&mut self, update: StreamUpdate) -> Copy {
-        let mut tokens = Vec::new();
-        if !update.committed.is_empty() {
-            for (text, at) in self.decoder.released() {
-                let at = at - LATE;
-                let keyed = text == " " || self.lock.hz.is_none() || at < self.locked_at || self.spectrum.keyed(at);
-                if keyed && self.spectrum.near(at) {
-                    let hz = if text == " " { None } else { self.spectrum.pitch(at - 0.05, at + 0.3) };
-                    tokens.push((text.clone(), at, hz));
-                }
+    /// Those of the decoder's characters that are not made out of static.
+    fn heard(&self, tokens: &[(String, f64)]) -> Vec<Token> {
+        let mut heard = Vec::new();
+        for (text, at) in tokens {
+            let at = at - LATE;
+            let keyed = text == " " || self.lock.hz.is_none() || at < self.locked_at || self.spectrum.keyed(at);
+            if keyed && self.spectrum.near(at) {
+                let hz = if text == " " { None } else { self.spectrum.pitch(at - 0.05, at + 0.3) };
+                heard.push((text.clone(), at, hz));
             }
         }
+        heard
+    }
+
+    fn copy(&mut self, update: StreamUpdate) -> Copy {
+        let tokens = if update.committed.is_empty() { Vec::new() } else { self.heard(self.decoder.released()) };
         // the preview is everything so far, and the guess at its end
         let guess = match update.preview.strip_prefix(self.decoder.committed_text()) {
             Some(guess) if self.spectrum.near(self.decoder.stream_time_s() as f64 - 0.7) => guess.to_string(),
             _ => String::new(),
         };
+        let guesses = if guess.is_empty() { Vec::new() } else { self.heard(self.decoder.preview_tokens()) };
         let signal = self.spectrum.signal();
         let metrics = update.metrics.filter(|_| signal);
         Copy {
             tokens,
             guess,
+            guesses,
             pitch: self.spectrum.pitch(self.spectrum.now() - 1.0, self.spectrum.now()),
             end: update.message_end,
             signal,
@@ -132,7 +140,7 @@ impl Copy {
 
     /// For an app: `Copy` in Decoder.kt, and in decoder.js.
     pub fn json(&self) -> String {
-        json!({"tokens": self.tokens, "guess": self.guess, "pitch": self.pitch, "end": self.end, "signal": self.signal, "level": self.level,
+        json!({"tokens": self.tokens, "guess": self.guess, "guesses": self.guesses, "pitch": self.pitch, "end": self.end, "signal": self.signal, "level": self.level,
                "wpm": self.wpm, "snr": self.snr, "hz": self.hz, "rst": self.rst, "confidence": self.confidence})
         .to_string()
     }
@@ -203,6 +211,30 @@ mod tests {
             assert_eq!(text(&tokens), "CQ DE AI7XP", "lock {lock:?}");
             assert!((tokens[0].1 - 6.0).abs() < 0.25, "{tokens:?}");
             assert!((435..=440).contains(&rows), "{rows} rows");
+        }
+    }
+
+    #[test]
+    fn guesses_come_early_and_say_when() {
+        let mut pcm = static_noise(16.0, 0.02);
+        key(&mut pcm, CQ, 2.0, 700.0, 0.2, false);
+        let mut r = Receiver::new(RATE as u32).unwrap();
+        let (mut sure, mut guessed) = (Vec::<Token>::new(), Vec::<(Token, f64)>::new());
+        for (i, piece) in pcm.chunks(1600).enumerate() {
+            let copy = r.push(piece);
+            sure.extend(copy.tokens);
+            let after = sure.last().map_or(0.0, |t| t.1);
+            assert!(copy.guesses.iter().all(|g| g.1 > after), "{:?} after {after}", copy.guesses);
+            for g in copy.guesses {
+                if g.0 != " " && !guessed.iter().any(|(t, _)| t.0 == g.0 && (t.1 - g.1).abs() < 0.1) {
+                    guessed.push((g, (i + 1) as f64 / 10.0));
+                }
+            }
+        }
+        assert_eq!(text(&sure), "CQ DE AI7XP");
+        for t in sure.iter().filter(|t| t.0 != " ") {
+            let (_, seen) = guessed.iter().find(|(g, _)| g.0 == t.0 && (g.1 - t.1).abs() < 0.1).unwrap_or_else(|| panic!("{t:?} was not guessed"));
+            assert!(seen - t.1 < 1.5, "{t:?} guessed only at {seen}");
         }
     }
 

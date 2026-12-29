@@ -42,7 +42,7 @@ export function parseCopy(json) {
   const round = (v, by = 1) => v == null ? null : Math.round(v * by)
   return {
     tokens: c.tokens.map(([text, at, hz]) => ({ text, at, hz })),
-    guess: c.guess, pitch: c.pitch, end: c.end, signal: c.signal, level: c.level,
+    guess: c.guess, guesses: (c.guesses ?? []).map(([text, at, hz]) => ({ text, at, hz })), pitch: c.pitch, end: c.end, signal: c.signal, level: c.level,
     telemetry: { wpm: c.wpm, snr: round(c.snr), hz: round(c.hz), rst: c.rst, confidence: round(c.confidence, 100) },
   }
 }

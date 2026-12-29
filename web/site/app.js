@@ -206,6 +206,7 @@ function drawLetters() {
     const [top, bottom] = [l.to, l.from].map((row) => waterfall.y(row) / HEIGHT * high)
     const y = (top + bottom) / 2
     const at = left ? x - 6 - (word.length - l.column) * step : x + 6 + l.column * step
+    g.globalAlpha = l.maybe ? 0.55 : 1
     g.fillStyle = isCall(word) ? COLOR.call : COLOR.lanes[l.lane]
     g.fillRect(x - 1, top, 2, Math.max(2, bottom - top))
     g.strokeStyle = 'rgb(2 3 15 / .85)'

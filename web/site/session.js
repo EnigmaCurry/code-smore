@@ -302,7 +302,14 @@ export class Session {
     const was = this.transcript
     const now = add(was, copy, { offset, epoch: from.epoch, run: this.#run, after: from.after, file: from.file })
     this.transcript = now
-    this.#annotate(copy, offset, from.row ?? this.waterfall.rows)
+    const row = from.row ?? this.waterfall.rows
+    this.waterfall.forget()
+    this.#annotate(now, copy, offset, row)
+    if (this.settings.guess && !copy.end && copy.guesses?.length) {
+      // in the words that it would make
+      const guess = { ...copy, tokens: copy.guesses }
+      this.#annotate(add(now, guess, { offset, epoch: from.epoch, run: this.#run, after: from.after }), guess, offset, row, true)
+    }
     // those that were open, or are new, and are not open any more
     const open = now.open ? now.messages.at(-1) : null
     const before = was.messages.at(-1)?.id ?? 0
@@ -314,14 +321,14 @@ export class Session {
   }
 
   /** Writes what was copied on the waterfall, in the words and lanes of the transcript. */
-  #annotate(copy, offset, row) {
+  #annotate(transcript, copy, offset, row, maybe = false) {
     for (const token of copy.tokens) {
       if (!token.text.trim()) continue
       const at = offset + token.at
-      const m = this.transcript.messages.findLast((m) => m.words[0].from <= at)
+      const m = transcript.messages.findLast((m) => m.words[0].from <= at)
       if (!m) continue
       const word = m.words.findLast((w) => w.from <= at).from
-      this.waterfall.write({ text: token.text, word, hz: token.hz ?? m.pitch, lane: m.lane, ...keyed(token, copy.telemetry.wpm ?? m.telemetry.wpm) }, row)
+      this.waterfall.write({ text: token.text, word, hz: token.hz ?? m.pitch, lane: m.lane, ...keyed(token, copy.telemetry.wpm ?? m.telemetry.wpm), maybe }, row)
     }
   }
 

@@ -1621,6 +1621,8 @@ pub struct StreamingCwDecoder {
     prosign_end: usize,
     /// Last preview string (kept for cheap no-op returns).
     preview_text: String,
+    /// What of it is not released yet.
+    preview_tokens: Vec<TimedToken>,
     /// Absolute sample position of the last preview refresh.
     last_preview_sample: usize,
     /// Running token-confidence sum/count (transmission mean).
@@ -1716,6 +1718,7 @@ impl StreamingCwDecoder {
             released: Vec::new(),
             prosign_end: 0,
             preview_text: String::new(),
+            preview_tokens: Vec::new(),
             last_preview_sample: 0,
             conf_sum: 0.0,
             conf_count: 0,
@@ -1998,27 +2001,30 @@ impl StreamingCwDecoder {
     /// Refresh the preview (committed text + greedy decode of the uncommitted
     /// tail, continuing from `last_token` without mutating it).
     fn refresh_preview(&mut self) {
-        if self.stream_len <= self.committed_sample {
-            self.preview_text = self.committed_text.clone();
-            self.preview_text.extend(self.held.iter().map(|t| t.0.as_str()));
-            self.last_preview_sample = self.stream_len;
-            return;
+        self.preview_tokens.clone_from(&self.held);
+        // Committed, but not emitted until what follows them is known.
+        let pending = self.pending.as_ref().map(|p| (p.index, p.at));
+        let sure = |o: &&OpenRun| o.max_logp.exp() >= self.cfg.min_confidence;
+        let open = self.open.as_ref().filter(sure).map(|o| (o.index, o.at));
+        for (index, at) in pending.into_iter().chain(open) {
+            self.preview_tokens.push((self.model.token_text(index).to_string(), at));
         }
-        let s = self.committed_sample.saturating_sub(self.gs);
-        let e = self.stream_len;
-        let win = self.run_window(s, e);
-        let t0 = pcm_to_out_idx(self.committed_sample.saturating_sub(s)).min(win.tp);
-        let mut prev = self.last_token;
-        let mut text = self.committed_text.clone();
-        text.extend(self.held.iter().map(|t| t.0.as_str()));
-        let n = self.model.n_classes();
-        if win.tp > t0 {
-            let toks = ctc_greedy_advance_n(&mut prev, &win.logp[t0 * n..win.tp * n], n);
-            for t in toks {
-                text.push_str(self.model.token_text(t));
+        if self.stream_len > self.committed_sample {
+            let s = self.committed_sample.saturating_sub(self.gs);
+            let win = self.run_window(s, self.stream_len);
+            let t0 = pcm_to_out_idx(self.committed_sample.saturating_sub(s)).min(win.tp);
+            let n = self.model.n_classes();
+            let mut prev = self.last_token;
+            for i in t0..win.tp {
+                let (tok, _) = argmax_step(&win.logp[i * n..(i + 1) * n]);
+                if tok != prev && tok != 0 {
+                    self.preview_tokens.push((self.model.token_text(tok).to_string(), frame_time(s, i)));
+                }
+                prev = tok;
             }
         }
-        self.preview_text = text;
+        self.preview_text = self.committed_text.clone();
+        self.preview_text.extend(self.preview_tokens.iter().map(|t| t.0.as_str()));
         self.last_preview_sample = self.stream_len;
     }
 
@@ -2128,6 +2134,7 @@ impl StreamingCwDecoder {
         }
 
         self.preview_text = self.committed_text.clone();
+        self.preview_tokens.clear();
         self.last_preview_sample = self.stream_len;
         (new_text, conf, message_end)
     }
@@ -2214,6 +2221,11 @@ impl StreamingCwDecoder {
         &self.released
     }
 
+    /// What the last preview has after the released text, piece by piece, with its times.  May still change.
+    pub fn preview_tokens(&self) -> &[TimedToken] {
+        &self.preview_tokens
+    }
+
     /// Full committed text decoded so far.
     pub fn committed_text(&self) -> &str {
         &self.committed_text
@@ -2273,6 +2285,7 @@ impl StreamingCwDecoder {
         self.released.clear();
         self.prosign_end = 0;
         self.preview_text.clear();
+        self.preview_tokens.clear();
         self.last_preview_sample = 0;
         self.conf_sum = 0.0;
         self.conf_count = 0;

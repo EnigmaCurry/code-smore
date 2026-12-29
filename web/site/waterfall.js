@@ -30,7 +30,7 @@ export class Waterfall {
   #values = new Uint8Array(COLUMNS * HEIGHT)
   /** How many there have been. */
   rows = 0
-  /** Those of the words still in the picture, oldest first: {text, word, column, hz, lane, from, to}; from and to are rows. */
+  /** Those of the words still in the picture, oldest first: {text, word, column, hz, lane, from, to}; from and to are rows; maybe: may still change. */
   letters = []
 
   /** Rows from Decoder.waterfall. */
@@ -51,11 +51,14 @@ export class Waterfall {
     }
   }
 
+  /** Takes away those that may still change. */
+  forget() { this.letters = this.letters.filter((l) => !l.maybe) }
+
   /**
    * A character beside its signal. from, to: when it was keyed, in seconds after the row `start`; word: the same for all
    * of a word. The word stays at the pitch of its first character.
    */
-  write({ text, word, hz, lane, from, to }, start) {
+  write({ text, word, hz, lane, from, to, maybe = false }, start) {
     const before = this.letters.findLast((l) => l.word === word)
     if (before) hz = before.hz
     if (hz == null) return
@@ -63,7 +66,7 @@ export class Waterfall {
     // the speed is not exact: the line of the one before is to end before this one's begins
     const last = this.letters.at(-1)
     if (last) last.to = Math.max(last.from, Math.min(last.to, row(from) - GAP))
-    this.letters.push({ text, word, hz, lane, column: before ? before.column + before.text.length : 0, from: row(from), to: row(to) })
+    this.letters.push({ text, word, hz, lane, column: before ? before.column + before.text.length : 0, from: row(from), to: row(to), maybe })
   }
 
   /** How far down the picture this row is, in rows. */

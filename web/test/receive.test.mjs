@@ -59,8 +59,9 @@ test('callsigns', () => {
 })
 
 test('what the decoder says', () => {
-  const c = parseCopy('{"tokens":[["C",1.25,656.25],["<BK>",2.5,null]],"guess":"Q","pitch":650.0,"end":false,"signal":true,"level":-20.5,"wpm":18,"snr":20.6,"hz":649.7,"rst":"579","confidence":0.956}')
+  const c = parseCopy('{"tokens":[["C",1.25,656.25],["<BK>",2.5,null]],"guess":"Q","guesses":[["Q",3.5,650.0]],"pitch":650.0,"end":false,"signal":true,"level":-20.5,"wpm":18,"snr":20.6,"hz":649.7,"rst":"579","confidence":0.956}')
   assert.deepEqual(c.tokens, [{ text: 'C', at: 1.25, hz: 656.25 }, { text: '<BK>', at: 2.5, hz: null }])
+  assert.deepEqual(c.guesses, [{ text: 'Q', at: 3.5, hz: 650 }])
   assert.deepEqual(c.telemetry, { wpm: 18, snr: 21, hz: 650, rst: '579', confidence: 96 })
 })
 
@@ -126,6 +127,10 @@ test('letters go down with their signal', () => {
   assert.ok(w.y(w.letters[0].to) > HEIGHT && w.y(w.letters[1].to) < HEIGHT)      // stays for the rest of its word
   w.add(new Uint8Array(COLUMNS * 45))
   assert.equal(w.letters.length, 0)
+  write('A', 7, 600, 1)
+  w.write({ text: 'B', word: 7, hz: 600, lane: 0, from: 2, to: 2.5, maybe: true }, 20)
+  w.forget()
+  assert.deepEqual(w.letters.map((l) => l.text), ['A'])
 })
 
 // -- the decoder itself, as the browser runs it --
