@@ -144,6 +144,54 @@ web-test: web-build
 web-serve port="8080": web-build
     node web/serve.mjs {{port}}
 
+# Package the web app into dist/ as a zip to run offline, with launchers that serve it on localhost
+web-zip VERSION="": web-build
+    #!/usr/bin/env bash
+    set -euo pipefail
+    ver="{{VERSION}}"
+    if [ -z "$ver" ]; then
+      ver="$(awk -F'"' '/^version =/{print $2; exit}' Cargo.toml)"
+    fi
+    ver="${ver#v}"
+    [ -n "$ver" ] || { echo "no version given, and none found in Cargo.toml" >&2; exit 1; }
+    name="code-smore-v${ver}-web"
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "$tmp"' EXIT
+    mkdir "$tmp/$name"
+    cp -R web/site/. "$tmp/$name/"
+    # the version is in the copy only: web/site stays 'dev'
+    sed -i.bak "s/^const VERSION = 'dev'$/const VERSION = 'v${ver}'/" "$tmp/$name/sw.js"
+    sed -i.bak "s/data-version=\"dev\"/data-version=\"v${ver}\"/" "$tmp/$name/index.html"
+    rm "$tmp/$name/sw.js.bak" "$tmp/$name/index.html.bak"
+    grep -q "^const VERSION = 'v${ver}'$" "$tmp/$name/sw.js"
+    grep -q "data-version=\"v${ver}\"" "$tmp/$name/index.html"
+    cp web/serve.mjs web/offline/* "$tmp/$name/"
+    # each launcher with the line endings of where it runs, however this was checked out
+    tr -d '\r' < web/offline/start.sh > "$tmp/$name/start.sh"
+    tr -d '\r' < web/offline/start.bat | awk '{ printf "%s\r\n", $0 }' > "$tmp/$name/start.bat"
+    chmod 0755 "$tmp/$name"
+    chmod 0644 "$tmp/$name"/*
+    chmod 0755 "$tmp/$name/start.sh"
+    mkdir -p dist
+    out="$PWD/dist/$name.zip"
+    rm -f "$out"
+    if command -v zip >/dev/null 2>&1; then
+      (cd "$tmp" && zip -rqX "$out" "$name")
+    else
+      # ZipFile.write keeps the mode of each file, so start.sh stays executable
+      (cd "$tmp" && python3 -c 'import os, sys, zipfile
+    with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
+        for at, dirs, files in os.walk(sys.argv[2]):
+            dirs.sort()
+            for f in sorted(files): z.write(os.path.join(at, f))' "$out" "$name")
+    fi
+    if command -v sha256sum >/dev/null 2>&1; then
+      (cd dist && sha256sum "$name.zip" > "$name.zip.sha256")
+    else
+      (cd dist && shasum -a 256 "$name.zip" > "$name.zip.sha256")
+    fi
+    echo "packaged dist/$name.zip"
+
 # Build the Android release APK into dist/ (signed with ANDROID_KEYSTORE if set, else the debug key)
 android-apk VERSION="":
     #!/usr/bin/env bash

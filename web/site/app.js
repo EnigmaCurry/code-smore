@@ -160,7 +160,7 @@ function drawTheme() {
     document.querySelector('meta[name=theme-color]').content = css('--back')
   })
   colors = theme ?? (mode === 'light' ? USUAL_LIGHT : USUAL_DARK)
-  for (const e of document.querySelectorAll('[data-mode]')) e.setAttribute('aria-pressed', e.dataset.mode === mode)
+  for (const e of document.querySelectorAll('button[data-mode]')) e.setAttribute('aria-pressed', e.dataset.mode === mode)
   for (const e of document.querySelectorAll('.swatch')) {
     const role = Number(e.dataset.role)
     e.setAttribute('aria-pressed', role === activeRole)
@@ -169,7 +169,7 @@ function drawTheme() {
   picker.show(colors[activeRole])
   $('theme-reset').disabled = !theme
 }
-for (const e of document.querySelectorAll('[data-mode]')) e.onclick = () => {
+for (const e of document.querySelectorAll('button[data-mode]')) e.onclick = () => {
   const mode = modeOf()
   const next = e.dataset.mode
   if (next === mode) return

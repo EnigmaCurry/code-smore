@@ -70,10 +70,15 @@ Needs Rust with `rustup`; node is only for the tests and for serving it locally.
 just web-build      # makes web/site/code_smore.wasm
 just web-test
 just web-serve      # http://localhost:8080
+just web-zip        # makes dist/code-smore-v<version>-web.zip
 ```
 
 `site/` is then the whole site, for any web server, in any directory of it. Browsers
 give the microphone only to pages with https, or from localhost.
+
+The zip is that site with the version in it, to run offline: each release has one. Beside the site it has
+`start.sh` and `start.bat`, which serve it on localhost with Node.js or Python 3 (`serve.mjs`, `offline/serve.py`) and
+open the browser, because a browser does not load WebAssembly, or give the microphone, from `file://`.
 
 Each push to master publishes it at <https://EnigmaCurry.github.io/code-smore/app/>
 (`.github/workflows/web.yml`). Browsers get the new version with the next load. A page that is open looks for one every

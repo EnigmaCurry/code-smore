@@ -1,0 +1,3 @@
+# launchers of the web zip: each with the line endings of where it runs
+web/offline/*.bat text eol=crlf
+web/offline/*.sh text eol=lf
