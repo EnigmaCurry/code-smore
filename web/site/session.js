@@ -15,7 +15,7 @@ export const DISPLAY = 'display'
 export const FILE = 'file'
 const END = { tokens: [], guess: '', pitch: null, end: true, signal: false, level: -100, telemetry: {} }
 
-const DEFAULTS = { width: 120, size: 22, guess: true, letters: true, view: 'tall', minimized: false, rising: true, zoom: 1, zoomWide: 1, screenOn: true, deaf: true, source: '', output: '', theme: null }
+const DEFAULTS = { width: 120, size: 22, guess: true, letters: true, view: 'tall', minimized: false, rising: true, zoom: 1, screenOn: true, deaf: true, source: '', output: '', theme: null }
 
 export class Session {
   /** Called when anything here has changed. */
