@@ -25,6 +25,13 @@
     <div class="row" id="source-row">
       <span data-icon="mic" id="source-icon"></span>
       <select id="source" aria-label="Where the sound comes from"></select>
+      <select id="sim-preset" aria-label="Simulated band preset" hidden>
+        <option value="quiet">Quiet QSO</option>
+        <option value="normal" selected>Active band</option>
+        <option value="busy">Busy / QRM</option>
+        <option value="dx">Weak DX</option>
+      </select>
+      <button id="sim-sound" class="icon" aria-label="Mute the simulated band" aria-pressed="true" hidden></button>
       <input type="file" id="file" accept="audio/*,.flac,.wav,.ogg,.mp3,.m4a" hidden>
       <button id="show-waterfall" class="chip" aria-label="Show the waterfall" title="Show the waterfall" hidden><span id="waterfall-icon"></span><span>Waterfall</span></button>
       <span id="live">

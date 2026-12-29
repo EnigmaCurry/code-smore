@@ -2,11 +2,11 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { COLUMNS, Decoder } from '../site/decoder.js'
+import { BandSim, COLUMNS, Decoder, instantiate, SIM_PRESETS } from '../site/decoder.js'
 import { fromHsv, toHsv, typed } from '../site/picker.js'
 import { keyingOf, marksOf, Tape } from '../site/keying.js'
 import { samplesOf, waveformOf } from '../site/player.js'
-import { selectionClipOf, Session, wordClipOf } from '../site/session.js'
+import { selectionClipOf, Session, SIM, wordClipOf } from '../site/session.js'
 import { joined, RATE, Recording, Resampler, toPcm, wav } from '../site/recording.js'
 import { Replay } from '../site/replay.js'
 import { adaptTheme, apart, contrast, hex, isTheme, lch, normalizeTheme, random, scheme, USUAL, USUAL_DARK, USUAL_LIGHT } from '../site/theme.js'
@@ -1432,6 +1432,470 @@ test('history tabs are ordered Bookmarks, Transcripts, All with Bookmarks defaul
     assert.doesNotMatch(past.textContent, /K1ALL/)
   } finally {
     for (const [k, desc] of Object.entries(savedDescriptors)) {
+      if (desc) Object.defineProperty(globalThis, k, desc)
+      else delete globalThis[k]
+    }
+  }
+})
+
+test('WASM BandSim is deterministic, switches presets 0..3, and decodes cleanly sharing one WASM instance', () => {
+  const wasm = new WebAssembly.Module(readFileSync(new URL('../site/code_smore.wasm', import.meta.url)))
+  const exports = instantiate(wasm)
+
+  // 1. 64-bit seed determinism & sim_output() export check on shared instance
+  const a = new BandSim(exports, RATE, 'normal', 0x12345678, 0x9abcdef0)
+  const b = new BandSim(exports, RATE, SIM_PRESETS.normal, 0x12345678, 0x9abcdef0)
+  const c = new BandSim(exports, RATE, 'normal', 0x12345678, 0x9abcdef1)
+  const chunkA = a.next(1600)
+  assert.equal(chunkA.length, 1600)
+  assert.ok((exports.sim_output() >>> 0) > 0)
+  const chunkB = b.next(1600)
+  const chunkC = c.next(1600)
+  assert.deepEqual(chunkA, chunkB)
+  assert.notDeepEqual(chunkA, chunkC)
+  a.close()
+  b.close()
+  c.close()
+  // Closing null handle is a safe no-op
+  exports.sim_close(0)
+
+  // 2. Preset switching across 0..3 stays finite, bounded, and non-silent
+  const switcher = new BandSim(exports, RATE, 0, 77, 0)
+  for (const preset of [0, 1, 2, 3, 'quiet', 'normal', 'busy', 'dx']) {
+    switcher.setPreset(preset)
+    const samples = switcher.next(4000)
+    assert.equal(samples.length, 4000)
+    let energy = 0
+    for (let i = 0; i < samples.length; i++) {
+      const s = samples[i]
+      assert.ok(Number.isFinite(s) && Math.abs(s) <= 0.9801, `preset ${preset} sample ${i}: ${s}`)
+      energy += s * s
+    }
+    const rms = Math.sqrt(energy / samples.length)
+    assert.ok(rms > 0.005 && rms < 0.7, `preset ${preset}: unexpected rms ${rms}`)
+  }
+  switcher.close()
+
+  // 3. BandSim + Decoder sharing the exact same WASM instance decode live simulated CW
+  const sim = new BandSim(exports, RATE, 'quiet', 42, 0)
+  const dec = new Decoder(exports, RATE)
+  let t = EMPTY
+  let rows = 0
+  const take = (copyOut) => { t = add(t, copyOut, { offset: 0, epoch: 0, run: 1 }) }
+  for (let i = 0; i < 220; i++) { // 22 seconds at 100 ms chunks
+    const samples = sim.next(1600)
+    take(dec.push(samples))
+    rows += dec.waterfall().length / COLUMNS
+  }
+  take(dec.close())
+  sim.close()
+
+  assert.ok(rows > 400, `expected >400 waterfall rows, got ${rows}`)
+  const decoded = t.messages.map(textOf).join(' ')
+  assert.ok(decoded.length >= 6, `expected decoded CW copy from simulated band, got: ${JSON.stringify(decoded)}`)
+  assert.ok(decoded.includes('CQ') || decoded.includes('DE'), `expected recognizable QSO text (CQ/DE), got: ${JSON.stringify(decoded)}`)
+})
+
+test('Session simulated band works without navigator.mediaDevices, switches presets, stays undeafened, ducks on replay, and gates Digirig audio', async () => {
+  const propNames = ['Worker', 'document', 'localStorage', 'navigator', 'AudioContext', 'indexedDB']
+  const saved = Object.fromEntries(propNames.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]))
+  const setGlobal = (k, value) => Object.defineProperty(globalThis, k, { value, configurable: true, writable: true })
+
+  const store = new Map()
+  const storage = {
+    getItem: (k) => store.has(k) ? store.get(k) : null,
+    setItem: (k, v) => store.set(k, String(v)),
+  }
+  const idbReq = (result) => {
+    const r = { result }
+    queueMicrotask(() => r.onsuccess?.())
+    return r
+  }
+  const fakeDb = {
+    transaction: () => ({ objectStore: () => ({ getAll: () => idbReq([]) }) }),
+  }
+
+  let worker
+  const posted = []
+  class StubWorker {
+    constructor() { worker = this }
+    postMessage(msg) { posted.push(msg) }
+  }
+
+  const contexts = []
+  class StubAudioContext {
+    currentTime = 1.0
+    state = 'running'
+    sinkId = ''
+    destination = {}
+    ramps = []
+    scheduled = []
+    sinks = []
+    closed = false
+    constructor() { contexts.push(this) }
+    createGain() {
+      const param = {
+        value: 0,
+        cancelScheduledValues: () => {},
+        setValueAtTime: (v) => { param.value = v },
+        linearRampToValueAtTime: (v, t) => { param.value = v; this.ramps.push({ v, t }) },
+      }
+      return { gain: param, connect: () => {} }
+    }
+    createBuffer(_ch, len, rate) {
+      const data = new Float32Array(len)
+      return { length: len, sampleRate: rate, getChannelData: () => data }
+    }
+    createBufferSource() {
+      const node = {
+        buffer: null,
+        onended: null,
+        connect: () => {},
+        start: (when) => { this.scheduled.push(when) },
+        stop: () => {},
+      }
+      return node
+    }
+    async setSinkId(sink) { this.sinks.push(sink); this.sinkId = sink }
+    async resume() { this.state = 'running' }
+    async close() { this.closed = true }
+  }
+
+  setGlobal('Worker', StubWorker)
+  setGlobal('document', { addEventListener() {}, visibilityState: 'visible' })
+  setGlobal('localStorage', storage)
+  setGlobal('navigator', { mediaDevices: undefined })
+  setGlobal('AudioContext', StubAudioContext)
+  setGlobal('indexedDB', { open: () => idbReq(fakeDb) })
+
+  try {
+    const session = new Session()
+    assert.equal(session.settings.simPreset, 'normal')
+    assert.equal(session.settings.simSound, true)
+
+    // 1. Start SIM with no navigator.mediaDevices (offline / plain HTTP / no mic)
+    session.choose(SIM)
+    assert.equal(JSON.parse(store.get('settings')).source, SIM)
+    await session.start()
+    assert.equal(session.live, true)
+    assert.equal(session.problem, null)
+
+    const startMsg = posted.find((m) => m.type === 'start')
+    assert.ok(startMsg, 'expected start message to worker')
+    assert.equal(startMsg.rate, RATE)
+    assert.equal(startMsg.sim.preset, 'normal')
+    assert.equal(typeof startMsg.sim.seedLo, 'number')
+    assert.equal(typeof startMsg.sim.seedHi, 'number')
+    assert.ok(posted.some((m) => m.type === 'sim-sound' && m.on === true))
+    assert.equal(contexts.length, 1)
+
+    // 2. Live preset switching persists and posts sim-preset to worker
+    session.set('simPreset', 'busy')
+    assert.equal(JSON.parse(store.get('settings')).simPreset, 'busy')
+    assert.deepEqual(posted.at(-1), { type: 'sim-preset', preset: 'busy' })
+
+    // 3. Incoming sim-audio chunks schedule contiguously and snap forward after tab lag
+    const ctx = contexts[0]
+    worker.onmessage({ data: { type: 'sim-audio', id: startMsg.id, samples: new Float32Array(1600), rate: RATE } })
+    worker.onmessage({ data: { type: 'sim-audio', id: startMsg.id, samples: new Float32Array(1600), rate: RATE } })
+    assert.equal(ctx.scheduled.length, 2)
+    near(ctx.scheduled[0], 1.12, 1e-6)
+    near(ctx.scheduled[1], 1.22, 1e-6)
+    ctx.currentTime = 8.0 // simulate suspended tab jump
+    worker.onmessage({ data: { type: 'sim-audio', id: startMsg.id, samples: new Float32Array(1600), rate: RATE } })
+    near(ctx.scheduled[2], 8.05, 1e-6)
+
+    // 4. hearsPage === false: replay NEVER deafens SIM decoder, and smoothly ducks monitor gain
+    posted.length = 0
+    ctx.ramps.length = 0
+    session.player.playing = true
+    session.player.onchange()
+    assert.ok(!posted.some((m) => m.type === 'deaf' && m.on === true), 'SIM must never deafen on replay')
+    assert.equal(ctx.ramps.at(-1).v, 0)
+    near(ctx.ramps.at(-1).t, ctx.currentTime + 0.005, 1e-6)
+
+    session.player.playing = false
+    session.player.onchange()
+    assert.equal(ctx.ramps.at(-1).v, 1)
+
+    // 5. Toggling simSound off silences worker transfer and stops monitor cleanly
+    posted.length = 0
+    session.set('simSound', false)
+    assert.ok(posted.some((m) => m.type === 'sim-sound' && m.on === false))
+    session.stop()
+    assert.equal(session.live, false)
+
+    // 6. Digirig / USB radio-adapter safety: keeps live monitor muted & asks before playing
+    posted.length = 0
+    contexts.length = 0
+    session.set('simSound', true)
+    session.outputs = [
+      { deviceId: 'default', label: 'Digirig Mobile', kind: 'audiooutput', groupId: 'g1' },
+      { deviceId: 'headphones', label: 'Built-in Headphones', kind: 'audiooutput', groupId: 'g2' },
+    ]
+    await session.start()
+    assert.equal(session.live, true, 'decoding must still run when live monitor is safety-muted')
+    assert.equal(contexts.length, 0, 'must NOT open monitor AudioContext on risky Digirig output')
+    assert.ok(posted.some((m) => m.type === 'sim-sound' && m.on === false))
+    assert.ok(!posted.some((m) => m.type === 'sim-sound' && m.on === true))
+    assert.ok(session.problem, 'expected Digirig safety warning banner')
+    assert.match(session.problem.text, /Digirig Mobile/)
+    assert.equal(session.problem.action, 'Play anyway')
+
+    // Choosing a safe non-adapter output in settings unblocks monitor via setSinkId before enabling sound
+    posted.length = 0
+    session.set('output', 'headphones')
+    await new Promise((r) => setTimeout(r, 0))
+    assert.equal(session.problem, null)
+    assert.equal(contexts.length, 1)
+    assert.deepEqual(contexts[0].sinks, ['headphones'])
+    assert.equal(posted.at(-1).type, 'sim-sound')
+    assert.equal(posted.at(-1).on, true)
+    session.stop()
+
+    // Clicking "Play anyway" on risky default output grants consent for that adapter
+    posted.length = 0
+    contexts.length = 0
+    session.set('output', '')
+    await session.start()
+    assert.equal(contexts.length, 0)
+    assert.equal(session.problem?.action, 'Play anyway')
+    session.problem.act()
+    await new Promise((r) => setTimeout(r, 0))
+    assert.equal(session.problem, null)
+    assert.equal(contexts.length, 1)
+    assert.ok(posted.some((m) => m.type === 'sim-sound' && m.on === true))
+    session.stop()
+  } finally {
+    for (const [k, desc] of Object.entries(saved)) {
+      if (desc) Object.defineProperty(globalThis, k, desc)
+      else delete globalThis[k]
+    }
+  }
+})
+
+test('Session SIM monitor never plays on default sink while setSinkId is pending (initial, live switch, session 2, and rejection)', async () => {
+  const propNames = ['Worker', 'document', 'localStorage', 'navigator', 'AudioContext', 'indexedDB']
+  const saved = Object.fromEntries(propNames.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]))
+  const setGlobal = (k, value) => Object.defineProperty(globalThis, k, { value, configurable: true, writable: true })
+
+  const store = new Map()
+  const storage = { getItem: (k) => store.has(k) ? store.get(k) : null, setItem: (k, v) => store.set(k, String(v)) }
+  const idbReq = (result) => { const r = { result }; queueMicrotask(() => r.onsuccess?.()); return r }
+  const fakeDb = { transaction: () => ({ objectStore: () => ({ getAll: () => idbReq([]) }) }) }
+
+  let worker
+  const posted = []
+  class StubWorker {
+    constructor() { worker = this }
+    postMessage(msg) { posted.push(msg) }
+  }
+
+  const contexts = []
+  const pendingSinks = []
+  class DeferredSinkAudioContext {
+    currentTime = 1.0
+    state = 'running'
+    sinkId = ''
+    destination = {}
+    gainParam = null
+    starts = []
+    stoppedNodes = 0
+    closed = false
+    constructor() { contexts.push(this) }
+    createGain() {
+      const param = {
+        value: 0,
+        cancelScheduledValues: () => {},
+        setValueAtTime: (v) => { param.value = v },
+        linearRampToValueAtTime: (v) => { param.value = v },
+      }
+      this.gainParam = param
+      return { gain: param, connect: () => {} }
+    }
+    createBuffer(_ch, len, rate) {
+      const data = new Float32Array(len)
+      return { length: len, sampleRate: rate, getChannelData: () => data }
+    }
+    createBufferSource() {
+      return {
+        buffer: null,
+        onended: null,
+        connect: () => {},
+        start: (when) => { this.starts.push({ when, sinkId: this.sinkId }) },
+        stop: () => { this.stoppedNodes++ },
+      }
+    }
+    setSinkId(sink) {
+      return new Promise((resolve, reject) => {
+        pendingSinks.push({
+          sink,
+          resolve: () => { this.sinkId = sink; resolve() },
+          reject,
+        })
+      })
+    }
+    async resume() { this.state = 'running' }
+    async close() { this.closed = true }
+  }
+
+  setGlobal('Worker', StubWorker)
+  setGlobal('document', { addEventListener() {}, visibilityState: 'visible' })
+  setGlobal('localStorage', storage)
+  setGlobal('navigator', { mediaDevices: undefined })
+  setGlobal('AudioContext', DeferredSinkAudioContext)
+  setGlobal('indexedDB', { open: () => idbReq(fakeDb) })
+
+  try {
+    const session = new Session()
+    session.outputs = [
+      { deviceId: 'default', label: 'Digirig Mobile', kind: 'audiooutput', groupId: 'g1' },
+      { deviceId: 'headphones', label: 'Built-in Headphones', kind: 'audiooutput', groupId: 'g2' },
+      { deviceId: 'speakers', label: 'Desk Speakers', kind: 'audiooutput', groupId: 'g3' },
+    ]
+    session.set('output', 'headphones')
+    session.choose(SIM)
+
+    // Session 1: setSinkId('headphones') is pending
+    posted.length = 0
+    const s1 = session.start()
+    await new Promise((r) => setTimeout(r, 0))
+    assert.equal(contexts.length, 1)
+    assert.equal(pendingSinks.length, 1)
+    assert.equal(pendingSinks[0].sink, 'headphones')
+    const ctx1 = contexts[0]
+    const id1 = posted.find((m) => m.type === 'start').id
+
+    // Chunks arriving or replay state changing while setSinkId is pending must NEVER schedule or unmute on default sink ('')
+    worker.onmessage({ data: { type: 'sim-audio', id: id1, samples: new Float32Array(1600), rate: RATE } })
+    session.player.playing = false
+    session.player.onchange()
+    assert.equal(ctx1.starts.length, 0)
+    assert.equal(ctx1.gainParam.value, 0)
+    assert.ok(!posted.some((m) => m.type === 'sim-sound' && m.on === true))
+
+    // Resolving setSinkId('headphones') enables audio only on 'headphones'
+    pendingSinks.shift().resolve()
+    await s1
+    assert.equal(ctx1.gainParam.value, 1)
+    assert.equal(posted.at(-1).type, 'sim-sound')
+    assert.equal(posted.at(-1).on, true)
+    worker.onmessage({ data: { type: 'sim-audio', id: id1, samples: new Float32Array(1600), rate: RATE } })
+    assert.equal(ctx1.starts.length, 1)
+    assert.equal(ctx1.starts[0].sinkId, 'headphones')
+
+    // Live output switch ('headphones' -> 'speakers'): must mute & block chunks while setSinkId is pending
+    posted.length = 0
+    session.set('output', 'speakers')
+    await new Promise((r) => setTimeout(r, 0))
+    assert.equal(pendingSinks.length, 1)
+    assert.equal(pendingSinks[0].sink, 'speakers')
+    assert.equal(ctx1.gainParam.value, 0)
+    assert.equal(ctx1.stoppedNodes, 1)
+    assert.ok(posted.some((m) => m.type === 'sim-sound' && m.on === false))
+    assert.ok(!posted.some((m) => m.type === 'sim-sound' && m.on === true))
+    worker.onmessage({ data: { type: 'sim-audio', id: id1, samples: new Float32Array(1600), rate: RATE } })
+    assert.equal(ctx1.starts.length, 1, 'must drop sim-audio while switching sinks')
+
+    pendingSinks.shift().resolve()
+    await new Promise((r) => setTimeout(r, 0))
+    assert.equal(ctx1.gainParam.value, 1)
+    assert.equal(posted.at(-1).type, 'sim-sound')
+    assert.equal(posted.at(-1).on, true)
+    worker.onmessage({ data: { type: 'sim-audio', id: id1, samples: new Float32Array(1600), rate: RATE } })
+    assert.equal(ctx1.starts.length, 2)
+    assert.equal(ctx1.starts[1].sinkId, 'speakers')
+
+    session.stop()
+
+    // Session 2 after Session 1 had sound on: must start muted and never schedule on default sink ('') before setSinkId resolves
+    posted.length = 0
+    session.set('output', 'headphones')
+    const s2 = session.start()
+    await new Promise((r) => setTimeout(r, 0))
+    assert.equal(contexts.length, 2)
+    assert.equal(pendingSinks.length, 1)
+    const ctx2 = contexts[1]
+    const id2 = posted.find((m) => m.type === 'start').id
+
+    worker.onmessage({ data: { type: 'sim-audio', id: id2, samples: new Float32Array(1600), rate: RATE } })
+    assert.equal(ctx2.starts.length, 0)
+    assert.equal(ctx2.gainParam.value, 0)
+    assert.ok(!posted.some((m) => m.type === 'sim-sound' && m.on === true))
+
+    // If setSinkId rejects, monitor closes, sim-sound stays off, error is reported, and zero samples played on ''
+    pendingSinks.shift().reject(new Error('device unavailable'))
+    await s2
+    assert.equal(ctx2.closed, true)
+    assert.equal(ctx2.starts.length, 0)
+    assert.ok(!posted.some((m) => m.type === 'sim-sound' && m.on === true))
+    assert.match(session.problem?.text ?? '', /device unavailable/)
+    session.stop()
+  } finally {
+    for (const [k, desc] of Object.entries(saved)) {
+      if (desc) Object.defineProperty(globalThis, k, desc)
+      else delete globalThis[k]
+    }
+  }
+})
+
+test('Session SIM waits for initial enumerateDevices() before opening monitor AudioContext on Digirig', async () => {
+  const propNames = ['Worker', 'document', 'localStorage', 'navigator', 'AudioContext', 'indexedDB']
+  const saved = Object.fromEntries(propNames.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]))
+  const setGlobal = (k, value) => Object.defineProperty(globalThis, k, { value, configurable: true, writable: true })
+
+  const store = new Map()
+  const storage = { getItem: (k) => store.has(k) ? store.get(k) : null, setItem: (k, v) => store.set(k, String(v)) }
+  const idbReq = (result) => { const r = { result }; queueMicrotask(() => r.onsuccess?.()); return r }
+  const fakeDb = { transaction: () => ({ objectStore: () => ({ getAll: () => idbReq([]) }) }) }
+
+  const posted = []
+  class StubWorker { postMessage(msg) { posted.push(msg) } }
+  let audioContextsCreated = 0
+  class GuardAudioContext {
+    constructor() { audioContextsCreated++ }
+  }
+
+  let resolveDevices
+  const devicesPromise = new Promise((r) => { resolveDevices = r })
+  setGlobal('Worker', StubWorker)
+  setGlobal('document', { addEventListener() {}, visibilityState: 'visible' })
+  setGlobal('localStorage', storage)
+  setGlobal('navigator', {
+    mediaDevices: {
+      enumerateDevices: () => devicesPromise,
+      addEventListener() {},
+    },
+  })
+  setGlobal('AudioContext', GuardAudioContext)
+  setGlobal('indexedDB', { open: () => idbReq(fakeDb) })
+
+  try {
+    const session = new Session()
+    session.choose(SIM)
+    const starting = session.start()
+    await new Promise((r) => setTimeout(r, 0))
+
+    // While initial enumerateDevices() is still pending, decoding is live but NO AudioContext is opened
+    assert.equal(session.live, true)
+    assert.equal(audioContextsCreated, 0)
+    assert.ok(!posted.some((m) => m.type === 'sim-sound' && m.on === true))
+
+    // Now enumerateDevices() resolves with a Digirig default output
+    resolveDevices([
+      { deviceId: 'default', label: 'Digirig Mobile', kind: 'audiooutput', groupId: 'g1' },
+    ])
+    await starting
+
+    assert.equal(session.live, true)
+    assert.equal(audioContextsCreated, 0, 'must never create AudioContext on Digirig after delayed enumerateDevices')
+    assert.ok(!posted.some((m) => m.type === 'sim-sound' && m.on === true))
+    assert.ok(session.problem, 'expected Digirig safety warning banner')
+    assert.match(session.problem.text, /Digirig Mobile/)
+    assert.equal(session.problem.action, 'Play anyway')
+    session.stop()
+  } finally {
+    for (const [k, desc] of Object.entries(saved)) {
       if (desc) Object.defineProperty(globalThis, k, desc)
       else delete globalThis[k]
     }

@@ -52,6 +52,9 @@ cargo install code-smore
 # Decode a WAV/FLAC recording (in a repo clone, try sample/straight-key-sample.flac):
 code-smore receive --file sample/straight-key-sample.flac
 
+# Try the decoder live without a radio using the built-in CW band simulator:
+code-smore receive --sim --sound
+
 # Send text as Morse audio:
 echo "CQ DE K1ABC" | code-smore send
 
@@ -68,7 +71,7 @@ includes standalone `send` and `fecr-quiz` subcommands outside the receive
 pipeline):
 
 ```text
-  Audio Inputs (WAV/FLAC, stdin, ALSA, PipeWire, Mic / USB / System / Tab)
+  Audio Inputs (WAV/FLAC, stdin, ALSA, PipeWire, Mic / USB / System / Tab / Simulated band)
                                       │
                                       ▼
             Anti-aliased Kaiser-sinc Resampler (3200 Hz mono)
@@ -280,12 +283,14 @@ Available at [EnigmaCurry.github.io/code-smore/app/](https://EnigmaCurry.github.
   and lets you bookmark transmissions or save the whole transcript with its
   sound, and export them as WAV files.
 - **Audio sources**: microphone or sound adapter (browser AGC/NS/AEC disabled),
-  another browser tab or system audio (Chromium desktop), or dropped audio
-  files (decoded faster than real time).
+  another browser tab or system audio (Chromium desktop), dropped audio files
+  (decoded faster than real time), or **Simulated band** (built-in offline CW
+  band simulator with live-switchable activity presets — Quiet QSO, Active band,
+  Busy / QRM, Weak DX — and a radio-safe live audio monitor).
 - **Offline and radio-safe**: strict CSP plus offline service worker. Before
-  replaying audio when a radio sound adapter (such as a Digirig) may be
-  connected, the app prompts so playback does not accidentally key a
-  transmitter.
+  replaying audio or unmuting the simulated band when a radio sound adapter
+  (such as a Digirig) may be connected, the app prompts so playback does not
+  accidentally key a transmitter.
 
 | Light "Ink-on-Paper" theme, tall keying waterfall & selection replay | Custom four-color palette & built-in color picker |
 | :---: | :---: |
@@ -309,19 +314,27 @@ build instructions are in [android/README.md](android/README.md):
 - **Background and PiP**: continues receiving as a foreground service with the
   screen off or locked, and switches to a floating Picture-in-Picture window
   over other apps.
-- **Audio sources**: phone microphone, USB audio adapter, or **System audio**
-  from other apps (Android 10+).
+- **Audio sources**: phone microphone, USB audio adapter, **System audio** from
+  other apps (Android 10+), or **Simulated band** (built-in offline CW band
+  simulator with activity presets and safe live audio monitoring, requiring no
+  microphone permission).
 - **Safe replay routing**: replay audio is routed to headphones or the phone
   speaker and never to a USB audio device, preventing accidental VOX/Digirig
   keying.
 
 ### CLI Reference
 
-#### `receive` — decode CW from files, devices, PipeWire, or stdin
+#### `receive` — decode CW from files, devices, PipeWire, stdin, or simulated band
 
 ```sh
 # Decode a WAV or FLAC recording (see sample/ for included IC-7300 recordings):
 code-smore receive --file sample/straight-key-sample.flac
+
+# Simulate a live amateur CW band offline (omit --sound to decode silently):
+code-smore receive --sim --sound --sim-preset normal
+
+# Run a deterministic 30-second simulated band capture faster than real time:
+code-smore receive --sim --sim-preset quiet --sim-seed 42 --sim-duration 30 --json
 
 # Decode live audio from an ALSA device (Linux):
 code-smore receive --device hw:0,0
@@ -332,6 +345,21 @@ code-smore receive --listen
 # Output decoded text as Morse symbols instead of plain text:
 code-smore receive --file sample/paddle-sample.flac --morse
 ```
+
+**Simulated band (`--sim`)**: synthesizes realistic multi-station amateur CW
+QSOs (callsigns, RST/POTA/contest exchanges, paddle/bug/straight/sideswiper
+fists, QSB fading, VFO drift, and band-shaped noise) with zero external audio
+hardware:
+
+- `--sim-preset <quiet|normal|busy|dx>` (default `normal`): single clean QSO
+  (`quiet`), three spaced QSOs (`normal`), four crowded QSOs (`busy`), or
+  weaker drifting DX (`dx`).
+- `--sim-seed <U64>`: deterministic PRNG seed for reproducible output (omit for
+  a time-derived seed).
+- `--sim-duration <SEC>`: finite duration in seconds; runs faster than real
+  time unless `--sound` is set (omit for a continuous real-time stream).
+- `--sound`: play the live simulated band through your default speaker or
+  headphones while decoding (requires the `audio` feature, enabled by default).
 
 **Reading from stdin**: `--file -` reads an auto-detected RIFF/WAV stream (or
 48 kHz mono `s16le` raw PCM) from stdin and ignores `--stdin-*`. Use `--stdin`

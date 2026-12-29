@@ -15,9 +15,10 @@ const ADAPTER = /usb|digirig|codec|signalink|rigblaster|interface/i
 
 export const DISPLAY = 'display'
 export const FILE = 'file'
+export const SIM = 'sim'
 const END = { tokens: [], guess: '', pitch: null, end: true, signal: false, level: -100, telemetry: {} }
 
-const DEFAULTS = { width: 120, size: 22, guess: false, letters: true, dits: false, view: 'tall', minimized: false, rising: true, zoom: 1, screenOn: true, deaf: true, source: '', output: '', theme: null, mode: 'dark' }
+const DEFAULTS = { width: 120, size: 22, guess: false, letters: true, dits: false, view: 'tall', minimized: false, rising: true, zoom: 1, screenOn: true, deaf: true, source: '', output: '', theme: null, mode: 'dark', simPreset: 'normal', simSound: true }
 
 /** Tightens [from, to] to the selected character slice of a boundary word using keyingOf, with proportional fallback. */
 function trimWordBounds(pcm, pcmFrom, word, { startCol, endCol }, { hz, wpm }, trimStart, trimEnd) {
@@ -181,6 +182,10 @@ export class Session {
   #allowed = new Set()
   #wake = null
   #resume = false
+  #monitor = null
+  #monitorTurn = 0
+  #monitorWarned = false
+  #devices = Promise.resolve()
 
   constructor() {
     try { Object.assign(this.settings, JSON.parse(localStorage.getItem('settings') ?? '{}')) } catch { /* the defaults */ }
@@ -190,14 +195,19 @@ export class Session {
     this.#worker = new Worker(new URL('worker.js', import.meta.url), { type: 'module' })
     this.#worker.onmessage = ({ data }) => this.#on[data.type](data)
     this.#worker.onerror = (e) => { this.#ended(`The decoder does not run in this browser: ${e.message ?? 'it did not load'}`) }
-    this.player.onchange = () => { this.#deafen(); this.onchange() }
-    navigator.mediaDevices?.addEventListener?.('devicechange', () => this.findDevices())
+    this.player.onchange = () => { this.#deafen(); this.#duckMonitor(); this.onchange() }
+    navigator.mediaDevices?.addEventListener?.('devicechange', () => {
+      this.findDevices().then(() => {
+        if (this.live && this.#receiving?.sim && this.settings.simSound) this.#syncSimMonitor({ ask: !this.#monitorWarned })
+      })
+    })
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState !== 'visible') return
       this.#stayAwake()
       this.#receiving?.context?.resume()
+      this.#monitor?.context?.resume?.().catch?.(() => {})
     })
-    this.findDevices()
+    this.#devices = this.findDevices()
     this.library.open(() => this.#say('The history is there when the other tabs with this page are closed or loaded again: they have an older version of it')).catch((e) => this.#say(`The history cannot be kept: ${e.message}`)).finally(() => this.onchange())
   }
 
@@ -207,10 +217,12 @@ export class Session {
     if (name === 'width') this.#tellLock()
     if (name === 'screenOn') this.#stayAwake()
     if (name === 'deaf') this.#deafen()
+    if (name === 'simPreset' && this.live && this.#receiving?.sim) this.#worker.postMessage({ type: 'sim-preset', preset: value })
+    if ((name === 'simSound' || name === 'output') && this.live && this.#receiving?.sim) this.#syncSimMonitor()
     this.onchange()
   }
 
-  #say(text, action = null, act = null) { this.problem = text ? { text, action, act } : null; this.onchange() }
+  #say(text, action = null, act = null) { this.#monitorWarned = false; this.problem = text ? { text, action, act } : null; this.onchange() }
   dismiss() { this.#say(null) }
   /** Something that the user may do. */
   offer(text, action, act) { this.#say(text, action, act) }
@@ -227,12 +239,17 @@ export class Session {
     return !!navigator.mediaDevices?.getDisplayMedia && 'CaptureController' in globalThis
   }
 
-  async findDevices() {
-    const all = await navigator.mediaDevices?.enumerateDevices?.().catch(() => []) ?? []
-    const known = all.filter((d) => d.deviceId && d.deviceId !== 'communications')
-    this.inputs = known.filter((d) => d.kind === 'audioinput')
-    this.outputs = known.filter((d) => d.kind === 'audiooutput')
-    this.onchange()
+  findDevices() {
+    if (!navigator.mediaDevices?.enumerateDevices) return this.#devices = Promise.resolve()
+    const p = (async () => {
+      const all = await navigator.mediaDevices.enumerateDevices().catch(() => []) ?? []
+      const known = all.filter((d) => d.deviceId && d.deviceId !== 'communications')
+      this.inputs = known.filter((d) => d.kind === 'audioinput')
+      this.outputs = known.filter((d) => d.kind === 'audiooutput')
+      this.onchange()
+    })()
+    this.#devices = p
+    return p
   }
 
   /** The caller may start again. */
@@ -247,6 +264,7 @@ export class Session {
 
   async start() {
     if (this.live || this.starting) return
+    if (this.source === SIM) return this.#startSim()
     if (!navigator.mediaDevices) return this.#say('The browser gives the microphone only to pages with https')
     this.dismiss()
     this.starting = true
@@ -404,18 +422,153 @@ export class Session {
     this.#ended(why)
   }
 
+  #simSeed() {
+    if (globalThis.crypto?.getRandomValues) {
+      const buf = new Uint32Array(2)
+      globalThis.crypto.getRandomValues(buf)
+      return { seedLo: buf[0], seedHi: buf[1] }
+    }
+    return { seedLo: (Math.random() * 0x1_0000_0000) >>> 0, seedHi: (Date.now() & 0xffff_ffff) >>> 0 }
+  }
+
+  async #startSim() {
+    this.dismiss()
+    const receiving = this.#begin({ sim: true, hearsPage: false })
+    const { seedLo, seedHi } = this.#simSeed()
+    this.#worker.postMessage({ type: 'start', id: receiving.id, rate: RATE, sim: { preset: this.settings.simPreset, seedLo, seedHi } })
+    await this.#syncSimMonitor()
+  }
+
+  #muteMonitor(m) {
+    m.target = 0
+    const now = m.context.currentTime
+    m.gain.gain.cancelScheduledValues(now)
+    m.gain.gain.setValueAtTime(0, now)
+    for (const node of m.nodes) {
+      try { node.stop() } catch { /* already ended */ }
+    }
+    m.nodes.clear()
+    m.nextTime = 0
+  }
+
+  async #syncSimMonitor({ ask = true } = {}) {
+    const turn = ++this.#monitorTurn
+    if (!this.live || !this.#receiving?.sim) {
+      this.#closeMonitor()
+      return
+    }
+    if (!this.settings.simSound) {
+      this.#worker.postMessage({ type: 'sim-sound', on: false })
+      this.#closeMonitor()
+      if (this.#monitorWarned) this.dismiss()
+      return
+    }
+    // Keep monitor muted and stop chunk transfer until devices and sink routing are verified.
+    this.#worker.postMessage({ type: 'sim-sound', on: false })
+    if (this.#monitor) {
+      this.#monitor.ready = false
+      this.#muteMonitor(this.#monitor)
+    }
+    await this.#devices
+    if (turn !== this.#monitorTurn || !this.live || !this.#receiving?.sim || !this.settings.simSound) return
+
+    const { sink, name, risk } = this.#output()
+    if (risk && !this.#allowed.has(name)) {
+      this.#worker.postMessage({ type: 'sim-sound', on: false })
+      this.#closeMonitor()
+      if (ask) {
+        this.#say(
+          `Simulated band audio muted: ${risk}. If that is an adapter to a radio, playing would key it.${Player.canChoose ? ' Another output can be chosen in the settings.' : ''}`,
+          'Play anyway',
+          () => { this.#allowed.add(name); this.dismiss(); this.#syncSimMonitor() },
+        )
+        this.#monitorWarned = true
+      }
+      return
+    }
+    if (this.#monitorWarned) this.dismiss()
+    if (typeof AudioContext === 'undefined') return
+    let m = this.#monitor
+    if (!m) {
+      const context = new AudioContext({ latencyHint: 'playback' })
+      const gain = context.createGain()
+      const now = context.currentTime
+      gain.gain.setValueAtTime(0, now)
+      gain.connect(context.destination)
+      m = { context, gain, nextTime: 0, nodes: new Set(), target: 0, ready: false }
+      this.#monitor = m
+    }
+    if (Player.canChoose && typeof m.context.setSinkId === 'function' && m.context.sinkId !== sink) {
+      m.ready = false
+      this.#muteMonitor(m)
+      this.#worker.postMessage({ type: 'sim-sound', on: false })
+      try {
+        await m.context.setSinkId(sink)
+      } catch (e) {
+        if (turn !== this.#monitorTurn) return
+        this.#closeMonitor()
+        this.#worker.postMessage({ type: 'sim-sound', on: false })
+        this.#say(`Could not play simulated band: ${e.message}`)
+        return
+      }
+      if (turn !== this.#monitorTurn || !this.live || !this.#receiving?.sim || !this.settings.simSound) return
+    }
+    m.ready = true
+    m.context.resume?.().catch?.(() => {})
+    this.#duckMonitor()
+    this.#worker.postMessage({ type: 'sim-sound', on: true })
+  }
+
+  #duckMonitor() {
+    const m = this.#monitor
+    if (!m) return
+    const want = m.ready && this.settings.simSound && !this.player.playing ? 1 : 0
+    if (m.target === want) return
+    m.target = want
+    const now = m.context.currentTime
+    m.gain.gain.cancelScheduledValues(now)
+    m.gain.gain.setValueAtTime(m.gain.gain.value, now)
+    m.gain.gain.linearRampToValueAtTime(want, now + 0.005)
+  }
+
+  #closeMonitor() {
+    this.#monitorTurn++
+    const m = this.#monitor
+    this.#monitor = null
+    if (!m) return
+    const shutdown = () => {
+      for (const node of m.nodes) {
+        try { node.stop() } catch { /* already ended */ }
+      }
+      m.nodes.clear()
+      m.context.close?.().catch?.(() => {})
+    }
+    if (m.nodes.size > 0 && m.gain?.gain?.linearRampToValueAtTime) {
+      const now = m.context.currentTime
+      m.gain.gain.cancelScheduledValues(now)
+      m.gain.gain.setValueAtTime(m.gain.gain.value, now)
+      m.gain.gain.linearRampToValueAtTime(0, now + 0.005)
+      const timer = setTimeout(shutdown, 15)
+      timer.unref?.()
+    } else {
+      shutdown()
+    }
+  }
+
   #ended(why) {
     const was = this.#receiving
     this.#receiving = null
     if (this.opening?.id != null) this.opening = null
     was?.stream?.getTracks().forEach((t) => t.stop())
     was?.context?.close()
+    this.#closeMonitor()
     this.live = false
     this.signal = false
     this.level = -100
     this.progress = null
     this.#stayAwake()
     if (why) this.#say(why)
+    else if (this.#monitorWarned) this.dismiss()
     this.onchange()
   }
 
@@ -471,6 +624,29 @@ export class Session {
       if (this.#receiving?.id === id) this.#ended(why)
     },
     sound: ({ ask, pcm, from }) => { this.#asks.get(ask)(pcm && { pcm, from }); this.#asks.delete(ask) },
+    'sim-audio': ({ id, samples, rate }) => {
+      const m = this.#monitor
+      if (this.#receiving?.id !== id || !m || !m.ready || !this.settings.simSound || !samples?.length) return
+      const { context, gain, nodes } = m
+      if (context.state === 'suspended') {
+        context.resume?.().catch?.(() => {})
+        return
+      }
+      const buffer = context.createBuffer(1, samples.length, rate)
+      buffer.getChannelData(0).set(samples)
+      const now = context.currentTime
+      let startAt = m.nextTime
+      if (startAt === 0) startAt = now + 0.12
+      else if (startAt < now) startAt = now + 0.05
+      else if (startAt > now + 0.5) startAt = now + 0.12
+      const node = context.createBufferSource()
+      node.buffer = buffer
+      node.connect(gain)
+      nodes.add(node)
+      node.onended = () => { nodes.delete(node) }
+      node.start(startAt)
+      m.nextTime = startAt + samples.length / rate
+    },
   }
 
   #take(id, offset, copy) {

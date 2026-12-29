@@ -57,15 +57,21 @@ The sound comes from:
   Chromium browsers on a computer. Turn on "Also share audio" when it asks.
 - **a recording**: choose or drop a file. It is decoded faster than real time, and can be played at once: drag the bar below
   it, or its waveform, to go anywhere in it. Until it is all read, the button at the top cancels it, and nothing of it stays but bookmarks. The word that is heard is marked in the copy, and a tap on a word plays it there.
+- **Simulated band**: a built-in, offline CW band simulator running right in WebAssembly — no radio, microphone, or HTTPS
+  required. Choose an activity preset (**Quiet QSO**, **Active band**, **Busy / QRM**, or **Weak DX**) beside the source
+  selector to switch band conditions live with a smooth crossfade, and toggle the speaker button to hear or mute the live
+  audio. Waterfall pitch locking, two-lane copy, tap-to-replay, bookmarks, and saved transcripts all work identically to
+  live radio capture.
 
 ## Before you replay with a radio connected
 
 An adapter such as a Digirig keys the radio when sound is played to it. The Android
-app never plays to one, but a web page cannot promise that. It asks first when the
-output looks like an adapter, by its name or because it is also the source, and when an
-adapter is plugged in and the browser does not tell where the sound goes. In Chromium
-browsers the output for replays can be chosen in the settings. Other pages and programs
-are not its to stop: do not leave the adapter as the computer's usual output.
+app never plays to one, but a web page cannot promise that. It asks first — for both
+replays and **Simulated band** live audio — when the output looks like an adapter, by its
+name or because it is also the source, and when an adapter is plugged in and the browser
+does not tell where the sound goes. While muted by that safety check, Simulated band still
+decodes silently. In Chromium browsers the output can be chosen in the settings. Other pages
+and programs are not its to stop: do not leave the adapter as the computer's usual output.
 
 With a microphone as the source, the decoder is deaf while a replay plays, so as not to
 copy it again. Turn this off in the settings if you listen with headphones.

@@ -3,7 +3,7 @@ import { COLUMNS, HIGH, LOW } from './decoder.js'
 import { Picker } from './picker.js'
 import { Player, waveformOf } from './player.js'
 import { wav } from './recording.js'
-import { DISPLAY, FILE, Session } from './session.js'
+import { DISPLAY, FILE, Session, SIM } from './session.js'
 import { adaptTheme, isTheme, normalizeTheme, random, scheme, USUAL_DARK, USUAL_LIGHT } from './theme.js'
 import { certain, expandTokenSpan, guessGoesOn, isCall, textOf } from './transcript.js'
 import { HEIGHT, KEPT, ROW } from './waterfall.js'
@@ -12,6 +12,7 @@ const $ = (id) => document.getElementById(id)
 const LINES = {
   mic: 'M12,3a3,3 0,0 1,3 3v5a3,3 0,0 1,-6 0v-5a3,3 0,0 1,3 -3zM5.5,11a6.5,6.5 0,0 0,13 0M12,17.5V21M9,21h6',
   speaker: 'M4,9.5v5h3.5l5,4.5V5l-5,4.5zM16,9a4.2,4.2 0,0 1,0 6M18.6,6.4a8,8 0,0 1,0 11.2',
+  muted: 'M4,9.5v5h3.5l5,4.5V5l-5,4.5zM16,9.5l5,5M21,9.5l-5,5',
   copy: 'M9,3h10a2,2 0,0 1,2 2v10a2,2 0,0 1,-2 2h-10a2,2 0,0 1,-2 -2v-10a2,2 0,0 1,2 -2zM7,7H5a2,2 0,0 0,-2 2v10a2,2 0,0 0,2 2h10a2,2 0,0 0,2 -2v-2',
   bookmark: 'M6,3h12v18l-6,-5l-6,5z',
   transcript: 'M6,3h8l5,5v13h-13zM14,3v5h5M9,12h7M9,16h7',
@@ -88,6 +89,8 @@ $('source').onchange = () => {
   session.choose(source)
   if (again) session.start()
 }
+$('sim-preset').onchange = () => session.set('simPreset', $('sim-preset').value)
+$('sim-sound').onclick = () => session.set('simSound', !session.settings.simSound)
 $('file').onchange = () => {
   const [file] = $('file').files
   $('file').value = ''
@@ -102,16 +105,31 @@ addEventListener('drop', (e) => {
 })
 
 function drawSource() {
+  const special = [DISPLAY, FILE, SIM].includes(session.source)
   const names = session.inputs.map((d, i) => [d.deviceId, d.label || `Microphone ${i + 1}`])
   // without permission yet, they have no names
-  if (!names.length) names.push([[DISPLAY, FILE].includes(session.source) ? '' : session.source, 'Microphone'])
+  if (!names.length) names.push([special ? '' : session.source, 'Microphone'])
   // one that is not plugged in now
-  else if (![DISPLAY, FILE].includes(session.source) && !names.some(([id]) => id === session.source)) names.unshift([session.source, session.source ? 'Not plugged in' : 'Usual microphone'])
+  else if (!special && !names.some(([id]) => id === session.source)) names.unshift([session.source, session.source ? 'Not plugged in' : 'Usual microphone'])
   if (Session.canDisplay) names.push([DISPLAY, 'Sound of a tab or the system'])
   names.push([FILE, 'A recording…'])
+  names.push([SIM, 'Simulated band'])
   put($('source'), JSON.stringify(names), (e) => e.replaceChildren(...names.map(([value, text]) => el('option', { value, textContent: text }))))
   $('source').value = session.source
-  setIcon($('source-icon'), { [DISPLAY]: 'speaker', [FILE]: 'file' }[session.source] ?? 'mic')
+  setIcon($('source-icon'), { [DISPLAY]: 'speaker', [FILE]: 'file', [SIM]: 'receive' }[session.source] ?? 'mic')
+  const sim = session.source === SIM
+  $('sim-preset').hidden = !sim
+  $('sim-sound').hidden = !sim
+  if (sim) {
+    $('sim-preset').value = session.settings.simPreset
+    const sound = !!session.settings.simSound
+    const label = sound ? 'Mute the simulated band' : 'Hear the simulated band'
+    $('sim-sound').setAttribute('aria-pressed', sound)
+    $('sim-sound').classList.toggle('muted', !sound)
+    $('sim-sound').setAttribute('aria-label', label)
+    $('sim-sound').title = label
+    setIcon($('sim-sound'), sound ? 'speaker' : 'muted')
+  }
   put($('toggle'), `${session.live}${session.starting}${!!session.opening}`, (e) => {
     const { opening } = session
     e.classList.toggle('on', session.live && !opening)
@@ -579,7 +597,8 @@ function drawCopy() {
     : session.live ? (display && session.level < -95 ? 'No sound yet. Play something there.' : 'Listening…')
       : display ? 'Copy what another tab plays, such as a web receiver, or the whole computer. The browser asks what to share: turn on “Also share audio”. Only the sound is used.'
         : session.source === FILE ? 'Choose a recording of morse code, or drop one here.'
-          : 'Hold the device near a radio, or plug in a sound adapter. Or drop a recording here.')
+          : session.source === SIM ? 'Press START to simulate a live CW band on your device.'
+            : 'Hold the device near a radio, or plug in a sound adapter. Or drop a recording here.')
   $('begin').textContent = session.source === FILE ? 'Choose a recording' : 'Start receiving'
   $('clear').hidden = !last
   $('clear').disabled = !!session.opening
