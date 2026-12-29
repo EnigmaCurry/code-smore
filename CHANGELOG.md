@@ -7,6 +7,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-29
+
+### Added
+
+- Web app: selectable log words across live copy, History, opened recordings
+  and saved transcripts (by drag, multi-click / Shift+click or keyboard), with
+  a floating Copy / Play popover to copy the selected text or play just that
+  audio slice.
+- Web app: offline release zip (`code-smore-v<version>-web.zip`, built with
+  `just web-zip`), bundling the static site with `serve.mjs` and `serve.py`
+  localhost servers and `start.sh` / `start.bat` launchers that open the
+  browser; opening the page over `file://` explains how to start it.
+- Web app: four-color dark and light themes (`Surface`, `Copy`, `Callsigns`,
+  `2nd station`) with a Dark/Light toggle, ink-on-paper waterfall rendering on
+  a light page, mode-aware random color harmony, and migration of prior
+  two-color selections.
+- Web app: save the whole live transcript with its audio to History to read,
+  play in full or word by word, copy, and export as a WAV file; each
+  transmission now has its own bookmark button in place.
+- Web app: peak-normalized amplitude waveform view in the bottom player clip
+  (now the default), with a `Show decoded player clips (dits and dahs)`
+  setting to show dits and dahs instead.
+- Web app: cancel opening and decoding a recording while in progress,
+  restoring the previous state while keeping any bookmarks made so far.
+
+### Changed
+
+- Web app: clicking a word in an opened recording or saved transcript slices a
+  standalone single-word clip while keeping the replay waterfall aligned to
+  where that word sits in the recording.
+- Web app: the waterfall always shows unfinalized letters; the unfinalized
+  letters setting now applies only to live copy and defaults to off.
+- Web app: a minimized waterfall comes back via a compact view-icon button
+  beside the sound source (icon-only on narrow screens, with focus preserved)
+  rather than a separate bar below it.
+- Updated `Cargo.toml` and `flake.nix` metadata for crates.io (`description`,
+  `keywords`, `categories`, and `exclude` adding `android/` and `receiver/`).
+
+### Fixed
+
+- Web app: the replay waterfall now tracks what is currently playing anywhere
+  in an opened recording instead of staying at the end of the recording.
+- Web app: `serve.mjs` now stays within its served directory and chooses a
+  free port when 8080 is taken.
+
+### Full Changelog
+
+https://github.com/EnigmaCurry/code-smore/compare/v0.3.0...v0.3.1
+
 ## [0.3.0] - 2026-12-29
 
 ### Added
