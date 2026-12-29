@@ -33,6 +33,7 @@
     </div>
     <button id="no-waterfall" title="Show the waterfall" hidden>Waterfall disabled<span data-icon="restore"></span></button>
     <div id="scale" aria-hidden="true"></div>
+    <div id="fall">
     <div id="waterfall" tabindex="0" role="slider" aria-label="Pitch to lock on to" aria-valuemin="300" aria-valuemax="1200">
       <canvas id="picture"></canvas>
       <canvas id="letters" aria-hidden="true"></canvas>
@@ -41,6 +42,8 @@
       <button id="unlock" tabindex="-1" hidden></button>
     </div>
     <div class="corner"><button class="view"></button><button class="view minimize" data-icon="minimize" aria-label="Minimize the waterfall" title="Minimize the waterfall"></button></div>
+    <div id="heighten" class="handle" tabindex="0" role="separator" aria-orientation="horizontal" aria-label="Height of the waterfall" aria-valuemin="100" aria-valuemax="200" title="Drag to make the waterfall taller, double-click for its usual size"></div>
+    </div>
     <dl id="telemetry">
       <div><dt>Speed</dt><dd id="wpm"></dd></div><div><dt>SNR</dt><dd id="snr"></dd></div>
       <div><dt>RST</dt><dd id="rst"></dd></div><div><dt>Conf</dt><dd id="confidence"></dd></div>
@@ -60,7 +63,7 @@
   <aside id="tall" aria-label="The signal that is copied" hidden>
     <div class="bar"><button id="pitch"></button><button class="view"></button><button class="view minimize" data-icon="minimize" aria-label="Minimize the waterfall" title="Minimize the waterfall"></button></div>
     <canvas id="keying" aria-hidden="true"></canvas>
-    <div id="widen" tabindex="0" role="separator" aria-orientation="vertical" aria-label="Zoom of the waterfall" aria-valuemin="100" aria-valuemax="200" title="Drag to zoom the waterfall, double-click for its usual size"></div>
+    <div id="widen" class="handle" tabindex="0" role="separator" aria-orientation="vertical" aria-label="Zoom of the waterfall" aria-valuemin="100" aria-valuemax="200" title="Drag to zoom the waterfall, double-click for its usual size"></div>
   </aside>
   <section id="history" aria-label="History">
     <div class="bar">

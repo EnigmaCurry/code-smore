@@ -59,9 +59,10 @@ header, .bar, .row { display: flex; align-items: center; gap: 6px; padding: 4px 
 #scale span:nth-child(10) { transform: translateX(calc(-100% - 3px)); }
 #scale i { position: absolute; bottom: 0; width: 1px; height: 7px; background: var(--text); }
 #scale b { position: absolute; bottom: 0; margin-left: -6px; border: 6px solid transparent; border-top: 10px solid var(--mark); border-bottom: 0; }
-:root { --fall: 150px; }
-#waterfall { position: relative; height: var(--fall); flex: none; cursor: crosshair; touch-action: manipulation; border-bottom: 1px solid var(--line); overflow: hidden; }
-@media (min-width: 1000px) and (min-height: 800px) { :root { --fall: 220px; } }
+/* as tall as its zoom, if that leaves enough for the copy: it gives way before #transcript does, down to its usual height */
+#fall { --base: 150px; position: relative; flex: 0 1000 calc(var(--base) * var(--zoom, 1)); min-height: var(--base); }
+#waterfall { position: relative; height: 100%; cursor: crosshair; touch-action: manipulation; border-bottom: 1px solid var(--line); overflow: hidden; }
+@media (min-width: 1000px) and (min-height: 800px) { #fall { --base: 220px; } }
 #picture { width: 100%; height: 100%; display: block; }
 #letters { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 #hint { position: absolute; left: 8px; bottom: 4px; font-size: 12px; color: rgb(255 255 255 / .75); pointer-events: none; }
@@ -71,14 +72,12 @@ header, .bar, .row { display: flex; align-items: center; gap: 6px; padding: 4px 
 .view { width: 32px; height: 28px; display: grid; place-items: center; border-radius: 6px; color: var(--dim); flex: none; }
 .view:hover { color: var(--text); background: rgb(255 255 255 / .1); }
 .view svg { width: 20px; height: 20px; }
-/* over the corner of the waterfall, which is right before it */
-.corner { position: relative; height: 0; }
 .corner .view { position: absolute; right: 42px; bottom: 7px; background: color-mix(in srgb, var(--back) 75%, transparent); }
 .corner .minimize { right: 6px; }
 /* what lies over the waterfall is kept off the newest */
 .rising #picture { transform: scaleY(-1); }
 .rising #hint { bottom: auto; top: 4px; }
-.rising .corner .view { bottom: calc(var(--fall) - 35px); }
+.rising .corner .view { bottom: auto; top: 7px; }
 #no-waterfall { display: flex; align-items: center; justify-content: space-between; flex: none; padding: 4px 12px 4px 14px; border-bottom: 1px solid var(--line); color: var(--dim); font-size: 13px; }
 #no-waterfall:hover { color: var(--text); background: rgb(255 255 255 / .07); }
 #no-waterfall svg { width: 20px; height: 20px; }
@@ -90,9 +89,13 @@ header, .bar, .row { display: flex; align-items: center; gap: 6px; padding: 4px 
   body[data-view=tall] #receive { flex: 0 1 calc((100% - 176px) * .63); }
   body[data-view=tall] #history { min-width: 290px; }
 }
-#widen { position: absolute; top: 0; bottom: 0; left: -6px; width: 12px; z-index: 1; cursor: ew-resize; touch-action: none; }
-#widen::after { content: ''; position: absolute; top: calc(50% - 18px); left: 4px; width: 4px; height: 36px; border-radius: 2px; background: var(--dim); opacity: .6; }
-#widen:hover::after, #widen.on::after { background: var(--call); opacity: 1; }
+.handle { position: absolute; z-index: 1; touch-action: none; }
+.handle::after { content: ''; position: absolute; border-radius: 2px; background: var(--dim); opacity: .6; }
+#widen { top: 0; bottom: 0; left: -6px; width: 12px; cursor: ew-resize; }
+#widen::after { top: calc(50% - 18px); left: 4px; width: 4px; height: 36px; }
+#heighten { left: 0; right: 0; bottom: -6px; height: 12px; cursor: ns-resize; }
+#heighten::after { left: calc(50% - 18px); top: 4px; width: 36px; height: 4px; }
+.handle:hover::after, .handle.on::after { background: var(--call); opacity: 1; }
 @media (min-width: 1000px) { #widen { left: auto; right: -6px; } }
 #history { container-type: inline-size; }
 @container (max-width: 340px) {
@@ -134,7 +137,7 @@ dd { font: 18px var(--mono); white-space: nowrap; }
 #telemetry.quiet dd { color: var(--dim); }
 
 #transcript, #past { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
-#transcript { padding: 8px 14px; }
+#transcript { padding: 8px 14px; flex-basis: 130px; }
 #empty { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; text-align: center; color: var(--dim); padding: 0 10px; }
 #advice { max-width: 34em; }
 .message { margin-bottom: 10px; color: var(--copy); }

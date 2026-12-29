@@ -14,7 +14,8 @@ It does what the [Android app](../android/README.md) does:
   its past. One button in its corner changes it for the wide one and back, the other minimizes it. The tall one has each
   dit and dah as long as it was keyed: gray when just heard, and in color when it is of a letter. Those that stay gray
   were not copied. Tap a letter to hear its word. Drag its side to zoom in, up to twice as wide and as fast;
-  double-click there for the usual size.
+  double-click there for the usual size. The bottom of the wide one is dragged the same way, up to twice as tall, as long
+  as there is room for the copy.
 - **Either way up**: the newest is at the bottom, so that words read downwards; a setting puts it on top.
 - **Live telemetry**: speed, SNR, estimated RST and the decoder's confidence.
 - **Live copy**: callsigns in a color of their own.

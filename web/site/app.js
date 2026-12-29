@@ -196,7 +196,7 @@ function drawView() {
   const { settings } = session
   if (!OTHER[settings.view]) settings.view = 'tall'
   const view = settings.minimized ? 'off' : settings.view
-  $('scale').hidden = $('waterfall').hidden = document.querySelector('.corner').hidden = view !== 'wide'
+  $('scale').hidden = $('fall').hidden = view !== 'wide'
   $('tall').hidden = view !== 'tall'
   document.body.dataset.view = view
   document.body.classList.toggle('rising', settings.rising)
@@ -208,6 +208,7 @@ function drawView() {
 }
 
 function drawWaterfall() {
+  zoomWide()
   new Uint32Array(image.data.buffer).set(session.waterfall.pixels)
   paint.putImageData(image, 0, 0)
   drawLetters()
@@ -293,44 +294,57 @@ $('keying').onclick = (e) => {
   if (at && Math.abs(at.y - e.offsetY) < 20) session.replayWord(at.word)
 }
 
-/** As wide as it may be is up to the page: what it is then is the zoom. */
-const usualWidth = () => parseFloat(getComputedStyle($('tall')).getPropertyValue('--base'))
-const zoomOf = () => Math.max(1, Math.min(2, $('tall').offsetWidth / usualWidth()))
-function setZoom(zoom, keep = true) {
-  session.settings.zoom = Math.max(1, Math.min(2, zoom))
-  $('tall').style.setProperty('--zoom', session.settings.zoom)
-  if (keep) session.set('zoom', zoomOf()); else changed()
-}
-$('widen').onpointerdown = (e) => {
-  if (e.button) return
-  e.preventDefault()
-  const handle = $('widen')
-  const [from, was, usual] = [e.clientX, $('tall').offsetWidth, usualWidth()]
-  // on a narrow page it is at the right edge, and its left side is dragged
-  const way = matchMedia('(min-width: 1000px)').matches ? 1 : -1
-  let moved = false
-  handle.setPointerCapture(e.pointerId)
-  handle.classList.add('on')
-  handle.onpointermove = (m) => { moved = true; setZoom((was + way * (m.clientX - from)) / usual, false) }
-  handle.onlostpointercapture = () => {
-    handle.onpointermove = handle.onlostpointercapture = null
-    handle.classList.remove('on')
-    if (moved) setZoom(session.settings.zoom)
+/**
+ * A handle at the side of a waterfall, to drag it up to twice its usual size, which is its --base. How large it may be is
+ * up to the page: what it is then is the zoom, kept as this setting. way: 1 if it grows to the right or down, else -1.
+ * Gives what draws it, which returns the zoom.
+ */
+function zoomable(element, handle, setting, vertical, way = () => 1) {
+  const usual = () => parseFloat(getComputedStyle(element).getPropertyValue('--base'))
+  const size = () => vertical ? element.offsetHeight : element.offsetWidth
+  const at = (e) => vertical ? e.clientY : e.clientX
+  const zoomOf = () => Math.max(1, Math.min(2, size() / usual()))
+  function setZoom(zoom, keep = true) {
+    session.settings[setting] = Math.max(1, Math.min(2, zoom))
+    element.style.setProperty('--zoom', session.settings[setting])
+    if (keep) session.set(setting, zoomOf()); else changed()
+  }
+  handle.onpointerdown = (e) => {
+    if (e.button) return
+    e.preventDefault()
+    const [from, was, base, toward] = [at(e), size(), usual(), way()]
+    let moved = false
+    handle.setPointerCapture(e.pointerId)
+    handle.classList.add('on')
+    handle.onpointermove = (m) => { moved = true; setZoom((was + toward * (at(m) - from)) / base, false) }
+    handle.onlostpointercapture = () => {
+      handle.onpointermove = handle.onlostpointercapture = null
+      handle.classList.remove('on')
+      if (moved) setZoom(session.settings[setting])
+    }
+  }
+  handle.ondblclick = () => setZoom(1)
+  handle.onkeydown = (e) => {
+    const [less, more] = vertical ? ['ArrowUp', 'ArrowDown'] : ['ArrowLeft', 'ArrowRight']
+    const zoom = { [less]: zoomOf() - 0.1, [more]: zoomOf() + 0.1, Home: 1, End: 2 }[e.key]
+    if (zoom == null) return
+    setZoom(zoom)
+    e.preventDefault()
+  }
+  return () => {
+    element.style.setProperty('--zoom', session.settings[setting])
+    const zoom = zoomOf()
+    handle.setAttribute('aria-valuenow', Math.round(zoom * 100))
+    return zoom
   }
 }
-$('widen').ondblclick = () => setZoom(1)
-$('widen').onkeydown = (e) => {
-  const zoom = { ArrowLeft: zoomOf() - 0.1, ArrowRight: zoomOf() + 0.1, Home: 1, End: 2 }[e.key]
-  if (zoom == null) return
-  setZoom(zoom)
-  e.preventDefault()
-}
+// on a narrow page the tall one is at the right edge, and its left side is dragged
+const zoomTall = zoomable($('tall'), $('widen'), 'zoom', false, () => matchMedia('(min-width: 1000px)').matches ? 1 : -1)
+const zoomWide = zoomable($('fall'), $('heighten'), 'zoomWide', true)
 
 function drawTall() {
   const { waterfall, lock, settings } = session
-  $('tall').style.setProperty('--zoom', settings.zoom)
-  const zoom = zoomOf()
-  $('widen').setAttribute('aria-valuenow', Math.round(zoom * 100))
+  const zoom = zoomTall()
   const hz = heardHz()
   $('pitch').disabled = hz == null
   $('pitch').classList.toggle('on', lock != null)
