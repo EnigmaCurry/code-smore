@@ -9,7 +9,7 @@ It does what the [Android app](../android/README.md) does:
 - **Waterfall**: 300 to 1200 Hz. In the wide one, tap a signal to lock the
   decoder on to it, tap it again to let go; or use the arrow keys and Escape.
 - **Letters on the waterfall**: each character is written beside its signal, with a line
-  along its keying, a few seconds after it was heard, when it is final. A setting hides them.
+  along its keying. A setting hides them.
 - **Tall or wide**: at first the waterfall is a tall one beside the copy, with only the signal that is copied and more of
   its past. One button in its corner changes it for the wide one and back, the other minimizes it. The tall one has each
   dit and dah as long as it was keyed: gray when just heard, and in color when it is of a letter. Those that stay gray
@@ -17,9 +17,9 @@ It does what the [Android app](../android/README.md) does:
   double-click there for the usual size.
 - **Either way up**: the newest is at the bottom, so that words read downwards; a setting puts it on top.
 - **Live telemetry**: speed, SNR, estimated RST and the decoder's confidence.
-- **Live copy**: callsigns in cyan. Only what is final is shown, a few seconds after it was heard.
-- **Unfinalized letters**: a setting shows them too, here and on the waterfall, about a second after they were
-  heard: dim, because they may still change.
+- **Live copy**: callsigns in cyan.
+- **Unfinalized letters**: here and on the waterfall, a character is dim about a second after it was heard, because it
+  may still change, and bright a few seconds later, when it is final. A setting hides those that are dim.
 - **Two lanes**: two stations that take turns at different pitches, told apart.
 - **Touch to replay**: tap a word to hear it as it was received. The last hour of
   sound is there while the page is open.
