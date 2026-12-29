@@ -1,9 +1,9 @@
 // So that it also works without a network: what is new comes from the site, and else from here.
 const FILES = ['./', 'app.js', 'capture.js', 'code_smore.wasm', 'decoder.js', 'icon.svg', 'keying.js', 'library.js', 'manifest.webmanifest', 'picker.js', 'player.js',
-  'recording.js', 'session.js', 'style.css', 'theme.js', 'transcript.js', 'waterfall.js', 'worker.js']
+  'recording.js', 'replay.js', 'session.js', 'style.css', 'theme.js', 'transcript.js', 'waterfall.js', 'worker.js']
 const CACHE = 'code-smore'
 // web.yml writes the commit here and in index.html. With another one this file is another, which is how a page that is open learns of it
-const VERSION = '6efbe253a9833769239ae7d33a3920b84c2a8f92'
+const VERSION = 'e4e48c5d8d6c77841084b4657e9987b5fdcaf235'
 // the web server lets browsers keep files for a while without asking: always ask whether they are still the same
 const ASK = { cache: 'no-cache' }
 

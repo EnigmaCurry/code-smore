@@ -47,6 +47,23 @@ export class Recording {
   }
 }
 
+/** Samples from -1 to 1, as the recording has them. */
+export const toPcm = (samples) => Int16Array.from(samples, (v) => Math.max(-32768, Math.min(32767, Math.round(v * 32768))))
+
+/**
+ * Of two pieces of one recording, {pcm, from}, the later one with what the earlier one has before it; null if some is
+ * missing between them. from: when it begins, in seconds.
+ */
+export function joined(earlier, later) {
+  const before = Math.round((later.from - earlier.from) * RATE)
+  if (before <= 0) return later
+  if (before > earlier.pcm.length) return null
+  const pcm = new Int16Array(before + later.pcm.length)
+  pcm.set(earlier.pcm.subarray(0, before))
+  pcm.set(later.pcm, before)
+  return { pcm, from: earlier.from }
+}
+
 /** From the rate of the sound card to RATE, where the browser does not do it: a windowed sinc, piece by piece. */
 export class Resampler {
   #ratio; #half; #table; #buf; #pos

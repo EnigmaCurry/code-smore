@@ -1,25 +1,36 @@
 // What was received before, newest first: the text of the last `keep` messages, and all bookmarked ones with
-// their sound. In the browser's database (IndexedDB), on this device only.
+// their sound; and the transcripts that were saved, with theirs. In the browser's database (IndexedDB), on this device only.
 
 const done = (request) => new Promise((yes, no) => {
   request.onsuccess = () => yes(request.result)
   request.onerror = () => no(request.error)
 })
 
+/** Where the sound of a transcript is, among those of the messages. */
+const soundKey = (id) => `transcript ${id}`
+
 export class Library {
   /** A bookmarked one has {audio: true, audioFrom}: where on the clock of its words its sound begins. */
   messages = []
+  /** Newest first: {id, messages, audioFrom, seconds}, with the messages as they were on the screen. */
+  transcripts = []
   #db
 
   constructor(keep = 500) { this.keep = keep }
 
-  async open() {
-    const request = indexedDB.open('code-smore', 1)
-    request.onupgradeneeded = () => {
-      request.result.createObjectStore('messages', { keyPath: 'id' })
-      request.result.createObjectStore('sounds')
+  /** blocked: called if another tab has an older version of the page open, which has to be closed first. */
+  async open(blocked = () => {}) {
+    const request = indexedDB.open('code-smore', 2)
+    request.onblocked = blocked
+    request.onupgradeneeded = ({ oldVersion }) => {
+      if (oldVersion < 1) {
+        request.result.createObjectStore('messages', { keyPath: 'id' })
+        request.result.createObjectStore('sounds')
+      }
+      request.result.createObjectStore('transcripts', { keyPath: 'id' })
     }
     this.#db = await done(request)
+    this.transcripts = (await done(this.#db.transaction('transcripts').objectStore('transcripts').getAll())).reverse()
     const before = await done(this.#db.transaction('messages').objectStore('messages').getAll())
     // some may have been added while it was read
     this.messages = [...this.messages, ...before.filter((m) => !this.get(m.id))].sort((a, b) => b.id - a.id)
@@ -28,8 +39,8 @@ export class Library {
 
   async #write(what) {
     if (!this.#db) return               // not open yet, or not to be had: then for as long as the page is open
-    const t = this.#db.transaction(['messages', 'sounds'], 'readwrite')
-    what(t.objectStore('messages'), t.objectStore('sounds'))
+    const t = this.#db.transaction(['messages', 'sounds', 'transcripts'], 'readwrite')
+    what(t.objectStore('messages'), t.objectStore('sounds'), t.objectStore('transcripts'))
     await new Promise((yes, no) => { t.oncomplete = yes; t.onabort = () => no(t.error) })
   }
 
@@ -71,10 +82,29 @@ export class Library {
   }
 
   /** Deletes these, and their sound. */
-  deleteAll(ids) {
+  deleteAll(ids, transcriptIds = []) {
     const gone = new Set(ids)
+    const goneToo = new Set(transcriptIds)
     this.messages = this.messages.filter((m) => !gone.has(m.id))
-    return this.#write((messages, sounds) => { for (const id of gone) { messages.delete(id); sounds.delete(id) } })
+    this.transcripts = this.transcripts.filter((t) => !goneToo.has(t.id))
+    return this.#write((messages, sounds, transcripts) => {
+      for (const id of gone) { messages.delete(id); sounds.delete(id) }
+      for (const id of goneToo) { transcripts.delete(id); sounds.delete(soundKey(id)) }
+    })
+  }
+
+  /** In the place of one with the same id. */
+  async saveTranscript(transcript, pcm) {
+    if (!this.#db) throw new Error('this browser does not let the page keep anything')
+    navigator.storage?.persist?.()
+    await this.#write((_, sounds, transcripts) => { transcripts.put(transcript); sounds.put(pcm, soundKey(transcript.id)) })
+    this.transcripts = [transcript, ...this.transcripts.filter((t) => t.id !== transcript.id)].sort((a, b) => b.id - a.id)
+  }
+
+  /** All of the sound of a transcript, or null. */
+  async transcriptSound(id) {
+    if (!this.#db) return null
+    return await done(this.#db.transaction('sounds').objectStore('sounds').get(soundKey(id))) ?? null
   }
 
   /** All of its own sound, or null. */

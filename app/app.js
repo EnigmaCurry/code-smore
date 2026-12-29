@@ -14,6 +14,7 @@ const LINES = {
   speaker: 'M4,9.5v5h3.5l5,4.5V5l-5,4.5zM16,9a4.2,4.2 0,0 1,0 6M18.6,6.4a8,8 0,0 1,0 11.2',
   copy: 'M9,3h10a2,2 0,0 1,2 2v10a2,2 0,0 1,-2 2h-10a2,2 0,0 1,-2 -2v-10a2,2 0,0 1,2 -2zM7,7H5a2,2 0,0 0,-2 2v10a2,2 0,0 0,2 2h10a2,2 0,0 0,2 -2v-2',
   bookmark: 'M6,3h12v18l-6,-5l-6,5z',
+  transcript: 'M6,3h8l5,5v13h-13zM14,3v5h5M9,12h7M9,16h7',
   close: 'M6,6L18,18M18,6L6,18',
   clock: 'M12,3a9,9 0,1 1,-0.01 0zM12,7v5l3.5,2',
   delete: 'M4,7h16M9,7V4h6v3M6,7l1,14h10l1,-14M10,11v6M14,11v6',
@@ -73,7 +74,7 @@ const place = (hz) => `${(hz - LOW) / (HIGH - LOW) * 100}%`
 // -- receiving --
 
 function toggle() {
-  if (session.live) session.stop()
+  if (session.live || session.opening) session.stop()
   else if (session.source === FILE) $('file').click()
   else session.start()
 }
@@ -112,11 +113,12 @@ function drawSource() {
   put($('source'), JSON.stringify(names), (e) => e.replaceChildren(...names.map(([value, text]) => el('option', { value, textContent: text }))))
   $('source').value = session.source
   setIcon($('source-icon'), { [DISPLAY]: 'speaker', [FILE]: 'file' }[session.source] ?? 'mic')
-  put($('toggle'), `${session.live}${session.starting}`, (e) => {
-    e.classList.toggle('on', session.live)
-    e.replaceChildren(...session.live ? [el('i'), 'LIVE'] : [icon('play'), 'START'])
-    e.setAttribute('aria-label', session.live ? 'Live: stop receiving' : 'Start receiving')
-    e.disabled = session.starting
+  put($('toggle'), `${session.live}${session.starting}${!!session.opening}`, (e) => {
+    const { opening } = session
+    e.classList.toggle('on', session.live && !opening)
+    e.replaceChildren(...opening ? [icon('close'), 'CANCEL'] : session.live ? [el('i'), 'LIVE'] : [icon('play'), 'START'])
+    e.setAttribute('aria-label', opening ? 'Cancel opening the recording' : session.live ? 'Live: stop receiving' : 'Start receiving')
+    e.disabled = session.starting && !opening
     $('begin').disabled = $('open-file').disabled = session.starting
   })
   $('live').hidden = !session.live
@@ -134,6 +136,7 @@ picture.height = HEIGHT
 const paint = picture.getContext('2d')
 const image = paint.createImageData(COLUMNS, HEIGHT)
 const pointer = el('b')
+let seen = session.waterfall    // or that of what is played
 const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim()
 const MONO = css('--mono')
 const COLOR = {}                // for what is drawn on a canvas
@@ -145,7 +148,7 @@ function drawTheme() {
     const { css: its, stops } = theme ? scheme(theme) : {}
     root.removeAttribute('style')
     for (const [name, color] of Object.entries(its ?? {})) root.style.setProperty(name, color)
-    session.waterfall.recolor(stops)
+    for (const w of [session.waterfall, session.replay]) w.recolor(stops)
     Object.assign(COLOR, { call: css('--call'), lanes: [css('--copy'), css('--other')], deep: css('--deep') })
     document.querySelector('meta[name=theme-color]').content = css('--back')
   })
@@ -176,7 +179,7 @@ $('waterfall').onclick = (e) => {
   const box = $('waterfall').getBoundingClientRect()
   const at = LOW + (e.clientX - box.left) / box.width * (HIGH - LOW)
   const off = session.lock != null && Math.abs(session.lock - at) < Math.max(session.settings.width / 2, 40)
-  session.setLock(off ? null : session.waterfall.nearest(at))
+  session.setLock(off ? null : seen.nearest(at))
 }
 $('unlock').onclick = (e) => { e.stopPropagation(); session.setLock(null) }
 $('waterfall').onkeydown = (e) => {
@@ -209,11 +212,12 @@ function drawView() {
 }
 
 function drawWaterfall() {
-  new Uint32Array(image.data.buffer).set(session.waterfall.pixels)
+  seen = session.look(HEIGHT * ROW)
+  seen.whole(new Uint32Array(image.data.buffer))
   paint.putImageData(image, 0, 0)
   drawLetters()
   const { lock } = session
-  const hz = lock ?? (session.signal ? session.telemetry.hz : null)
+  const hz = lock ?? (session.isReplayed ? seen.marks.findLast((m) => m.from <= seen.rows && m.to > seen.rows - 1 / ROW)?.hz : session.signal ? session.telemetry.hz : null)
   pointer.hidden = hz == null
   if (hz != null) pointer.style.left = place(hz)
   $('hint').hidden = lock != null || !session.live
@@ -239,7 +243,7 @@ function wordsOf(letters) {
   for (const l of letters) words.set(l.word, (words.get(l.word) ?? '') + l.text)
   return words
 }
-const colorOf = (l, words) => isCall(words.get(l.word)) ? COLOR.call : COLOR.lanes[l.lane]
+const colorOf = (l, words) => l.call ?? isCall(words.get(l.word)) ? COLOR.call : COLOR.lanes[l.lane]
 
 /** Each character level with its keying, one step further to the side than the one before it, so that a word can be read. */
 function drawLetters() {
@@ -257,7 +261,7 @@ function drawLetters() {
   g.textBaseline = 'middle'
   g.lineJoin = 'round'
   const step = g.measureText('0').width + 1
-  const { waterfall } = session
+  const waterfall = seen
   const words = wordsOf(waterfall.letters)
   const places = []
   const panels = new Map()      // of each word, dark, so that its letters can be read over a strong signal
@@ -298,7 +302,7 @@ let shownRow = 0                // what is on top; it goes evenly, though the ro
 let shownAt = 0
 let tallLetters = []            // {y, word}, for a tap
 
-const heardHz = () => session.lock ?? session.waterfall.down?.hz ?? session.waterfall.marks.at(-1)?.hz ?? session.telemetry.hz ?? null
+const heardHz = () => session.lock ?? seen.down?.hz ?? seen.marks.findLast((m) => m.from <= seen.rows + 2)?.hz ?? session.telemetry.hz ?? null
 
 $('pitch').onclick = () => session.setLock(session.lock == null ? heardHz() : null)
 $('keying').onclick = (e) => {
@@ -340,18 +344,20 @@ $('widen').onkeydown = (e) => {
 }
 
 function drawTall() {
-  const { waterfall, lock, settings } = session
+  const { lock, settings } = session
   $('tall').style.setProperty('--zoom', settings.zoom)
   const zoom = zoomOf()
   $('widen').setAttribute('aria-valuenow', Math.round(zoom * 100))
+  const c = $('keying')
+  const [wide, high] = [c.clientWidth, c.clientHeight]
+  const px = SPEED * zoom * ROW   // to a row
+  const waterfall = seen = session.look(Math.min(KEPT, high / px + 6) * ROW)
   const hz = heardHz()
   $('pitch').disabled = hz == null
   $('pitch').classList.toggle('on', lock != null)
   say('pitch', lock != null ? `${Math.round(lock)} Hz ×` : hz != null ? `Lock ${Math.round(hz)}` : '– Hz')
   $('pitch').title = lock != null ? 'Let go of this pitch' : 'Lock on to this pitch'
 
-  const c = $('keying')
-  const [wide, high] = [c.clientWidth, c.clientHeight]
   if (!wide || !high) return
   const [w, h] = [wide, high].map((v) => Math.round(v * devicePixelRatio))
   if (c.width !== w || c.height !== h) { c.width = w; c.height = h }
@@ -361,8 +367,8 @@ function drawTall() {
   const { rows } = waterfall
   const passed = (now - shownAt) / 1000 / ROW
   shownAt = now
-  shownRow = moving ? Math.max(rows - 5, Math.min(rows, shownRow + passed * (1 + (rows - 2 - shownRow) * 0.1))) : rows
-  const px = SPEED * zoom * ROW   // to a row
+  if (session.isReplayed) shownRow = calm.matches ? rows : waterfall.position
+  else shownRow = moving ? Math.max(rows - 5, Math.min(rows, shownRow + passed * (1 + (rows - 2 - shownRow) * 0.1))) : rows
   const yOf = (row) => upright((shownRow + 0.5 - row) * px, high)
   /** From top to bottom, whichever of them is newer. */
   const span = ({ from, to }) => [yOf(from), yOf(to)].sort((a, b) => a - b)
@@ -371,7 +377,7 @@ function drawTall() {
   const marks = waterfall.down ? [...waterfall.marks, waterfall.down] : waterfall.marks
   let i = marks.length - 1
   const hzOf = (row) => {
-    if (lock != null) return lock
+    if (lock != null && !session.isReplayed) return lock
     while (i > 0 && row < (marks[i].from + marks[i - 1].to) / 2) i--
     return marks[i]?.hz ?? hz ?? 600
   }
@@ -441,8 +447,8 @@ function drawTelemetry() {
 
 // -- the copy --
 
-/** Tap one to hear it. guess: what may come next, dim, if this message is still being received. */
-function words(m, { guess = null, spaced = false, cursor = false } = {}) {
+/** Tap one to hear it: play does that, if there is sound. guess: what may come next, dim, if this message is still being received. */
+function words(m, { guess = null, spaced = false, cursor = false, sound = session.hasSound(m), play = (w) => session.replayMessage(m, w) } = {}) {
   // the guess may go on with the last word, or begin a new one
   const joined = guess == null || spaced || guess.startsWith(' ') ? '' : guess.split(' ', 1)[0]
   const rest = guess?.slice(joined.length).trim() ?? ''
@@ -450,7 +456,7 @@ function words(m, { guess = null, spaced = false, cursor = false } = {}) {
   return el('div', { className: 'words' },
     m.words.map((w, i) => {
       const last = i === m.words.length - 1
-      const e = el('button', { className: 'word', onclick: () => session.replay(m, w), disabled: !session.hasSound(m) }, w.text, last && joined && el('span', { className: 'maybe', textContent: joined }))
+      const e = el('button', { className: 'word', onclick: () => play(w), disabled: !sound }, w.text, last && joined && el('span', { className: 'maybe', textContent: joined }))
       e.classList.toggle('call', isCall(w.text))
       e.classList.toggle('chosen', chosen === w.from)
       e.classList.toggle('cursor', cursor && last && !rest)
@@ -461,7 +467,7 @@ function words(m, { guess = null, spaced = false, cursor = false } = {}) {
 
 const drawn = new Map()         // id: {e, key}
 
-/** Makes the children of `list` those of `items`, and draws only those with another key. */
+/** Makes the children of `list` those of `items`, and draws only those with another key. make gets what it made before, and may change that. */
 function drawList(list, items, before, key, make) {
   const ids = new Set(items.map((m) => m.id))
   for (const [id, d] of before) if (!ids.has(id)) { d.e.remove(); before.delete(id) }
@@ -470,8 +476,8 @@ function drawList(list, items, before, key, make) {
     const k = key(m)
     const was = before.get(m.id)
     if (was?.message === m && was.key === k) { if (was.e === next) next = next.nextElementSibling; else list.insertBefore(was.e, next); continue }
-    const e = make(m)
-    if (was) { if (was.e === next) next = next.nextElementSibling; was.e.replaceWith(e) } else list.insertBefore(e, next)
+    const e = make(m, was?.e)
+    if (was?.e === e) { if (e === next) next = next.nextElementSibling; else list.insertBefore(e, next) } else if (was) { if (was.e === next) next = next.nextElementSibling; was.e.replaceWith(e) } else list.insertBefore(e, next)
     before.set(m.id, { e, message: m, key: k })
   }
 }
@@ -480,6 +486,10 @@ const chosenIn = (m) => played?.message.id === m.id ? played.word?.from ?? 'all'
 
 let follow = true
 $('transcript').onscroll = () => { const e = $('transcript'); follow = e.scrollHeight - e.scrollTop - e.clientHeight < 40 }
+
+const hzOf = (m) => m.pitch == null ? '' : `${Math.round(m.pitch)} Hz`
+const message = (m, text, button = null) => el('div', { className: `message lane${m.lane}` },
+  el('div', { className: 'when' }, el('span', { textContent: when(m) }), el('span', { className: 'hz', textContent: hzOf(m) }), button), text)
 
 function drawCopy() {
   const t = session.settings.guess ? session.transcript : certain(session.transcript)
@@ -492,9 +502,22 @@ function drawCopy() {
   $('transcript').style.setProperty('--size', `${session.settings.size}px`)
   drawList($('messages'), messages, drawn,
     (m) => `${chosenIn(m)}|${session.isBookmarked(m)}|${t.open && m === last ? `${goesOn}${t.spaced}${t.guess}` : ''}`,
-    (m) => el('div', { className: `message lane${m.lane}` },
-      el('div', { className: 'when' }, when(m), m.pitch != null && el('span', { className: 'hz', textContent: `${Math.round(m.pitch)} Hz` }), session.isBookmarked(m) && icon('bookmarked')),
-      words(m, t.open && m === last ? { guess: goesOn ? t.guess : '', spaced: t.spaced, cursor: goesOn } : {})))
+    (m, was) => {
+      const text = words(m, t.open && m === last ? { guess: goesOn ? t.guess : '', spaced: t.spaced, cursor: goesOn } : {})
+      const e = was ?? message(m, text, el('button', { className: 'icon mark' }))
+      // the button stays the same one: a click on it is not lost when more of the message comes in meanwhile
+      if (was) e.lastElementChild.replaceWith(text)
+      e.querySelector('.hz').textContent = hzOf(m)
+      const mark = e.querySelector('.mark')
+      const on = session.isBookmarked(m)
+      mark.onclick = () => session.toggleBookmark(m)
+      mark.classList.toggle('on', on)
+      mark.setAttribute('aria-pressed', on)
+      mark.setAttribute('aria-label', 'Bookmark')
+      mark.title = on ? 'Remove the bookmark' : 'Bookmark this transmission, with its sound'
+      setIcon(mark, on ? 'bookmarked' : 'bookmark')
+      return e
+    })
   $('guess').hidden = !guess
   put($('guess'), `${guess}${t.guessLane}`, (e) => {
     e.className = `cursor lane${t.guessLane}`
@@ -511,27 +534,24 @@ function drawCopy() {
           : 'Hold the device near a radio, or plug in a sound adapter. Or drop a recording here.')
   $('begin').textContent = session.source === FILE ? 'Choose a recording' : 'Start receiving'
   $('clear').hidden = !last
+  $('clear').disabled = !!session.opening
   $('copy').disabled = !last
-  const chosen = chosenMessage()
-  $('mark').disabled = !chosen
-  const on = !!chosen && session.isBookmarked(chosen)
-  $('mark').classList.toggle('on', on)
-  $('mark').setAttribute('aria-pressed', on)
-  setIcon($('mark'), on ? 'bookmarked' : 'bookmark')
+  const saved = session.isSaved
+  $('save-transcript').disabled = !last || session.saving
+  $('save-transcript').classList.toggle('on', saved)
+  $('save-transcript').title = session.saving ? 'Saving the transcript…' : saved ? 'The transcript is saved: see the history' : 'Save the whole transcript, with its sound'
+  $('save-transcript').setAttribute('aria-label', $('save-transcript').title)
   if (session.player.playing && session.clip === session.file) {
     // along with what is heard
     if (played) put($('transcript'), chosenIn(played.message), (e) => e.querySelector('.chosen')?.scrollIntoView({ block: 'nearest' }))
   } else if (follow) $('transcript').scrollTop = $('transcript').scrollHeight
 }
 
-function chosenMessage() {
-  const { messages } = session.transcript
-  return messages.find((m) => m.id === played?.message.id) ?? messages.at(-1)
-}
 $('clear').onclick = () => session.clearCopy()
-$('mark').onclick = () => { const m = chosenMessage(); if (m) session.toggleBookmark(m) }
-$('copy').onclick = () => {
-  const { messages } = session.transcript
+$('save-transcript').onclick = () => { if (!session.isSaved) session.saveTranscript() }
+$('copy').onclick = () => copyText(session.transcript.messages)
+
+function copyText(messages) {
   const lanes = messages.some((m) => m.lane)
   navigator.clipboard?.writeText(messages.map((m) => `${when(m)}${lanes && m.pitch != null ? `  ${Math.round(m.pitch)} Hz` : ''}  ${textOf(m)}`).join('\n'))
 }
@@ -548,7 +568,7 @@ function drawPlayer() {
   const { seconds } = clip.sound
   setIcon($('play'), playing ? 'pause' : 'play')
   $('play').setAttribute('aria-label', playing ? 'Pause' : 'Play')
-  say('title', clip.title)
+  say('title', clip.transcript ? nameOf(clip.transcript) : clip.title)
   say('seconds', seconds < 60 ? `${at.toFixed(1)} / ${seconds.toFixed(1)} s` : `${minutes(at)} / ${minutes(seconds)}`)
   const seek = $('seek')
   seek.max = seconds
@@ -692,63 +712,110 @@ $('close-clip').onclick = () => session.closeClip()
 
 // -- history --
 
-let onlyBookmarks = false
-$('all').onclick = () => { onlyBookmarks = false; draw() }
-$('bookmarks').onclick = () => { onlyBookmarks = true; draw() }
+let kind = 'all'
+const KINDS = ['all', 'bookmarks', 'transcripts']
+for (const id of KINDS) $(id).onclick = () => { kind = id; draw() }
+const iconButton = (name, label, onclick, more = '') => el('button', { className: `icon ${more}`, label, onclick }, icon(name))
+/** Asks first. */
+function askToDelete(text, act) {
+  deleting = act
+  $('delete-text').textContent = text
+  $('delete').showModal()
+}
 const past = new Map()
 const nothing = el('p')
 let deleting = null
 
 function drawHistory() {
+  for (const id of KINDS) $(id).setAttribute('aria-pressed', kind === id)
+  $('clear-history').disabled = !session.library.messages.length && !session.library.transcripts.length
+  $('past').hidden = kind === 'transcripts'
+  $('saved').hidden = kind !== 'transcripts'
+  if (kind === 'transcripts') return drawTranscripts()
+  const onlyBookmarks = kind === 'bookmarks'
   const messages = onlyBookmarks ? session.library.messages.filter((m) => m.audio) : session.library.messages
-  $('all').setAttribute('aria-pressed', !onlyBookmarks)
-  $('clear-history').disabled = !session.library.messages.length
-  $('bookmarks').setAttribute('aria-pressed', onlyBookmarks)
   nothing.textContent = messages.length ? '' : onlyBookmarks ? 'No bookmarks yet. A bookmark keeps the sound of a transmission, to practice with.' : 'Nothing received yet.'
   drawList($('past'), messages, past, chosenIn, (m) => {
     const t = m.telemetry
     const hz = m.pitch ?? t.hz
     const about = [hz != null && `${Math.round(hz)} Hz`, t.wpm != null && `${t.wpm} WPM`, t.rst && `RST ${t.rst}`].filter(Boolean).join('  ')
-    const button = (name, label, onclick, more = '') => el('button', { className: `icon ${more}`, label, onclick }, icon(name))
     return el('article', { className: `old${m.lane ? ' second' : ''}` },
       el('div', {},
         el('div', { className: 'about dim' }, el('p', { textContent: m.file ? `${m.file}, ${when(m)}` : when(m, DAY) }), el('p', { textContent: about })),
         session.hasSound(m) && [
-          button('play', 'Play all of it', () => session.replay(m), 'play'),
-          m.audio && button('save', 'Save the sound as a file', () => save(m)),
-          button(m.audio ? 'bookmarked' : 'bookmark', m.audio ? 'Remove the bookmark' : 'Bookmark', () => session.toggleBookmark(m), m.audio ? 'on' : ''),
+          iconButton('play', 'Play all of it', () => session.replayMessage(m), 'play'),
+          m.audio && iconButton('save', 'Save the sound as a file', async () => save('cw', m.id, await session.library.sound(m.id))),
+          iconButton(m.audio ? 'bookmarked' : 'bookmark', m.audio ? 'Remove the bookmark' : 'Bookmark', () => session.toggleBookmark(m), m.audio ? 'on' : ''),
         ],
-        button('delete', 'Delete', () => {
-          deleting = m
-          $('delete-text').textContent = textOf(m).slice(0, 200) + (m.audio ? '\n\nIts recording is deleted too.' : '')
-          $('delete').showModal()
-        })),
+        iconButton('delete', 'Delete', () => askToDelete(textOf(m).slice(0, 200) + (m.audio ? '\n\nIts recording is deleted too.' : ''), () => session.delete(m)))),
       words(m))
   })
   if (messages.length) nothing.remove(); else $('past').append(nothing)
 }
-$('delete-yes').onclick = () => { session.delete(deleting); $('delete').close() }
+$('delete-yes').onclick = () => { deleting?.(); $('delete').close() }
 
 const count = (n, what) => `${n} ${what}${n === 1 ? '' : 's'}`
+
+const kept = new Map()
+const inside = new WeakMap()    // of the element of a transcript, what is drawn in it
+const noTranscripts = el('p', { textContent: 'No transcripts yet. The button above the live copy saves all of it, with the sound from its beginning to its end.' })
+
+/** The file it is of, or when it began. */
+function nameOf({ messages }) {
+  const { file } = messages[0]
+  return file && messages.every((m) => m.file === file) ? file : DAY.format(messages[0].id)
+}
+
+function drawTranscripts() {
+  const { transcripts } = session.library
+  drawList($('saved'), transcripts, kept, () => '', (t, was) => {
+    const { messages } = t
+    const details = el('details', { open: !!was?.querySelector('details').open, ontoggle: changed },
+      el('summary', { textContent: textOf(messages[0]) }),
+      el('div', { className: messages.some((m) => m.lane) ? 'lanes' : '' }))
+    const e = el('article', { className: 'old' },
+      el('div', {},
+        el('div', { className: 'about dim' }, el('p', { textContent: nameOf(t) }), el('p', { textContent: `${count(messages.length, 'transmission')}  ${minutes(t.seconds)}` })),
+        iconButton('play', 'Play all of it', () => session.replayTranscript(t), 'play'),
+        iconButton('copy', 'Copy the text', () => copyText(messages)),
+        iconButton('save', 'Save the sound as a file', async () => save('cw-transcript', t.id, await session.library.transcriptSound(t.id))),
+        iconButton('delete', 'Delete', () => askToDelete(`The transcript of ${nameOf(t)}, with ${count(messages.length, 'transmission')}.\n\nIts recording is deleted too.`, () => session.deleteTranscript(t)))),
+      details)
+    inside.set(e, new Map())
+    return e
+  })
+  for (const t of transcripts) {
+    const { e } = kept.get(t.id)
+    const [details, list] = [e.querySelector('details'), e.querySelector('details > div')]
+    if (!details.open) continue
+    drawList(list, t.messages, inside.get(e), chosenIn, (m) => message(m, words(m, { sound: m.words.at(-1).to > t.audioFrom, play: (w) => session.replayTranscript(t, m, w) })))
+    // along with what is heard
+    if (session.player.playing && session.clip?.transcript === t && played) put(list, chosenIn(played.message), () => list.querySelector('.chosen')?.scrollIntoView({ block: 'nearest' }))
+  }
+  if (transcripts.length) noTranscripts.remove(); else $('saved').append(noTranscripts)
+}
+
 $('clear-history').onclick = () => {
-  const { messages } = session.library
+  const { messages, transcripts } = session.library
   const marked = messages.filter((m) => session.isBookmarked(m)).length
   const others = messages.length - marked
-  $('clear-text').textContent = others ? `This deletes ${count(others, 'transmission')} from this browser, for good.` : 'There are only bookmarks.'
+  $('clear-text').textContent = others ? `This deletes ${count(others, 'transmission')} from this browser, for good.` : `There are only ${[marked && 'bookmarks', transcripts.length && 'transcripts'].filter(Boolean).join(' and ')}.`
   $('clear-marked-row').hidden = !marked
   $('clear-marked-text').textContent = `Also delete ${count(marked, 'bookmark')}, with the sound`
-  $('clear-marked').checked = false             // never by accident
-  $('clear-marked').onchange = () => { $('clear-yes').disabled = !others && !$('clear-marked').checked }
-  $('clear-marked').onchange()
+  $('clear-transcripts-row').hidden = !transcripts.length
+  $('clear-transcripts-text').textContent = `Also delete ${count(transcripts.length, 'transcript')}, with the sound`
+  const boxes = [$('clear-marked'), $('clear-transcripts')]
+  const look = () => { $('clear-yes').disabled = !others && !boxes.some((b) => b.checked) }
+  for (const b of boxes) { b.checked = false; b.onchange = look }       // never by accident
+  look()
   $('clear-all').showModal()
 }
-$('clear-yes').onclick = () => { session.clearHistory($('clear-marked').checked); $('clear-all').close() }
+$('clear-yes').onclick = () => { session.clearHistory($('clear-marked').checked, $('clear-transcripts').checked); $('clear-all').close() }
 
-async function save(m) {
-  const pcm = await session.library.sound(m.id)
+function save(name, id, pcm) {
   if (!pcm) return
   const href = URL.createObjectURL(wav(pcm))
-  el('a', { href, download: `cw-${new Date(m.id).toISOString().slice(0, 19).replaceAll(':', '')}.wav` }).click()
+  el('a', { href, download: `${name}-${new Date(id).toISOString().slice(0, 19).replaceAll(':', '')}.wav` }).click()
   setTimeout(() => URL.revokeObjectURL(href), 60_000)
 }
 
@@ -816,7 +883,7 @@ serviceWorker?.addEventListener('controllerchange', async () => {
   const version = page.match(/data-version="([^"]*)"/)?.[1]
   if (!version || version === document.documentElement.dataset.version) return
   if (session.untouched && !document.querySelector('dialog[open]')) location.reload()
-  else session.offer('There is a new version of this page. Loading it clears the copy, and only bookmarks keep their sound.', 'Load it', () => location.reload())
+  else session.offer('There is a new version of this page. Loading it clears the copy, and only bookmarks and saved transcripts keep their sound.', 'Load it', () => location.reload())
 })
 serviceWorker?.register('sw.js', { updateViaCache: 'none' }).then((registration) => {
   const look = () => { if (document.visibilityState === 'visible') registration.update().catch(() => {}) }

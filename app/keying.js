@@ -91,11 +91,12 @@ function speedOf(marks, wpm) {
   return { dit, long: Math.sqrt(dit * dah) }
 }
 
-const lettersOf = (words) => words.flatMap((word) => (word.match(/<[^>]*>|R~|./gu) ?? [])
-  .map((text) => ({ text, call: isCall(word), code: text === 'R~' ? '.-.' : codeOf(text) ?? '' })))
+const lettersOf = (words) => words.flatMap((word, i) => [...word.matchAll(/<[^>]*>|R~|./gu)]
+  .map(({ 0: text, index }) => ({ text, call: isCall(word), word: i, column: index, code: text === 'R~' ? '.-.' : codeOf(text) ?? '' })))
 
 /**
- * The marks of these words in the sound: {seconds, dit, marks: [{from, to, letter}], letters: [{text, call, from, to}]}.
+ * The marks of these words in the sound: {seconds, dit, marks: [{from, to, letter}], letters: [{text, call, word, column, from, to}]}.
+ * word: which one it is in; column: where in it.
  * letter: null if it is of none. Those of the words before and after may be there too, and some may have been copied
  * wrong: it is the way with the least that does not fit.
  */
@@ -139,8 +140,8 @@ export function keyingOf(pcm, words, { hz = null, wpm = null } = {}) {
     if (by === MARK) { j--; continue }
     i--
     if (by === LETTER) continue
-    const { text, call, code } = wanted[i]
-    const letter = { text, call, from: marks[j - code.length].from, to: marks[j - 1].to }
+    const { code, ...its } = wanted[i]
+    const letter = { ...its, from: marks[j - code.length].from, to: marks[j - 1].to }
     for (let k = 0; k < code.length; k++) marks[--j].letter = letter
     result.letters.unshift(letter)
   }
@@ -148,6 +149,7 @@ export function keyingOf(pcm, words, { hz = null, wpm = null } = {}) {
 }
 
 const PIECE = 25                // words
+const USUAL = 600               // Hz, if it is not known
 
 /** The keying of a long sound, worked out only where it is looked at. */
 export class Tape {
@@ -156,7 +158,7 @@ export class Tape {
   /** read: gives the samples, -1 to 1, from one to another, at RATE. offset: when it begins, in the time of the messages. */
   constructor(read, offset = 0) { this.read = read; this.offset = offset }
 
-  /** Between these seconds of it: [{at, lane, keying}], the keying as of keyingOf, its times from `at` on. */
+  /** Between these seconds of it: [{at, lane, hz, words, keying}], the keying as of keyingOf, its times from `at` on. */
   parts(messages, from, to) {
     const parts = []
     for (const { words, telemetry, pitch, lane } of messages) {
@@ -179,7 +181,7 @@ export class Tape {
           known = { end, keying }
           this.#known.set(last, known)
         }
-        parts.push({ at, lane: lane ?? 0, keying: known.keying })
+        parts.push({ at, lane: lane ?? 0, hz: pitch ?? hz ?? USUAL, words: piece, keying: known.keying })
       }
     }
     return parts

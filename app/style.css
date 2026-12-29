@@ -38,7 +38,7 @@ header, .bar, .row { display: flex; align-items: center; gap: 6px; padding: 4px 
 .pill.on { color: var(--copy); border-color: color-mix(in srgb, var(--copy) 50%, transparent); }
 .pill i, .rec { width: 10px; height: 10px; border-radius: 50%; background: var(--live); }
 .icon { width: 44px; height: 44px; display: grid; place-items: center; border-radius: 50%; flex: none; }
-.icon:hover:enabled, .text:hover, .chip:hover, .pill:hover { background: rgb(255 255 255 / .07); }
+.icon:hover:enabled, .text:hover:enabled, .chip:hover, .pill:hover { background: rgb(255 255 255 / .07); }
 .icon.on { color: var(--mark); }
 .text { color: var(--dim); padding: 8px 12px; border-radius: 20px; white-space: nowrap; }
 .main { background: var(--copy); color: var(--back); font-weight: 600; border-radius: 22px; padding: 10px 22px; }
@@ -98,6 +98,12 @@ header, .bar, .row { display: flex; align-items: center; gap: 6px; padding: 4px 
 #widen:hover::after, #widen.on::after { background: var(--call); opacity: 1; }
 @media (min-width: 1000px) { #widen { left: auto; right: -6px; } }
 #history { container-type: inline-size; }
+/* the kinds are then in a line of their own */
+@container (max-width: 460px) {
+  #history .bar { flex-wrap: wrap; padding-bottom: 8px; }
+  #history #clear-history { order: -1; }
+  #history h2 { order: -2; flex: 1 0 calc(100% - 60px); }
+}
 @container (max-width: 340px) {
   #history h2 { font-size: 16px; }
   #history .bar { padding-right: 2px; gap: 4px; }
@@ -136,7 +142,7 @@ dt { color: var(--dim); font-size: 11px; text-transform: uppercase; }
 dd { font: 18px var(--mono); white-space: nowrap; }
 #telemetry.quiet dd { color: var(--dim); }
 
-#transcript, #past { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+#transcript, #past, #saved { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 #transcript { padding: 8px 14px; }
 #empty { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; text-align: center; color: var(--dim); padding: 0 10px; }
 #advice { max-width: 34em; }
@@ -144,7 +150,9 @@ dd { font: 18px var(--mono); white-space: nowrap; }
 .ways .pill { color: var(--text); border-radius: 22px; padding: 9px 20px; }
 .message { margin-bottom: 10px; color: var(--copy); }
 .message .when { display: flex; align-items: center; gap: 10px; font: 14px var(--mono); color: var(--dim); }
-.message .when svg { width: 14px; height: 14px; color: var(--mark); }
+/* easy to hit, and the line is no higher for it */
+#receive .message .mark { width: 36px; height: 36px; margin: -9px 0 -9px -6px; }
+.message .mark svg { width: 17px; height: 17px; }
 .lane1 { color: var(--other); }
 .lanes .message, .lanes #guess { border-left: 3px solid color-mix(in srgb, var(--copy) 60%, transparent); border-radius: 2px; padding-left: 8px; margin-right: 36px; }
 .lanes .lane1 { border-color: color-mix(in srgb, var(--other) 60%, transparent) !important; margin: 0 0 10px 36px; }
@@ -169,7 +177,10 @@ button.word:hover { background: rgb(255 255 255 / .08); }
 .old .icon.on { color: var(--mark); }
 .old .words { color: var(--copy); }
 .old.second .words { color: var(--other); }
-#past > p { padding: 24px; color: var(--dim); }
+.old .message.lane1 .words { color: var(--other); }
+.old summary { font: 17px/1.35 var(--mono); color: var(--copy); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; padding-right: 8px; }
+.old details[open] summary { color: var(--dim); font: 13px/1.6 system-ui; margin-bottom: 6px; }
+:is(#past, #saved) > p { padding: 24px; color: var(--dim); }
 
 #problem { background: var(--warn); color: var(--mark); display: flex; align-items: center; padding-left: 14px; font-size: 14px; }
 #problem span { flex: 1; padding: 8px 0; }
