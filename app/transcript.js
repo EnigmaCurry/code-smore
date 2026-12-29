@@ -44,6 +44,9 @@ export function keyed({ text, at }, wpm) {
   return { from, to: from + keyingSeconds(text, wpm) - unit }
 }
 
+/** When the keying of a word began, about: its `from` is what the decoder says of its first character. */
+export const beganAt = ({ text, from }, wpm) => keyed({ text: text.match(/^(?:<[^>]*>|R~|.)/u)?.[0] ?? '', at: from }, wpm).from
+
 /** What the decoder says, for the screen: tokens are {text, at, hz}. */
 export function parseCopy(json) {
   const c = JSON.parse(json)

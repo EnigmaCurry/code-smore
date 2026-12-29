@@ -1,8 +1,9 @@
 // Everything the page shows, and what can be done. After Session.kt of the Android app.
+import { keyingOf, Tape } from './keying.js'
 import { Library } from './library.js'
-import { Player } from './player.js'
+import { Player, samplesOf, soundOf } from './player.js'
 import { RATE } from './recording.js'
-import { add, EMPTY, keyed, textOf } from './transcript.js'
+import { add, beganAt, EMPTY, keyed, textOf } from './transcript.js'
 import { Waterfall } from './waterfall.js'
 
 const MARGIN = 0.5
@@ -15,7 +16,7 @@ export const DISPLAY = 'display'
 export const FILE = 'file'
 const END = { tokens: [], guess: '', pitch: null, end: true, signal: false, level: -100, telemetry: {} }
 
-const DEFAULTS = { width: 120, size: 22, guess: true, letters: true, view: 'tall', minimized: false, rising: true, zoom: 1, screenOn: true, deaf: true, source: '', output: '' }
+const DEFAULTS = { width: 120, size: 22, guess: true, letters: true, view: 'tall', minimized: false, rising: true, zoom: 1, screenOn: true, deaf: true, source: '', output: '', theme: null }
 
 export class Session {
   /** Called when anything here has changed. */
@@ -42,8 +43,10 @@ export class Session {
   lock = null
   /** Bookmarked before they are complete: to be bookmarked again, whole, when they are. */
   pending = new Set()
-  /** What was chosen for playing: {message, word, pcm}. */
+  /** What was chosen for playing: {message, word, sound, title, keying}; or it is `file`. */
   clip = null
+  /** The recording that was opened last: {id, title, sound, tape}. */
+  file = null
 
   inputs = []
   outputs = []
@@ -58,6 +61,7 @@ export class Session {
   #saved = 0
   #allowed = new Set()
   #wake = null
+  #resume = false
 
   constructor() {
     try { Object.assign(this.settings, JSON.parse(localStorage.getItem('settings') ?? '{}')) } catch { /* the defaults */ }
@@ -220,7 +224,10 @@ export class Session {
         const channel = sound.getChannelData(c)
         for (let i = 0; i < samples.length; i++) samples[i] += channel[i] / sound.numberOfChannels
       }
+      const whole = soundOf(samples, RATE)
       const receiving = this.#begin({ file: file.name })
+      this.player.stop()
+      this.file = this.clip = { id: receiving.id, title: file.name, sound: whole, tape: new Tape((from, to) => samplesOf(whole, from, to), null) }
       this.progress = 0
       this.#worker.postMessage({ type: 'open', id: receiving.id, rate: RATE, samples }, [samples.buffer])
     } catch (e) { this.#say(e.message) } finally {
@@ -274,6 +281,7 @@ export class Session {
     copy: ({ id, offset, copy, rows }) => {
       const from = this.#receivings.get(id)
       if (from) from.row ??= this.waterfall.rows
+      if (this.file?.id === id) this.file.tape.offset ??= offset
       this.#take(id, offset, copy)
       this.waterfall.add(rows)
       if (this.#receiving?.id === id) {
@@ -372,7 +380,7 @@ export class Session {
   }
 
   delete(m) {
-    if (this.clip?.message.id === m.id) this.closeClip()
+    if (this.clip?.message?.id === m.id) this.closeClip()
     this.pending.delete(m.id)
     return this.#keep(this.library.delete(m.id))
   }
@@ -380,7 +388,7 @@ export class Session {
   /** All that was received before; the bookmarks only if they are to go too. */
   clearHistory(bookmarksToo) {
     const gone = this.library.messages.filter((m) => bookmarksToo || !this.isBookmarked(m)).map((m) => m.id)
-    if (gone.includes(this.clip?.message.id)) this.closeClip()
+    if (gone.includes(this.clip?.message?.id)) this.closeClip()
     for (const id of gone) this.pending.delete(id)
     return this.#keep(this.library.deleteAll(gone))
   }
@@ -398,7 +406,7 @@ export class Session {
 
   /** Of a message, all of it if there is no word; or null. */
   async sound(message, word = null) {
-    const from = (word ?? message.words[0]).from - BEFORE
+    const from = beganAt(word ?? message.words[0], message.telemetry.wpm) - BEFORE
     const to = (word ?? message.words.at(-1)).to + BEFORE
     const m = this.library.get(message.id)
     const own = await this.library.sound(message.id).catch(() => null)
@@ -409,13 +417,23 @@ export class Session {
     return message.run === this.#run ? this.#read(from, to) : null
   }
 
+  /** In the recording that was opened, it is played there. */
   async replay(message, word = null) {
+    const { file } = this
+    if (file && this.#inFile(message)) {
+      const [first, last] = word ? [word, word] : [message.words[0], message.words.at(-1)]
+      const at = (t) => Math.max(0, Math.min(file.sound.seconds, t - file.tape.offset))
+      if (this.clip !== file) { this.player.stop(); this.clip = file }
+      return this.#play(at(beganAt(first, message.telemetry.wpm) - BEFORE), at(last.to + BEFORE))
+    }
     const pcm = await this.sound(message, word)
     if (!pcm) return this.#say(GONE)
     this.player.stop()
-    this.clip = { message, word, pcm, title: word?.text ?? textOf(message) }
+    const words = word ? [word.text] : message.words.map((w) => w.text)
+    const keying = keyingOf(pcm, words, { hz: message.pitch ?? message.telemetry.hz, wpm: message.telemetry.wpm })
+    this.clip = { message, word, sound: soundOf(pcm, RATE, 1 / 32768), title: word?.text ?? textOf(message), keying }
     this.onchange()
-    await this.playClip()
+    await this.#play()
   }
 
   /** What `word` of a letter on the waterfall says: that word. */
@@ -424,18 +442,75 @@ export class Session {
     if (message) return this.replay(message, message.words.find((w) => w.from === from))
   }
 
+  /** Goes on where it is, or pauses. */
   async playClip() {
-    if (this.player.playing) return this.player.stop()
-    if (!this.clip) return
-    const { sink, name, risk } = this.#output()
-    if (risk && !this.#allowed.has(name)) {
-      return this.#say(`Not played: ${risk}. If that is an adapter to a radio, playing would key it.${Player.canChoose ? ' Another output can be chosen in the settings.' : ''}`,
-        'Play anyway', () => { this.#allowed.add(name); this.dismiss(); this.playClip() })
-    }
-    try { await this.player.play(this.clip.pcm, sink) } catch (e) { this.#say(`Could not play it: ${e.message}`) }
+    if (this.player.playing) return this.player.pause()
+    if (this.clip) return this.#play(this.player.at < this.clip.sound.seconds - 0.02 ? this.player.at : 0)
   }
 
-  closeClip() { this.player.stop(); this.clip = null; this.onchange() }
+  async #play(from = 0, to = this.clip.sound.seconds) {
+    const { clip } = this
+    const { sink, name, risk } = this.#output()
+    if (risk && !this.#allowed.has(name)) {
+      this.player.move(from)
+      return this.#say(`Not played: ${risk}. If that is an adapter to a radio, playing would key it.${Player.canChoose ? ' Another output can be chosen in the settings.' : ''}`,
+        'Play anyway', () => { this.#allowed.add(name); this.dismiss(); if (this.clip === clip) this.#play(from, to) })
+    }
+    try { await this.player.play(clip.sound, sink, from, to) } catch (e) { this.#say(`Could not play it: ${e.message}`) }
+  }
+
+  /** To there; silent until it is let go, and then it plays if it did before. */
+  scrub(at) {
+    if (!this.clip) return
+    this.#resume ||= this.player.playing
+    this.player.move(Math.max(0, Math.min(this.clip.sound.seconds, at)))
+  }
+  letGo() {
+    if (this.#resume && this.player.at < this.clip?.sound.seconds - 0.02) this.playClip()
+    this.#resume = false
+  }
+
+  /** After a word or a message, the recording that is open is there again. */
+  closeClip() {
+    this.player.stop()
+    this.#resume = false
+    this.clip = this.clip === this.file ? null : this.file
+    this.onchange()
+  }
+
+  #inFile(m) {
+    const { offset } = this.file?.tape ?? {}
+    return offset != null && m.run === this.#run && m.words[0].from >= offset && m.words[0].from < offset + this.file.sound.seconds
+  }
+
+  /** What was copied of the recording that is open, also what is not on the screen any more. */
+  get #copied() {
+    const { messages } = this.transcript
+    const shown = new Set(messages.map((m) => m.id))
+    return [...messages, ...this.library.messages.filter((m) => !shown.has(m.id))].filter((m) => this.#inFile(m))
+  }
+
+  /** The dits and dahs of the clip between these seconds of it: see Tape. */
+  parts(from, to) {
+    const { clip, file } = this
+    return clip === file ? file.tape.parts(this.#copied, from, to) : [{ at: 0, lane: clip.message.lane ?? 0, keying: clip.keying }]
+  }
+
+  /** How long a dit of the clip is, about, in seconds. */
+  get dit() {
+    if (this.clip !== this.file) return this.clip.keying.dit
+    return this.file.dit ??= (({ telemetry } = {}) => telemetry && 1.2 / telemetry.wpm)(this.#copied.find((m) => m.telemetry.wpm)) ?? null
+  }
+
+  /** What is played, or was chosen for it: {message, word}, or null. In a recording, that which is heard now. */
+  get played() {
+    const { clip, file, player } = this
+    if (!clip || clip !== file) return clip
+    if (!player.playing && !player.at) return null
+    const t = player.at + file.tape.offset
+    const message = this.#copied.find((m) => beganAt(m.words[0], m.telemetry.wpm) <= t && m.words.at(-1).to >= t)
+    return message ? { message, word: message.words.findLast((w) => beganAt(w, message.telemetry.wpm) <= t) } : null
+  }
 
   /**
    * Where a replay would go. An adapter to a radio, such as a Digirig, transmits what is played to it. The Android app

@@ -1,8 +1,10 @@
 // The page: draws what session has, and hands on what the user does.
 import { COLUMNS, HIGH, LOW } from './decoder.js'
+import { Picker } from './picker.js'
 import { Player } from './player.js'
-import { RATE, wav } from './recording.js'
+import { wav } from './recording.js'
 import { DISPLAY, FILE, Session } from './session.js'
+import { isTheme, random, scheme, USUAL } from './theme.js'
 import { certain, guessGoesOn, isCall, textOf } from './transcript.js'
 import { HEIGHT, KEPT, ROW } from './waterfall.js'
 
@@ -24,7 +26,7 @@ const LINES = {
   restore: 'M6,14.5L12,8.5L18,14.5',
   settings: 'M12,8.8a3.2,3.2 0,1 1,-0.01 0zM10.3,2.8h3.4l0.6,2.6l1.9,1.1l2.6,-0.8l1.7,3l-2,1.8v2.2l2,1.8l-1.7,3l-2.6,-0.8l-1.9,1.1l-0.6,2.6h-3.4l-0.6,-2.6l-1.9,-1.1l-2.6,0.8l-1.7,-3l2,-1.8v-2.2l-2,-1.8l1.7,-3l2.6,0.8l1.9,-1.1z',
 }
-const SOLID = { bookmarked: LINES.bookmark, play: 'M8,5v14l11,-7z', stop: 'M7,7h10v10H7z' }
+const SOLID = { bookmarked: LINES.bookmark, play: 'M8,5v14l11,-7z', pause: 'M7,5h3.5v14h-3.5zM13.5,5h3.5v14h-3.5z' }
 
 function icon(name) {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
@@ -77,6 +79,7 @@ function toggle() {
 }
 $('toggle').onclick = toggle
 $('begin').onclick = toggle
+$('open-file').onclick = () => $('file').click()
 
 $('source').onchange = () => {
   const source = $('source').value
@@ -114,7 +117,7 @@ function drawSource() {
     e.replaceChildren(...session.live ? [el('i'), 'LIVE'] : [icon('play'), 'START'])
     e.setAttribute('aria-label', session.live ? 'Live: stop receiving' : 'Start receiving')
     e.disabled = session.starting
-    $('begin').disabled = session.starting
+    $('begin').disabled = $('open-file').disabled = session.starting
   })
   $('live').hidden = !session.live
   $('level').style.width = `${Math.max(0, Math.min(1, (session.level + 70) / 70)) * 100}%`
@@ -133,7 +136,29 @@ const image = paint.createImageData(COLUMNS, HEIGHT)
 const pointer = el('b')
 const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim()
 const MONO = css('--mono')
-const COLOR = { call: css('--cyan'), lanes: [css('--green'), css('--peach')] }
+const COLOR = {}                // for what is drawn on a canvas
+
+/** The colors that are chosen, or else those of style.css. */
+function drawTheme() {
+  const theme = isTheme(session.settings.theme) ? session.settings.theme : null
+  put(document.documentElement, String(theme), (root) => {
+    const { css: its, stops } = theme ? scheme(theme) : {}
+    root.removeAttribute('style')
+    for (const [name, color] of Object.entries(its ?? {})) root.style.setProperty(name, color)
+    session.waterfall.recolor(stops)
+    Object.assign(COLOR, { call: css('--call'), lanes: [css('--copy'), css('--other')], deep: css('--deep') })
+    document.querySelector('meta[name=theme-color]').content = css('--back')
+  })
+  colors = theme ?? USUAL
+  pickers.forEach((p, i) => p.show(colors[i]))
+  $('theme-reset').disabled = !theme
+}
+let colors = USUAL
+const pickers = [...document.querySelectorAll('.picker')].map((e) => new Picker(e))
+pickers.forEach((p, i) => { p.onpick = (color) => session.set('theme', colors.with(i, color)) })
+$('theme-random').onclick = () => session.set('theme', random())
+$('theme-reset').onclick = () => session.set('theme', null)
+
 const BESIDE = 25               // Hz from the pitch of a signal to the edge of what is seen of it
 for (let hz = LOW; hz <= HIGH; hz += 100) {
   const label = el('span', { textContent: hz === HIGH ? 'Hz' : hz })
@@ -220,6 +245,7 @@ const colorOf = (l, words) => isCall(words.get(l.word)) ? COLOR.call : COLOR.lan
 function drawLetters() {
   const c = $('letters')
   c.hidden = !session.settings.letters
+  $('waterfall').classList.toggle('lettered', !c.hidden)
   if (c.hidden) return
   const [wide, high] = [c.clientWidth, c.clientHeight]
   const [w, h] = [wide, high].map((v) => Math.round(v * devicePixelRatio))
@@ -233,6 +259,8 @@ function drawLetters() {
   const step = g.measureText('0').width + 1
   const { waterfall } = session
   const words = wordsOf(waterfall.letters)
+  const places = []
+  const panels = new Map()      // of each word, dark, so that its letters can be read over a strong signal
   for (const l of waterfall.letters) {
     if (waterfall.y(l.to) > HEIGHT) continue
     const word = words.get(l.word)
@@ -242,10 +270,19 @@ function drawLetters() {
     const [top, bottom] = [l.to, l.from].map((row) => upright(waterfall.y(row) / HEIGHT * high, high)).sort((a, b) => a - b)
     const y = (top + bottom) / 2
     const at = left ? x - 6 - (word.length - l.column) * step : x + 6 + l.column * step
+    places.push({ l, x, at, y, top, bottom })
+    const across = word.length * step + 12
+    const p = panels.get(l.word) ?? { x: left ? x - across : x, across, top: Infinity, bottom: -Infinity }
+    panels.set(l.word, { ...p, top: Math.min(p.top, top, y - 9), bottom: Math.max(p.bottom, bottom, y + 9) })
+  }
+  g.globalAlpha = 0.65
+  g.fillStyle = COLOR.deep
+  for (const p of panels.values()) g.fillRect(p.x, p.top, p.across, p.bottom - p.top)
+  for (const { l, x, at, y, top, bottom } of places) {
     g.globalAlpha = l.maybe ? 0.55 : 1
     g.fillStyle = colorOf(l, words)
     g.fillRect(x - 1, top, 2, Math.max(2, bottom - top))
-    g.strokeStyle = 'rgb(2 3 15 / .85)'
+    g.strokeStyle = `${COLOR.deep}d9`
     g.lineWidth = 4
     g.strokeText(l.text, at, y)
     g.fillText(l.text, at, y)
@@ -360,7 +397,7 @@ function drawTall() {
 
   // darker behind the marks, so that the gaps between them are seen
   g.globalAlpha = 0.7
-  g.fillStyle = '#02030f'
+  g.fillStyle = COLOR.deep
   const thick = 18 * zoom
   g.fillRect((lane - thick) / 2, 0, thick, high)
 
@@ -409,7 +446,7 @@ function words(m, { guess = null, spaced = false, cursor = false } = {}) {
   // the guess may go on with the last word, or begin a new one
   const joined = guess == null || spaced || guess.startsWith(' ') ? '' : guess.split(' ', 1)[0]
   const rest = guess?.slice(joined.length).trim() ?? ''
-  const chosen = session.clip?.message.id === m.id ? session.clip.word?.from : null
+  const chosen = played?.message.id === m.id ? played.word?.from : null
   return el('div', { className: 'words' },
     m.words.map((w, i) => {
       const last = i === m.words.length - 1
@@ -438,7 +475,8 @@ function drawList(list, items, before, key, make) {
     before.set(m.id, { e, message: m, key: k })
   }
 }
-const chosenIn = (m) => session.clip?.message.id === m.id ? session.clip.word?.from ?? 'all' : ''
+let played = null               // as session has it, for this drawing
+const chosenIn = (m) => played?.message.id === m.id ? played.word?.from ?? 'all' : ''
 
 let follow = true
 $('transcript').onscroll = () => { const e = $('transcript'); follow = e.scrollHeight - e.scrollTop - e.clientHeight < 40 }
@@ -464,6 +502,7 @@ function drawCopy() {
   })
   $('empty').hidden = !!last || !!guess
   $('begin').hidden = session.live
+  $('open-file').hidden = session.live || session.source === FILE        // the other one does it then
   const display = session.source === DISPLAY
   say('advice', session.starting ? 'One moment…'
     : session.live ? (display && session.level < -95 ? 'No sound yet. Play something there.' : 'Listening…')
@@ -479,12 +518,15 @@ function drawCopy() {
   $('mark').classList.toggle('on', on)
   $('mark').setAttribute('aria-pressed', on)
   setIcon($('mark'), on ? 'bookmarked' : 'bookmark')
-  if (follow) $('transcript').scrollTop = $('transcript').scrollHeight
+  if (session.player.playing && session.clip === session.file) {
+    // along with what is heard
+    if (played) put($('transcript'), chosenIn(played.message), (e) => e.querySelector('.chosen')?.scrollIntoView({ block: 'nearest' }))
+  } else if (follow) $('transcript').scrollTop = $('transcript').scrollHeight
 }
 
 function chosenMessage() {
   const { messages } = session.transcript
-  return messages.find((m) => m.id === session.clip?.message.id) ?? messages.at(-1)
+  return messages.find((m) => m.id === played?.message.id) ?? messages.at(-1)
 }
 $('clear').onclick = () => session.clearCopy()
 $('mark').onclick = () => { const m = chosenMessage(); if (m) session.toggleBookmark(m) }
@@ -496,39 +538,119 @@ $('copy').onclick = () => {
 
 // -- what is played --
 
+const minutes = (s) => length(s).replace(/^00:/, '')
+
 function drawPlayer() {
   const { clip, player } = session
   $('player').hidden = !clip
   if (!clip) return
-  setIcon($('play'), player.playing ? 'stop' : 'play')
-  $('play').setAttribute('aria-label', player.playing ? 'Stop' : 'Play')
+  const { at, playing } = player
+  const { seconds } = clip.sound
+  setIcon($('play'), playing ? 'pause' : 'play')
+  $('play').setAttribute('aria-label', playing ? 'Pause' : 'Play')
   say('title', clip.title)
-  say('seconds', `${(clip.pcm.length / RATE).toFixed(1)} s`)
-  drawBars(clip, player)
+  say('seconds', seconds < 60 ? `${at.toFixed(1)} / ${seconds.toFixed(1)} s` : `${minutes(at)} / ${minutes(seconds)}`)
+  const seek = $('seek')
+  seek.max = seconds
+  if (Math.abs(seek.value - at) > 0.01) seek.value = at
+  seek.style.setProperty('--done', `${at / seconds * 100}%`)
+  seek.setAttribute('aria-valuetext', `${Math.round(at)} of ${Math.round(seconds)} seconds`)
+  drawCode()
 }
 
-const BARS = 70
-function drawBars(clip, player) {
-  clip.bars ??= Array.from({ length: BARS }, (_, i) => {
-    let most = 0
-    for (let at = Math.floor(i * clip.pcm.length / BARS); at < (i + 1) * clip.pcm.length / BARS && at < clip.pcm.length; at++) most = Math.max(most, Math.abs(clip.pcm[at]))
-    return most
-  })
-  const peak = Math.max(1, ...clip.bars)
-  const c = $('bars')
-  c.width = c.clientWidth * devicePixelRatio
-  c.height = c.clientHeight * devicePixelRatio
+const DIT = 6                   // px, at least: a clip that is then too long for its place goes by
+const WIDEST = 14               // px, at most
+let tape = { px: 1, left: 0, still: true }      // as it was drawn
+
+/** Its dits and dahs, as long as they were keyed, and their letters; what is played now is lit. Gray: not copied. */
+function drawCode() {
+  const { playing, at } = session.player
+  const c = $('code')
+  const [wide, high] = [c.clientWidth, c.clientHeight]
+  const [w, h] = [wide, high].map((v) => Math.round(v * devicePixelRatio))
+  if (c.width !== w || c.height !== h) { c.width = w; c.height = h }
   const g = c.getContext('2d')
-  const step = c.width / BARS
-  g.fillStyle = '#90f5b0'
-  clip.bars.forEach((b, i) => {
-    const h = Math.max(2 * devicePixelRatio, b / peak * c.height)
-    g.globalAlpha = !player.playing || i < player.progress * BARS ? 1 : 0.35
-    g.fillRect((i + 0.2) * step, (c.height - h) / 2, step * 0.6, h)
-  })
-  if (player.playing) changed()
+  g.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0)
+  g.globalAlpha = 1
+  g.clearRect(0, 0, wide, high)
+  const { seconds } = session.clip.sound
+  const dit = session.dit ?? 0.06
+  const px = Math.min(WIDEST / dit, Math.max(DIT / dit, wide / seconds))       // to a second
+  // if it is too long, the middle is what is played now; or it goes page by page, if things are not to move
+  const goes = seconds * px > wide
+  const left = !goes ? 0 : calm.matches ? Math.floor(at * px / wide) * wide : at * px - wide / 2
+  tape = { px, left, still: !goes || calm.matches }
+  const x = (t) => t * px - left
+  const fresh = !playing && !at
+  const color = (letter, lane) => !letter ? '#c4c8cc' : letter.call ? COLOR.call : COLOR.lanes[lane]
+  const bar = (from, to, top, tall) => { g.beginPath(); g.roundRect(from, top, Math.max(2, to - from), tall, Math.min(3, Math.max(2, to - from) / 2)); g.fill() }
+
+  g.font = `bold 13px ${MONO}`
+  g.textAlign = 'center'
+  g.textBaseline = 'alphabetic'
+  // where there is sound
+  g.globalAlpha = 1
+  g.fillStyle = css('--line')
+  g.fillRect(Math.max(0, x(0)), 11.5, Math.min(wide, x(seconds)) - Math.max(0, x(0)), 1)
+  for (const { at: begins, lane, keying } of session.parts(left / px, (left + wide) / px)) {
+    const here = at - begins
+    const on = (t) => x(begins + t)
+    for (const m of keying.marks) {
+      const [from, to] = [on(m.from), on(m.to)]
+      if (to < 0 || from > wide) continue
+      g.fillStyle = color(m.letter, lane)
+      g.globalAlpha = fresh || m.to <= here ? 1 : 0.35
+      bar(from, to, 5, 14)
+      // lit as far as it was heard
+      if (!fresh && m.from <= here && here < m.to) { g.globalAlpha = 1; bar(from, x(at), 2, 20) }
+    }
+    for (const l of keying.letters) {
+      const middle = (on(l.from) + on(l.to)) / 2
+      if (middle < -30 || middle > wide + 30) continue
+      const now = !fresh && l.from <= here && here < l.to
+      g.globalAlpha = fresh || l.from <= here ? 1 : 0.35
+      g.fillStyle = now ? css('--text') : color(l, lane)
+      g.fillText(l.text, middle, 37)
+    }
+  }
+  if (!fresh || goes) {
+    g.globalAlpha = 0.8
+    g.fillStyle = css('--text')
+    g.fillRect(x(at) - 0.5, 0, 1, 24)
+  }
+  if (playing) changed()
 }
 $('play').onclick = () => session.playClip()
+$('seek').oninput = () => session.scrub(Number($('seek').value))
+$('seek').onkeydown = (e) => {
+  const { seconds } = session.clip.sound
+  const step = Math.min(1, seconds / 20)
+  const by = { ArrowLeft: -step, ArrowDown: -step, ArrowRight: step, ArrowUp: step, PageDown: -10 * step, PageUp: 10 * step }[e.key]
+  if (!by) return
+  e.preventDefault()
+  session.scrub(session.player.at + by)
+  session.letGo()
+}
+// not each of them comes in every browser
+for (const e of ['change', 'pointerup', 'pointercancel']) $('seek').addEventListener(e, () => session.letGo())
+// a tap goes there; a tape that goes by is pulled, a still one is followed
+$('code').onpointerdown = (e) => {
+  if (e.button) return
+  e.preventDefault()
+  const c = $('code')
+  const { px, left, still } = tape
+  const was = session.player.at
+  const there = (p) => (left + p.clientX - c.getBoundingClientRect().left) / px
+  let moved = still
+  c.setPointerCapture(e.pointerId)
+  if (still) session.scrub(there(e))
+  c.onpointermove = (p) => {
+    moved ||= Math.abs(p.clientX - e.clientX) > 3
+    if (moved) session.scrub(still ? there(p) : was - (p.clientX - e.clientX) / px)
+  }
+  c.onpointerup = (p) => { if (!moved) session.scrub(there(p)) }
+  c.onlostpointercapture = () => { c.onpointermove = c.onpointerup = c.onlostpointercapture = null; session.letGo() }
+}
 $('close-clip').onclick = () => session.closeClip()
 
 // -- history --
@@ -596,14 +718,17 @@ async function save(m) {
 // -- settings, tabs and what went wrong --
 
 for (const e of document.querySelectorAll('[data-close]')) e.onclick = () => e.closest('dialog').close()
-for (const e of document.querySelectorAll('dialog')) e.addEventListener('click', (c) => { if (c.target === e) e.close() })
+// beside it, and not where something that was dragged in it is let go
+let pressed = null
+addEventListener('pointerdown', (e) => { pressed = e.target }, true)
+for (const e of document.querySelectorAll('dialog')) e.addEventListener('click', (c) => { if (c.target === e && pressed === e) e.close() })
 $('open-settings').onclick = () => $('settings').showModal()
-for (const e of document.querySelectorAll('fieldset .chip')) e.onclick = () => session.set(e.closest('fieldset').dataset.setting, Number(e.value))
+for (const e of document.querySelectorAll('fieldset[data-setting] .chip')) e.onclick = () => session.set(e.closest('fieldset').dataset.setting, Number(e.value))
 for (const e of document.querySelectorAll('input[data-setting]')) e.onchange = () => session.set(e.dataset.setting, e.checked)
 $('output').onchange = () => session.set('output', $('output').value)
 
 function drawSettings() {
-  for (const e of document.querySelectorAll('fieldset .chip')) e.setAttribute('aria-pressed', session.settings[e.closest('fieldset').dataset.setting] === Number(e.value))
+  for (const e of document.querySelectorAll('fieldset[data-setting] .chip')) e.setAttribute('aria-pressed', session.settings[e.closest('fieldset').dataset.setting] === Number(e.value))
   for (const e of document.querySelectorAll('input[data-setting]')) e.checked = session.settings[e.dataset.setting]
   $('output-row').hidden = !Player.canChoose
   const names = [['', 'The usual output'], ...session.outputs.filter((d) => d.deviceId !== 'default').map((d) => [d.deviceId, d.label || 'An output'])]
@@ -628,7 +753,8 @@ $('act').onclick = () => session.problem?.act?.()
 $('dismiss').onclick = () => session.dismiss()
 
 function draw() {
-  drawFrame(); drawSource(); drawView(); drawTelemetry(); drawCopy(); drawPlayer(); drawHistory(); drawSettings()
+  played = session.played
+  drawTheme(); drawFrame(); drawSource(); drawView(); drawTelemetry(); drawCopy(); drawPlayer(); drawHistory(); drawSettings()
 }
 let due = false
 /** Draws with the next frame, and not at all while the page is hidden. */
