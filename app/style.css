@@ -57,12 +57,72 @@ header, .bar, .row { display: flex; align-items: center; gap: 6px; padding: 4px 
 #scale span:nth-child(10) { transform: translateX(calc(-100% - 3px)); }
 #scale i { position: absolute; bottom: 0; width: 1px; height: 7px; background: #fff; }
 #scale b { position: absolute; bottom: 0; margin-left: -6px; border: 6px solid transparent; border-top: 10px solid var(--amber); border-bottom: 0; }
-#waterfall { position: relative; height: 150px; flex: none; cursor: crosshair; touch-action: manipulation; border-bottom: 1px solid var(--line); overflow: hidden; }
-@media (min-width: 1000px) and (min-height: 800px) { #waterfall { height: 220px; } }
+:root { --fall: 150px; }
+#waterfall { position: relative; height: var(--fall); flex: none; cursor: crosshair; touch-action: manipulation; border-bottom: 1px solid var(--line); overflow: hidden; }
+@media (min-width: 1000px) and (min-height: 800px) { :root { --fall: 220px; } }
 #picture { width: 100%; height: 100%; display: block; }
+#letters { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 #hint { position: absolute; left: 8px; bottom: 4px; font-size: 12px; color: rgb(255 255 255 / .75); pointer-events: none; }
 #band { position: absolute; top: 0; bottom: 0; border: solid var(--cyan); border-width: 0 1.5px; pointer-events: none; }
 #unlock { position: absolute; top: 60%; padding: 3px 8px; border: 1px solid var(--amber); border-radius: 6px; background: rgb(11 12 14 / .85); color: var(--amber); font: 13px var(--mono); white-space: nowrap; }
+
+.view { width: 32px; height: 28px; display: grid; place-items: center; border-radius: 6px; color: var(--dim); flex: none; }
+.view:hover { color: #fff; background: rgb(255 255 255 / .1); }
+.view svg { width: 20px; height: 20px; }
+/* over the corner of the waterfall, which is right before it */
+.corner { position: relative; height: 0; }
+.corner .view { position: absolute; right: 42px; bottom: 7px; background: rgb(11 12 14 / .75); }
+.corner .minimize { right: 6px; }
+/* what lies over the waterfall is kept off the newest */
+.rising #picture { transform: scaleY(-1); }
+.rising #hint { bottom: auto; top: 4px; }
+.rising .corner .view { bottom: calc(var(--fall) - 35px); }
+#no-waterfall { display: flex; align-items: center; justify-content: space-between; flex: none; padding: 4px 12px 4px 14px; border-bottom: 1px solid var(--line); color: var(--dim); font-size: 13px; }
+#no-waterfall:hover { color: #fff; background: rgb(255 255 255 / .07); }
+#no-waterfall svg { width: 20px; height: 20px; }
+/* as wide as its zoom, if that leaves enough for the rest */
+#tall { --base: 116px; position: relative; width: calc(var(--base) * var(--zoom, 1)); max-width: calc(100% - 250px); flex: none; display: flex; flex-direction: column; border-left: 1px solid var(--line); }
+@media (min-width: 1000px) {
+  #tall { --base: 176px; max-width: calc(100% - 660px); }
+  /* it takes its room from the history first, so that the side that is dragged is the one that moves */
+  body[data-view=tall] #receive { flex: 0 1 calc((100% - 176px) * .63); }
+  body[data-view=tall] #history { min-width: 290px; }
+}
+#widen { position: absolute; top: 0; bottom: 0; left: -6px; width: 12px; z-index: 1; cursor: ew-resize; touch-action: none; }
+#widen::after { content: ''; position: absolute; top: calc(50% - 18px); left: 4px; width: 4px; height: 36px; border-radius: 2px; background: var(--dim); opacity: .6; }
+#widen:hover::after, #widen.on::after { background: var(--cyan); opacity: 1; }
+@media (min-width: 1000px) { #widen { left: auto; right: -6px; } }
+#history { container-type: inline-size; }
+@container (max-width: 340px) {
+  #history h2 { font-size: 16px; }
+  #history .bar { padding-right: 2px; gap: 4px; }
+  #history .chip { padding: 5px 9px; }
+}
+@media (max-width: 999.9px) { body[data-tab=history] #tall { display: none; } }
+/* what is beside the tall one can be narrow, however wide the page is */
+#receive { container-type: inline-size; }
+@container (max-width: 375px) {
+  .logo { display: none; }
+  #receive :is(h1, h2) { font-size: 17px; white-space: nowrap; }
+  #receive :is(.bar, header) { padding-left: 10px; gap: 2px; }
+}
+@container (max-width: 300px) {
+  #receive dd { font-size: 13px; }
+  #telemetry div { padding-left: 8px; }
+  #receive .icon { width: 36px; }
+  #receive .text { padding: 8px 6px; }
+  #receive .pill { padding: 7px 10px; }
+  #receive .pill svg { display: none; }
+}
+#tall .bar { padding: 4px; gap: 2px; }
+@media (max-width: 999.9px) {
+  #tall .bar { flex-wrap: wrap; justify-content: end; padding: 1px 4px; }
+  #tall .bar .view { height: 24px; }
+  #tall #pitch { order: 1; flex: 1 0 100%; padding: 1px; }
+}
+#pitch { flex: 1; min-width: 0; padding: 4px; color: var(--dim); font: 13px var(--mono); white-space: nowrap; }
+#pitch.on { color: var(--amber); }
+#keying { flex: 1; min-height: 0; width: 100%; display: block; background: #02030f; cursor: pointer; }
 
 #telemetry { display: flex; border-bottom: 1px solid var(--line); padding: 7px 0; }
 #telemetry div { flex: 1; padding-left: 12px; }

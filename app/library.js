@@ -70,6 +70,13 @@ export class Library {
     return this.#write((messages, sounds) => { messages.delete(id); sounds.delete(id) })
   }
 
+  /** Deletes these, and their sound. */
+  deleteAll(ids) {
+    const gone = new Set(ids)
+    this.messages = this.messages.filter((m) => !gone.has(m.id))
+    return this.#write((messages, sounds) => { for (const id of gone) { messages.delete(id); sounds.delete(id) } })
+  }
+
   /** All of its own sound, or null. */
   async sound(id) {
     if (!this.#db || !this.get(id)?.audio) return null

@@ -4,7 +4,7 @@ import { Player } from './player.js'
 import { RATE, wav } from './recording.js'
 import { DISPLAY, FILE, Session } from './session.js'
 import { certain, guessGoesOn, isCall, textOf } from './transcript.js'
-import { HEIGHT } from './waterfall.js'
+import { HEIGHT, KEPT, ROW } from './waterfall.js'
 
 const $ = (id) => document.getElementById(id)
 const LINES = {
@@ -18,6 +18,10 @@ const LINES = {
   save: 'M12,3v12M7,10.5l5,5l5,-5M4,20h16',
   file: 'M6,3h8l5,5v13h-13zM14,3v5h5',
   receive: 'M8.5,21L12,11L15.5,21M9.8,17.5h4.4M12,11a1.6,1.6 0,1 0,-0.01 0M8.5,12.5a4.8,4.8 0,0 1,0 -6.5M15.5,6a4.8,4.8 0,0 1,0 6.5M5.8,15a8.5,8.5 0,0 1,0 -11.5M18.2,3.5a8.5,8.5 0,0 1,0 11.5',
+  wide: 'M3,7.5h18v9H3zM9,7.5v9',
+  tall: 'M7.5,3h9v18h-9zM7.5,9h9',
+  minimize: 'M5,18h14',
+  restore: 'M6,14.5L12,8.5L18,14.5',
   settings: 'M12,8.8a3.2,3.2 0,1 1,-0.01 0zM10.3,2.8h3.4l0.6,2.6l1.9,1.1l2.6,-0.8l1.7,3l-2,1.8v2.2l2,1.8l-1.7,3l-2.6,-0.8l-1.9,1.1l-0.6,2.6h-3.4l-0.6,-2.6l-1.9,-1.1l-2.6,0.8l-1.7,-3l2,-1.8v-2.2l-2,-1.8l1.7,-3l2.6,0.8l1.9,-1.1z',
 }
 const SOLID = { bookmarked: LINES.bookmark, play: 'M8,5v14l11,-7z', stop: 'M7,7h10v10H7z' }
@@ -127,6 +131,10 @@ picture.height = HEIGHT
 const paint = picture.getContext('2d')
 const image = paint.createImageData(COLUMNS, HEIGHT)
 const pointer = el('b')
+const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim()
+const MONO = css('--mono')
+const COLOR = { call: css('--cyan'), lanes: [css('--green'), css('--peach')] }
+const BESIDE = 25               // Hz from the pitch of a signal to the edge of what is seen of it
 for (let hz = LOW; hz <= HIGH; hz += 100) {
   const label = el('span', { textContent: hz === HIGH ? 'Hz' : hz })
   label.style.left = place(hz)
@@ -154,9 +162,31 @@ $('waterfall').onkeydown = (e) => {
   e.preventDefault()
 }
 
+const OTHER = { wide: ['tall', 'Show the waterfall tall, with only the signal that is copied'], tall: ['wide', 'Show the waterfall wide, to choose a signal'] }
+const turns = document.querySelectorAll('.view:not(.minimize)')
+for (const e of turns) e.onclick = () => session.set('view', OTHER[session.settings.view][0])
+for (const e of document.querySelectorAll('.minimize')) e.onclick = () => session.set('minimized', true)
+$('no-waterfall').onclick = () => session.set('minimized', false)
+
+function drawView() {
+  const { settings } = session
+  if (!OTHER[settings.view]) settings.view = 'tall'
+  const view = settings.minimized ? 'off' : settings.view
+  $('scale').hidden = $('waterfall').hidden = document.querySelector('.corner').hidden = view !== 'wide'
+  $('tall').hidden = view !== 'tall'
+  document.body.dataset.view = view
+  document.body.classList.toggle('rising', settings.rising)
+  $('no-waterfall').hidden = view !== 'off'
+  const [other, label] = OTHER[settings.view]
+  for (const e of turns) { setIcon(e, other); e.title = label; e.setAttribute('aria-label', label) }
+  if (view === 'wide') drawWaterfall()
+  if (view === 'tall') drawTall()
+}
+
 function drawWaterfall() {
   new Uint32Array(image.data.buffer).set(session.waterfall.pixels)
   paint.putImageData(image, 0, 0)
+  drawLetters()
   const { lock } = session
   const hz = lock ?? (session.signal ? session.telemetry.hz : null)
   pointer.hidden = hz == null
@@ -173,6 +203,194 @@ function drawWaterfall() {
   const right = lock < (LOW + HIGH) / 2
   $('unlock').style.left = right ? `calc(${place(lock + width / 2)} + 6px)` : ''
   $('unlock').style.right = right ? '' : `calc(${100 - (lock - width / 2 - LOW) / (HIGH - LOW) * 100}% + 6px)`
+}
+
+/** How far down this is, which is so far from the newest. */
+const upright = (y, high) => session.settings.rising ? high - y : y
+
+/** By their key, the words that these letters make. */
+function wordsOf(letters) {
+  const words = new Map()
+  for (const l of letters) words.set(l.word, (words.get(l.word) ?? '') + l.text)
+  return words
+}
+const colorOf = (l, words) => isCall(words.get(l.word)) ? COLOR.call : COLOR.lanes[l.lane]
+
+/** Each character level with its keying, one step further to the side than the one before it, so that a word can be read. */
+function drawLetters() {
+  const c = $('letters')
+  c.hidden = !session.settings.letters
+  if (c.hidden) return
+  const [wide, high] = [c.clientWidth, c.clientHeight]
+  const [w, h] = [wide, high].map((v) => Math.round(v * devicePixelRatio))
+  if (c.width !== w || c.height !== h) { c.width = w; c.height = h }
+  const g = c.getContext('2d')
+  g.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0)
+  g.clearRect(0, 0, wide, high)
+  g.font = `bold 13px ${MONO}`
+  g.textBaseline = 'middle'
+  g.lineJoin = 'round'
+  const step = g.measureText('0').width + 1
+  const { waterfall } = session
+  const words = wordsOf(waterfall.letters)
+  for (const l of waterfall.letters) {
+    if (waterfall.y(l.to) > HEIGHT) continue
+    const word = words.get(l.word)
+    const left = l.hz > LOW + (HIGH - LOW) * 0.75         // no room to the right of it
+    const side = left ? -1 : 1
+    const x = (l.hz - LOW + side * BESIDE) / (HIGH - LOW) * wide + side * 4
+    const [top, bottom] = [l.to, l.from].map((row) => upright(waterfall.y(row) / HEIGHT * high, high)).sort((a, b) => a - b)
+    const y = (top + bottom) / 2
+    const at = left ? x - 6 - (word.length - l.column) * step : x + 6 + l.column * step
+    g.globalAlpha = l.maybe ? 0.55 : 1
+    g.fillStyle = colorOf(l, words)
+    g.fillRect(x - 1, top, 2, Math.max(2, bottom - top))
+    g.strokeStyle = 'rgb(2 3 15 / .85)'
+    g.lineWidth = 4
+    g.strokeText(l.text, at, y)
+    g.fillText(l.text, at, y)
+  }
+}
+
+// -- the tall one: only the signal that is copied, with its dits and dahs --
+
+const SPEED = 48                // px a second: a dit at 20 WPM is 3; with the zoom, up to twice that
+const strip = document.createElement('canvas')
+const calm = matchMedia('(prefers-reduced-motion: reduce)')
+let shownRow = 0                // what is on top; it goes evenly, though the rows come a few at a time
+let shownAt = 0
+let tallLetters = []            // {y, word}, for a tap
+
+const heardHz = () => session.lock ?? session.waterfall.down?.hz ?? session.waterfall.marks.at(-1)?.hz ?? session.telemetry.hz ?? null
+
+$('pitch').onclick = () => session.setLock(session.lock == null ? heardHz() : null)
+$('keying').onclick = (e) => {
+  const at = tallLetters.reduce((best, l) => Math.abs(l.y - e.offsetY) < Math.abs((best?.y ?? Infinity) - e.offsetY) ? l : best, null)
+  if (at && Math.abs(at.y - e.offsetY) < 20) session.replayWord(at.word)
+}
+
+/** As wide as it may be is up to the page: what it is then is the zoom. */
+const usualWidth = () => parseFloat(getComputedStyle($('tall')).getPropertyValue('--base'))
+const zoomOf = () => Math.max(1, Math.min(2, $('tall').offsetWidth / usualWidth()))
+function setZoom(zoom, keep = true) {
+  session.settings.zoom = Math.max(1, Math.min(2, zoom))
+  $('tall').style.setProperty('--zoom', session.settings.zoom)
+  if (keep) session.set('zoom', zoomOf()); else changed()
+}
+$('widen').onpointerdown = (e) => {
+  if (e.button) return
+  e.preventDefault()
+  const handle = $('widen')
+  const [from, was, usual] = [e.clientX, $('tall').offsetWidth, usualWidth()]
+  // on a narrow page it is at the right edge, and its left side is dragged
+  const way = matchMedia('(min-width: 1000px)').matches ? 1 : -1
+  let moved = false
+  handle.setPointerCapture(e.pointerId)
+  handle.classList.add('on')
+  handle.onpointermove = (m) => { moved = true; setZoom((was + way * (m.clientX - from)) / usual, false) }
+  handle.onlostpointercapture = () => {
+    handle.onpointermove = handle.onlostpointercapture = null
+    handle.classList.remove('on')
+    if (moved) setZoom(session.settings.zoom)
+  }
+}
+$('widen').ondblclick = () => setZoom(1)
+$('widen').onkeydown = (e) => {
+  const zoom = { ArrowLeft: zoomOf() - 0.1, ArrowRight: zoomOf() + 0.1, Home: 1, End: 2 }[e.key]
+  if (zoom == null) return
+  setZoom(zoom)
+  e.preventDefault()
+}
+
+function drawTall() {
+  const { waterfall, lock, settings } = session
+  $('tall').style.setProperty('--zoom', settings.zoom)
+  const zoom = zoomOf()
+  $('widen').setAttribute('aria-valuenow', Math.round(zoom * 100))
+  const hz = heardHz()
+  $('pitch').disabled = hz == null
+  $('pitch').classList.toggle('on', lock != null)
+  say('pitch', lock != null ? `${Math.round(lock)} Hz ×` : hz != null ? `Lock ${Math.round(hz)}` : '– Hz')
+  $('pitch').title = lock != null ? 'Let go of this pitch' : 'Lock on to this pitch'
+
+  const c = $('keying')
+  const [wide, high] = [c.clientWidth, c.clientHeight]
+  if (!wide || !high) return
+  const [w, h] = [wide, high].map((v) => Math.round(v * devicePixelRatio))
+  if (c.width !== w || c.height !== h) { c.width = w; c.height = h }
+
+  const now = performance.now()
+  const moving = session.live && session.progress == null && !calm.matches
+  const { rows } = waterfall
+  const passed = (now - shownAt) / 1000 / ROW
+  shownAt = now
+  shownRow = moving ? Math.max(rows - 5, Math.min(rows, shownRow + passed * (1 + (rows - 2 - shownRow) * 0.1))) : rows
+  const px = SPEED * zoom * ROW   // to a row
+  const yOf = (row) => upright((shownRow + 0.5 - row) * px, high)
+  /** From top to bottom, whichever of them is newer. */
+  const span = ({ from, to }) => [yOf(from), yOf(to)].sort((a, b) => a - b)
+
+  // each row is around the pitch of the mark that is nearest: two stations are both in the middle
+  const marks = waterfall.down ? [...waterfall.marks, waterfall.down] : waterfall.marks
+  let i = marks.length - 1
+  const hzOf = (row) => {
+    if (lock != null) return lock
+    while (i > 0 && row < (marks[i].from + marks[i - 1].to) / 2) i--
+    return marks[i]?.hz ?? hz ?? 600
+  }
+  const across = Math.round(settings.width / ((HIGH - LOW) / (COLUMNS - 1)) / 2) * 2 + 1
+  const count = Math.min(KEPT, Math.ceil(high / px) + 6)
+  if (strip.width !== across || strip.height !== count) { strip.width = across; strip.height = count }
+  const s = strip.getContext('2d')
+  const picture = s.createImageData(across, count)
+  waterfall.around(new Uint32Array(picture.data.buffer), across, hzOf)
+  s.putImageData(picture, 0, 0)
+
+  const g = c.getContext('2d')
+  g.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0)
+  g.globalAlpha = 1
+  g.clearRect(0, 0, wide, high)
+  const lane = Math.min(72 * zoom, wide * 0.42)          // of the signal; the letters are beside it
+  g.globalAlpha = 0.5
+  g.save()
+  g.translate(0, yOf(rows + 0.5))
+  if (settings.rising) g.scale(1, -1)
+  g.drawImage(strip, 0, 0, lane, count * px)
+  g.restore()
+
+  // darker behind the marks, so that the gaps between them are seen
+  g.globalAlpha = 0.7
+  g.fillStyle = '#02030f'
+  const thick = 18 * zoom
+  g.fillRect((lane - thick) / 2, 0, thick, high)
+
+  const words = wordsOf(waterfall.letters)
+  for (const m of marks) {
+    const [top, bottom] = span(m)
+    if (top > high || bottom < 0) continue
+    g.globalAlpha = (m.letter ? m.letter.maybe ? 0.6 : 1 : 0.65) * (0.45 + 0.55 * m.strength)
+    g.fillStyle = m.letter ? colorOf(m.letter, words) : '#c4c8cc'
+    g.fillRect((lane - thick) / 2, top, thick, Math.max(1.5, bottom - top))
+  }
+
+  tallLetters = []
+  if (settings.letters) {
+    g.font = `bold ${Math.round(10 + 5 * zoom)}px ${MONO}`
+    g.textBaseline = 'middle'
+    const step = g.measureText('0').width
+    const room = Math.max(1, Math.floor((wide - lane - 12) / step))
+    for (const l of waterfall.letters) {
+      const [top, bottom] = span(l)
+      const y = (top + bottom) / 2
+      if (y > high + 10 || y < -10) continue
+      g.globalAlpha = l.maybe ? 0.55 : 1
+      g.fillStyle = colorOf(l, words)
+      g.fillRect(lane + 3, top, 2, Math.max(2, bottom - top))
+      g.fillText(l.text, lane + 9 + l.column % room * step, y)
+      tallLetters.push({ y, word: l.word })
+    }
+  }
+  if (moving) changed()
 }
 
 function drawTelemetry() {
@@ -325,6 +543,7 @@ let deleting = null
 function drawHistory() {
   const messages = onlyBookmarks ? session.library.messages.filter((m) => m.audio) : session.library.messages
   $('all').setAttribute('aria-pressed', !onlyBookmarks)
+  $('clear-history').disabled = !session.library.messages.length
   $('bookmarks').setAttribute('aria-pressed', onlyBookmarks)
   nothing.textContent = messages.length ? '' : onlyBookmarks ? 'No bookmarks yet. A bookmark keeps the sound of a transmission, to practice with.' : 'Nothing received yet.'
   drawList($('past'), messages, past, chosenIn, (m) => {
@@ -350,6 +569,21 @@ function drawHistory() {
   if (messages.length) nothing.remove(); else $('past').append(nothing)
 }
 $('delete-yes').onclick = () => { session.delete(deleting); $('delete').close() }
+
+const count = (n, what) => `${n} ${what}${n === 1 ? '' : 's'}`
+$('clear-history').onclick = () => {
+  const { messages } = session.library
+  const marked = messages.filter((m) => session.isBookmarked(m)).length
+  const others = messages.length - marked
+  $('clear-text').textContent = others ? `This deletes ${count(others, 'transmission')} from this browser, for good.` : 'There are only bookmarks.'
+  $('clear-marked-row').hidden = !marked
+  $('clear-marked-text').textContent = `Also delete ${count(marked, 'bookmark')}, with the sound`
+  $('clear-marked').checked = false             // never by accident
+  $('clear-marked').onchange = () => { $('clear-yes').disabled = !others && !$('clear-marked').checked }
+  $('clear-marked').onchange()
+  $('clear-all').showModal()
+}
+$('clear-yes').onclick = () => { session.clearHistory($('clear-marked').checked); $('clear-all').close() }
 
 async function save(m) {
   const pcm = await session.library.sound(m.id)
@@ -394,7 +628,7 @@ $('act').onclick = () => session.problem?.act?.()
 $('dismiss').onclick = () => session.dismiss()
 
 function draw() {
-  drawFrame(); drawSource(); drawWaterfall(); drawTelemetry(); drawCopy(); drawPlayer(); drawHistory(); drawSettings()
+  drawFrame(); drawSource(); drawView(); drawTelemetry(); drawCopy(); drawPlayer(); drawHistory(); drawSettings()
 }
 let due = false
 /** Draws with the next frame, and not at all while the page is hidden. */

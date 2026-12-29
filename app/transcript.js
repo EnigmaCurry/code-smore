@@ -8,12 +8,21 @@ const APART = 30        // Hz; one station wanders by less than ten
 /** Words of their own, though they are often keyed close to the next. */
 const SIGNS = new Set(['<BK>', '<KN>', '<SK>', '<AS>', '+', '=', 'R~'])
 const SLOW = 13         // when the speed is not known: rather too much sound than too little
+const USUAL = 20        // the same, for where a character is on the waterfall
 
 const CODE = {
   A: '.-', B: '-...', C: '-.-.', D: '-..', E: '.', F: '..-.', G: '--.', H: '....', I: '..', J: '.---', K: '-.-', L: '.-..', M: '--',
   N: '-.', O: '---', P: '.--.', Q: '--.-', R: '.-.', S: '...', T: '-', U: '..-', V: '...-', W: '.--', X: '-..-', Y: '-.--', Z: '--..',
   1: '.----', 2: '..---', 3: '...--', 4: '....-', 5: '.....', 6: '-....', 7: '--...', 8: '---..', 9: '----.', 0: '-----',
 }
+
+/** Of the prosigns and the signs, which are timed as before. */
+const MORE = {
+  '<BK>': '-...-.-', '<KN>': '-.--.', '<SK>': '...-.-', '<AS>': '.-...', '+': '.-.-.', '=': '-...-',
+  '.': '.-.-.-', ',': '--..--', '?': '..--..', '/': '-..-.', '-': '-....-',
+}
+/** Its dits and dahs, or null if they are not known. */
+export const codeOf = (token) => CODE[token] ?? MORE[token] ?? null
 
 /** How long this character or prosign takes to key, about. */
 export function keyingSeconds(token, wpm) {
@@ -23,13 +32,25 @@ export function keyingSeconds(token, wpm) {
   return units * 1.2 / Math.max(wpm, 5)
 }
 
+/**
+ * When this character or prosign was on the air, about, in the seconds of its token's time: {from, to}. The decoder hears
+ * a character only as its first element ends, and says that time; of a prosign, and only of that, it says the beginning.
+ */
+export function keyed({ text, at }, wpm) {
+  wpm ??= USUAL
+  const unit = 1.2 / Math.max(wpm, 5)
+  const dit = CODE[text] ? CODE[text][0] === '.' : '.?+'.includes(text)
+  const from = text.startsWith('<') || text === 'R~' ? at : at - (dit ? 0.75 : 2.8) * unit
+  return { from, to: from + keyingSeconds(text, wpm) - unit }
+}
+
 /** What the decoder says, for the screen: tokens are {text, at, hz}. */
 export function parseCopy(json) {
   const c = JSON.parse(json)
   const round = (v, by = 1) => v == null ? null : Math.round(v * by)
   return {
     tokens: c.tokens.map(([text, at, hz]) => ({ text, at, hz })),
-    guess: c.guess, pitch: c.pitch, end: c.end, signal: c.signal, level: c.level,
+    guess: c.guess, guesses: (c.guesses ?? []).map(([text, at, hz]) => ({ text, at, hz })), marks: c.marks ?? [], down: c.down ?? null, pitch: c.pitch, end: c.end, signal: c.signal, level: c.level,
     telemetry: { wpm: c.wpm, snr: round(c.snr), hz: round(c.hz), rst: c.rst, confidence: round(c.confidence, 100) },
   }
 }

@@ -2,7 +2,7 @@
 import { Library } from './library.js'
 import { Player } from './player.js'
 import { RATE } from './recording.js'
-import { add, EMPTY, textOf } from './transcript.js'
+import { add, EMPTY, keyed, textOf } from './transcript.js'
 import { Waterfall } from './waterfall.js'
 
 const MARGIN = 0.5
@@ -15,7 +15,7 @@ export const DISPLAY = 'display'
 export const FILE = 'file'
 const END = { tokens: [], guess: '', pitch: null, end: true, signal: false, level: -100, telemetry: {} }
 
-const DEFAULTS = { width: 120, size: 22, guess: true, screenOn: true, deaf: true, source: '', output: '' }
+const DEFAULTS = { width: 120, size: 22, guess: true, letters: true, view: 'tall', minimized: false, rising: true, zoom: 1, screenOn: true, deaf: true, source: '', output: '' }
 
 export class Session {
   /** Called when anything here has changed. */
@@ -61,6 +61,8 @@ export class Session {
 
   constructor() {
     try { Object.assign(this.settings, JSON.parse(localStorage.getItem('settings') ?? '{}')) } catch { /* the defaults */ }
+    // as it was saved when that was a third view
+    if (this.settings.view === 'off') Object.assign(this.settings, { view: 'tall', minimized: true })
     this.source = this.settings.source
     this.#worker = new Worker(new URL('worker.js', import.meta.url), { type: 'module' })
     this.#worker.onmessage = ({ data }) => this.#on[data.type](data)
@@ -270,6 +272,8 @@ export class Session {
 
   #on = {
     copy: ({ id, offset, copy, rows }) => {
+      const from = this.#receivings.get(id)
+      if (from) from.row ??= this.waterfall.rows
       this.#take(id, offset, copy)
       this.waterfall.add(rows)
       if (this.#receiving?.id === id) {
@@ -300,6 +304,16 @@ export class Session {
     const was = this.transcript
     const now = add(was, copy, { offset, epoch: from.epoch, run: this.#run, after: from.after, file: from.file })
     this.transcript = now
+    const row = from.row ?? this.waterfall.rows
+    this.waterfall.forget()
+    this.waterfall.key(copy.marks ?? [], copy.down ?? null, row)
+    this.#annotate(now, copy, offset, row)
+    if (this.settings.guess && !copy.end && copy.guesses?.length) {
+      // in the words that it would make
+      const guess = { ...copy, tokens: copy.guesses }
+      this.#annotate(add(now, guess, { offset, epoch: from.epoch, run: this.#run, after: from.after }), guess, offset, row, true)
+    }
+    this.waterfall.match()
     // those that were open, or are new, and are not open any more
     const open = now.open ? now.messages.at(-1) : null
     const before = was.messages.at(-1)?.id ?? 0
@@ -307,6 +321,18 @@ export class Session {
     if (open && copy.tokens.length && performance.now() - this.#saved > 10_000) {
       this.#saved = performance.now()       // while it is being received, so that it is not lost with the page
       this.#keep(this.library.add(open))
+    }
+  }
+
+  /** Writes what was copied on the waterfall, in the words and lanes of the transcript. */
+  #annotate(transcript, copy, offset, row, maybe = false) {
+    for (const token of copy.tokens) {
+      if (!token.text.trim()) continue
+      const at = offset + token.at
+      const m = transcript.messages.findLast((m) => m.words[0].from <= at)
+      if (!m) continue
+      const word = m.words.findLast((w) => w.from <= at).from
+      this.waterfall.write({ text: token.text, word, hz: token.hz ?? m.pitch, lane: m.lane, ...keyed(token, copy.telemetry.wpm ?? m.telemetry.wpm), maybe }, row)
     }
   }
 
@@ -351,6 +377,14 @@ export class Session {
     return this.#keep(this.library.delete(m.id))
   }
 
+  /** All that was received before; the bookmarks only if they are to go too. */
+  clearHistory(bookmarksToo) {
+    const gone = this.library.messages.filter((m) => bookmarksToo || !this.isBookmarked(m)).map((m) => m.id)
+    if (gone.includes(this.clip?.message.id)) this.closeClip()
+    for (const id of gone) this.pending.delete(id)
+    return this.#keep(this.library.deleteAll(gone))
+  }
+
   clearCopy() {
     const t = this.transcript
     this.transcript = t.open ? { ...t, messages: t.messages.slice(-1) } : EMPTY
@@ -382,6 +416,12 @@ export class Session {
     this.clip = { message, word, pcm, title: word?.text ?? textOf(message) }
     this.onchange()
     await this.playClip()
+  }
+
+  /** What `word` of a letter on the waterfall says: that word. */
+  replayWord(from) {
+    const message = this.transcript.messages.findLast((m) => m.words.some((w) => w.from === from))
+    if (message) return this.replay(message, message.words.find((w) => w.from === from))
   }
 
   async playClip() {
