@@ -5,7 +5,9 @@ import test from 'node:test'
 import { COLUMNS, Decoder } from '../site/decoder.js'
 import { fromHsv, toHsv, typed } from '../site/picker.js'
 import { keyingOf, marksOf, Tape } from '../site/keying.js'
+import { waveformOf } from '../site/player.js'
 import { RATE, Recording, Resampler, wav } from '../site/recording.js'
+import { wordClipOf } from '../site/session.js'
 import { apart, contrast, hex, isTheme, lch, random, scheme, USUAL } from '../site/theme.js'
 import { add, beganAt, certain, EMPTY, guessGoesOn, isCall, keyed, parseCopy, textOf } from '../site/transcript.js'
 import { column, HEIGHT, KEPT, Waterfall } from '../site/waterfall.js'
@@ -342,4 +344,107 @@ test('the tape of a long recording, piece by piece', () => {
   assert.equal(marks.map((m) => m[1]).join(''), 'CCCCQQQQ'.repeat(30))
   for (let i = 0; i < 30; i++) near(marks[i * 8][0], 2 + i * 2, 0.02)
   assert.equal(all[0].lane, 1)
+})
+
+function fakeSound(samples, rate = RATE) {
+  let reads = 0
+  let maxChunk = 0
+  const buffer = {
+    length: samples.length,
+    copyFromChannel(to, channel, start = 0) {
+      assert.equal(channel, 0)
+      reads++
+      maxChunk = Math.max(maxChunk, to.length)
+      to.set(samples.subarray(start, start + to.length))
+    },
+  }
+  return { buffer, seconds: samples.length / rate, get reads() { return reads }, get maxChunk() { return maxChunk } }
+}
+
+test('waveform peaks, normalization, floor, and edge cases', () => {
+  // positive and negative peaks normalized to the loudest bucket
+  const s = fakeSound(Float32Array.of(0.1, 0.2, -0.8, 0.1, 0, 0, 0.4, -0.1))
+  const four = waveformOf(s, 4)
+  assert.equal(four.length, 4)
+  const want = [0.25, 1, 0, 0.5]
+  want.forEach((v, i) => near(four[i], v, 1e-6))
+
+  // mutating the returned array does not alter the cached envelope
+  four[1] = 0
+  near(waveformOf(s, 4)[1], 1, 1e-6)
+
+  // quiet signal above the 0.01 floor scales up to 1; below the floor stays scaled by 0.01
+  near(waveformOf(fakeSound(Float32Array.of(0.05, 0.025)), 2)[0], 1, 1e-6)
+  near(waveformOf(fakeSound(Float32Array.of(0.004, 0.002)), 2)[0], 0.4, 1e-6)
+  near(waveformOf(fakeSound(Float32Array.of(0.004, 0.002)), 2)[1], 0.2, 1e-6)
+
+  // silence stays flat at 0
+  assert.deepEqual([...waveformOf(fakeSound(new Float32Array(256)), 8)], Array(8).fill(0))
+
+  // short clip with fewer samples than bars upsamples cleanly
+  const short = waveformOf(fakeSound(Float32Array.of(0, 1, 0.5)), 6)
+  assert.deepEqual([...short], [0, 0, 1, 1, 0.5, 0.5])
+  near(waveformOf(fakeSound(Float32Array.of(-0.5)), 1)[0], 1, 1e-6)
+
+  // empty / invalid inputs
+  const empty = fakeSound(new Float32Array(0))
+  assert.equal(waveformOf(empty, 10).length, 0)
+  assert.equal(empty.reads, 0)
+  for (const bad of [0, -4, 0.5, NaN, Infinity]) assert.equal(waveformOf(s, bad).length, 0)
+  for (const bad of [null, undefined, {}]) assert.equal(waveformOf(bad, 10).length, 0)
+})
+
+test('waveform reads long clips in bounded chunks, caches per buffer, and preserves spikes', () => {
+  const samples = new Float32Array(200_000)
+  samples[65_535] = 0.25        // right at chunk boundary
+  samples[70_000] = -0.5        // inside chunk 2
+  samples[199_999] = 1.0        // very last sample
+  const s = fakeSound(samples)
+
+  const a = waveformOf(s, 100)
+  assert.equal(s.reads, Math.ceil(200_000 / 65536))
+  assert.ok(s.maxChunk <= 65536)
+  near(a[32], 0.25, 1e-6)
+  near(a[35], 0.5, 1e-6)
+  near(a[99], 1, 1e-6)
+
+  // subsequent redraws / resizes hit the cache without re-reading the buffer
+  const b = waveformOf(s, 50)
+  const c = waveformOf(s, 300)
+  assert.equal(s.reads, Math.ceil(200_000 / 65536))
+  assert.equal(b.length, 50)
+  assert.equal(c.length, 300)
+  near(b[17], 0.5, 1e-6)
+  near(b[49], 1, 1e-6)
+  near(c[299], 1, 1e-6)
+})
+
+test('a word clicked in an opened recording becomes its own clip', () => {
+  const pcm = noise(10)
+  key(pcm, '-.-. --.-', 2, 600, 0.2)
+  key(pcm, '-.. .', 6, 600, 0.2)
+  const file = { sound: fakeSound(pcm), tape: { offset: 100 } }
+  const message = {
+    words: [
+      { text: 'CQ', from: 102.17, to: 103.7 },
+      { text: 'DE', from: 106.17, to: 106.7 },
+    ],
+    telemetry: { wpm: 20, hz: 600 },
+    pitch: 600,
+    lane: 1,
+  }
+  const clip = wordClipOf(file, message, message.words[1], (samples, rate) => fakeSound(samples, rate))
+  assert.ok(clip)
+  assert.equal(clip.title, 'DE')
+  assert.equal(clip.message, message)
+  assert.equal(clip.word, message.words[1])
+  assert.ok(clip.sound.seconds > 0.5 && clip.sound.seconds < 2)
+  assert.equal(clip.keying.letters.map((l) => l.text).join(''), 'DE')
+  assert.equal(clip.keying.marks.map((m) => m.letter?.text).join(''), 'DDDE')
+  const wave = waveformOf(clip.sound, 40)
+  assert.equal(wave.length, 40)
+  near(Math.max(...wave), 1, 1e-6)
+
+  // out-of-range word produces no clip
+  assert.equal(wordClipOf(file, message, { text: 'X', from: 200, to: 201 }, (samples, rate) => fakeSound(samples, rate)), null)
 })
