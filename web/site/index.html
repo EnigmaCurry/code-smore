@@ -26,7 +26,7 @@
       <span data-icon="mic" id="source-icon"></span>
       <select id="source" aria-label="Where the sound comes from"></select>
       <input type="file" id="file" accept="audio/*,.flac,.wav,.ogg,.mp3,.m4a" hidden>
-      <button id="show-waterfall" class="chip" title="Show the waterfall" hidden><span id="waterfall-icon"></span>Waterfall</button>
+      <button id="show-waterfall" class="chip" aria-label="Show the waterfall" title="Show the waterfall" hidden><span id="waterfall-icon"></span><span>Waterfall</span></button>
       <span id="live">
         <span class="level" title="Level of the sound"><i id="level"></i></span>
         <span class="rec"></span><time id="time"></time>
@@ -93,19 +93,26 @@
     <button class="chip" value="80">80 Hz</button><button class="chip" value="120">120 Hz</button><button class="chip" value="200">200 Hz</button></fieldset>
   <fieldset data-setting="size"><legend>Size of the copy text</legend>
     <button class="chip" value="18">Small</button><button class="chip" value="22">Medium</button><button class="chip" value="28">Large</button></fieldset>
-  <fieldset id="theme" aria-describedby="theme-about"><legend>Colors</legend>
-    <p class="dim" id="theme-about">Choose two, and the rest of the page is made to go with them. One that is too dark to read is made lighter.</p>
-    <div class="picker" role="group" aria-labelledby="color-1"><span id="color-1">Color 1</span>
-      <div class="shades" tabindex="0" role="slider" aria-label="Shade" aria-valuemin="0" aria-valuemax="100"><i></i></div>
-      <div class="hues" tabindex="0" role="slider" aria-label="Hue" aria-valuemin="0" aria-valuemax="360"><i></i></div>
-      <input type="text" maxlength="7" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="Code of the color">
+  <fieldset id="theme"><legend>Colors</legend>
+    <div class="modes">
+      <button class="chip" data-mode="dark">Dark</button><button class="chip" data-mode="light">Light</button>
+      <button class="chip" id="theme-random">Random</button><button class="chip" id="theme-reset">Reset to default</button>
     </div>
-    <div class="picker" role="group" aria-labelledby="color-2"><span id="color-2">Color 2</span>
-      <div class="shades" tabindex="0" role="slider" aria-label="Shade" aria-valuemin="0" aria-valuemax="100"><i></i></div>
-      <div class="hues" tabindex="0" role="slider" aria-label="Hue" aria-valuemin="0" aria-valuemax="360"><i></i></div>
-      <input type="text" maxlength="7" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="Code of the color">
-    </div>
-    <button class="chip" id="theme-random">Random</button><button class="chip" id="theme-reset">Reset to default</button></fieldset>
+    <details id="choose-colors">
+      <summary>Choose colors</summary>
+      <div id="swatches" role="group" aria-label="Color to change">
+        <button class="chip swatch" data-role="0"><i></i>Surface</button>
+        <button class="chip swatch" data-role="1"><i></i>Copy</button>
+        <button class="chip swatch" data-role="2"><i></i>Callsigns</button>
+        <button class="chip swatch" data-role="3"><i></i>2nd station</button>
+      </div>
+      <div class="picker" id="color-picker">
+        <div class="shades" tabindex="0" role="slider" aria-label="Shade" aria-valuemin="0" aria-valuemax="100"><i></i></div>
+        <div class="hues" tabindex="0" role="slider" aria-label="Hue" aria-valuemin="0" aria-valuemax="360"><i></i></div>
+        <input type="text" maxlength="7" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="Code of the color">
+      </div>
+    </details>
+  </fieldset>
   <label><span>Show unfinalized copied letters</span><input type="checkbox" data-setting="guess"></label>
   <label><span>Show the newest at the bottom of the waterfall</span><input type="checkbox" data-setting="rising"></label>
   <label><span>Show copied letters on the waterfall</span><input type="checkbox" data-setting="letters"></label>

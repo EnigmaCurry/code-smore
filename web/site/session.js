@@ -17,7 +17,7 @@ export const DISPLAY = 'display'
 export const FILE = 'file'
 const END = { tokens: [], guess: '', pitch: null, end: true, signal: false, level: -100, telemetry: {} }
 
-const DEFAULTS = { width: 120, size: 22, guess: false, letters: true, dits: false, view: 'tall', minimized: false, rising: true, zoom: 1, screenOn: true, deaf: true, source: '', output: '', theme: null }
+const DEFAULTS = { width: 120, size: 22, guess: false, letters: true, dits: false, view: 'tall', minimized: false, rising: true, zoom: 1, screenOn: true, deaf: true, source: '', output: '', theme: null, mode: 'dark' }
 
 /** Just this word's sound and keying out of an opened recording or saved transcript, or null if it has no samples. */
 export function wordClipOf(within, message, word, toSound = soundOf) {

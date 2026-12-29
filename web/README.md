@@ -22,8 +22,10 @@ It does what the [Android app](../android/README.md) does:
 - **Unfinalized letters**: on the waterfall, a character is dim about a second after it was heard, because it
   may still change, and bright a few seconds later, when it is final. A setting shows those that are dim in the live copy too.
 - **Two lanes**: two stations that take turns at different pitches, told apart.
-- **Colors**: choose two in the settings, or let it choose at random, and the rest of the page and the waterfall are made to
-  go with them (`theme.js`). The picker is the page's own (`picker.js`), the same in every browser. It stays dark, and what is written stays readable. Another button brings back the usual ones.
+- **Colors**: Dark and Light modes in the settings (in Light, the waterfall is ink on paper: louder is darker). Random
+  makes a harmonious palette for the mode. "Choose colors" opens the page's own picker (`picker.js`), the same in every
+  browser, for four colors — surface, copy, callsigns and 2nd station — and the rest of the page and the waterfall are
+  made to go with them (`theme.js`), kept readable. Reset brings back the usual ones.
 - **Touch to replay**: tap a word to hear it as it was received. The last hour of
   sound is there while the page is open. The player shows the waveform of it; a setting shows the decoded dits and dahs
   instead, as long as they were keyed and with their letters, each lit as it is heard. The gray ones are of no letter
@@ -43,7 +45,7 @@ The sound comes from:
 - **a tab or the system**, such as a web receiver in another tab: in Chrome, Edge and other
   Chromium browsers on a computer. Turn on "Also share audio" when it asks.
 - **a recording**: choose or drop a file. It is decoded faster than real time, and can be played at once: drag the bar below
-  it, or its dits and dahs, to go anywhere in it. Until it is all read, the button at the top cancels it, and nothing of it stays but bookmarks. The word that is heard is marked in the copy, and a tap on a word plays it there.
+  it, or its waveform, to go anywhere in it. Until it is all read, the button at the top cancels it, and nothing of it stays but bookmarks. The word that is heard is marked in the copy, and a tap on a word plays it there.
 
 ## Before you replay with a radio connected
 
