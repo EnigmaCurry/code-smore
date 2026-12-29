@@ -19,14 +19,15 @@ It does what the [Android app](../android/README.md) does:
 - **Either way up**: the newest is at the bottom, so that words read downwards; a setting puts it on top.
 - **Live telemetry**: speed, SNR, estimated RST and the decoder's confidence.
 - **Live copy**: callsigns in a color of their own.
-- **Unfinalized letters**: here and on the waterfall, a character is dim about a second after it was heard, because it
-  may still change, and bright a few seconds later, when it is final. A setting hides those that are dim.
+- **Unfinalized letters**: on the waterfall, a character is dim about a second after it was heard, because it
+  may still change, and bright a few seconds later, when it is final. A setting shows those that are dim in the live copy too.
 - **Two lanes**: two stations that take turns at different pitches, told apart.
 - **Colors**: choose two in the settings, or let it choose at random, and the rest of the page and the waterfall are made to
   go with them (`theme.js`). The picker is the page's own (`picker.js`), the same in every browser. It stays dark, and what is written stays readable. Another button brings back the usual ones.
 - **Touch to replay**: tap a word to hear it as it was received. The last hour of
-  sound is there while the page is open. The player shows the dits and dahs of it, as long as they were keyed and with
-  their letters, and lights each as it is heard. The gray ones are of no letter that was copied.
+  sound is there while the page is open. The player shows the waveform of it; a setting shows the decoded dits and dahs
+  instead, as long as they were keyed and with their letters, each lit as it is heard. The gray ones are of no letter
+  that was copied.
 - **Bookmarks**: each transmission has a button that keeps it with its sound, and it can be saved as a WAV file.
   Under History, with the text of the last 500 others. All of it is in the browser's own
   storage, and is gone when that is cleared. The bin above the history deletes it all at once, and the

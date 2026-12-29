@@ -643,3 +643,63 @@ test('a word clicked in a saved transcript becomes its own clip, with replay wat
     }
   }
 })
+
+test('the usual settings', () => {
+  const saved = { Worker: globalThis.Worker, document: globalThis.document, localStorage: Object.getOwnPropertyDescriptor(globalThis, 'localStorage') }
+  globalThis.Worker = class { postMessage() {} }
+  globalThis.document = { addEventListener() {}, visibilityState: 'hidden' }
+  Object.defineProperty(globalThis, 'localStorage', { value: undefined, configurable: true, writable: true })       // nothing saved
+  try {
+    const { guess, rising, letters, dits, screenOn, deaf } = new Session().settings
+    assert.deepEqual({ guess, rising, letters, dits, screenOn, deaf }, { guess: false, rising: true, letters: true, dits: false, screenOn: true, deaf: true })
+  } finally {
+    if (saved.localStorage) Object.defineProperty(globalThis, 'localStorage', saved.localStorage)
+    else delete globalThis.localStorage
+    for (const k of ['Worker', 'document']) {
+      if (saved[k] === undefined) delete globalThis[k]
+      else globalThis[k] = saved[k]
+    }
+  }
+})
+
+test('the waterfall has the letters that may still change, whether or not the live copy shows them', async () => {
+  const names = ['Worker', 'document', 'AudioBuffer', 'OfflineAudioContext']
+  const saved = Object.fromEntries(names.map((k) => [k, globalThis[k]]))
+  const storage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  let worker
+  class StubAudioBuffer {
+    constructor({ length, sampleRate }) { this.length = length; this.sampleRate = sampleRate; this.duration = length / sampleRate; this.numberOfChannels = 1; this.data = new Float32Array(length) }
+    getChannelData() { return this.data }
+    copyFromChannel(to, channel, start = 0) { to.set(this.data.subarray(start, start + to.length)) }
+  }
+  globalThis.Worker = class { constructor() { worker = this } postMessage() {} }
+  globalThis.document = { addEventListener() {}, visibilityState: 'hidden' }
+  globalThis.AudioBuffer = StubAudioBuffer
+  globalThis.OfflineAudioContext = class { async decodeAudioData() { return new StubAudioBuffer({ length: RATE * 4, sampleRate: RATE }) } }
+  Object.defineProperty(globalThis, 'localStorage', { value: undefined, configurable: true, writable: true })
+  try {
+    for (const shown of [false, true]) {
+      const session = new Session()
+      session.settings.guess = shown
+      session.player = { playing: false, at: 0, stop() {}, pause() {} }
+      await session.open({ name: 'cq.wav', arrayBuffer: async () => new ArrayBuffer(8) })
+      const { id } = session.file
+      const said = { ...copy([['C', 1, 600]], { guess: 'Q' }), guesses: [{ text: 'Q', at: 1.5, hz: 600 }] }
+      worker.onmessage({ data: { type: 'copy', id, offset: 0, copy: said, rows: [] } })
+      assert.deepEqual(session.waterfall.letters.map((l) => [l.text, l.maybe]), [['C', false], ['Q', true]])
+      assert.equal(session.transcript.guess, 'Q')
+      assert.equal(certain(session.transcript).guess, '')       // what the live copy shows when the setting is off
+      assert.deepEqual(session.transcript.messages.map(textOf), ['C'])
+      // and when it is final, it is written again as such
+      worker.onmessage({ data: { type: 'copy', id, offset: 0, copy: copy([['Q', 1.5, 600]]), rows: [] } })
+      assert.deepEqual(session.waterfall.letters.map((l) => [l.text, l.maybe]), [['C', false], ['Q', false]])
+    }
+  } finally {
+    if (storage) Object.defineProperty(globalThis, 'localStorage', storage)
+    else delete globalThis.localStorage
+    for (const k of names) {
+      if (saved[k] === undefined) delete globalThis[k]
+      else globalThis[k] = saved[k]
+    }
+  }
+})

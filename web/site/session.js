@@ -17,7 +17,7 @@ export const DISPLAY = 'display'
 export const FILE = 'file'
 const END = { tokens: [], guess: '', pitch: null, end: true, signal: false, level: -100, telemetry: {} }
 
-const DEFAULTS = { width: 120, size: 22, guess: true, letters: true, dits: true, view: 'tall', minimized: false, rising: true, zoom: 1, screenOn: true, deaf: true, source: '', output: '', theme: null }
+const DEFAULTS = { width: 120, size: 22, guess: false, letters: true, dits: false, view: 'tall', minimized: false, rising: true, zoom: 1, screenOn: true, deaf: true, source: '', output: '', theme: null }
 
 /** Just this word's sound and keying out of an opened recording or saved transcript, or null if it has no samples. */
 export function wordClipOf(within, message, word, toSound = soundOf) {
@@ -388,7 +388,7 @@ export class Session {
     this.waterfall.forget()
     this.waterfall.key(copy.marks ?? [], copy.down ?? null, row)
     this.#annotate(now, copy, offset, row)
-    if (this.settings.guess && !copy.end && copy.guesses?.length) {
+    if (!copy.end && copy.guesses?.length) {
       // in the words that it would make
       const guess = { ...copy, tokens: copy.guesses }
       this.#annotate(add(now, guess, { offset, epoch: from.epoch, run: this.#run, after: from.after }), guess, offset, row, true)
