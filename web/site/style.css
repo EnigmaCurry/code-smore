@@ -71,7 +71,8 @@ header, .bar, .row { display: flex; align-items: center; gap: 6px; padding: 4px 
 .view svg { width: 20px; height: 20px; }
 /* over the corner of the waterfall, which is right before it */
 .corner { position: relative; height: 0; }
-.corner .view { position: absolute; right: 6px; bottom: 7px; background: rgb(11 12 14 / .75); }
+.corner .view { position: absolute; right: 42px; bottom: 7px; background: rgb(11 12 14 / .75); }
+.corner .minimize { right: 6px; }
 /* what lies over the waterfall is kept off the newest */
 .rising #picture { transform: scaleY(-1); }
 .rising #hint { bottom: auto; top: 4px; }
@@ -113,7 +114,12 @@ header, .bar, .row { display: flex; align-items: center; gap: 6px; padding: 4px 
   #receive .pill { padding: 7px 10px; }
   #receive .pill svg { display: none; }
 }
-#tall .bar { padding: 4px; }
+#tall .bar { padding: 4px; gap: 2px; }
+@media (max-width: 999.9px) {
+  #tall .bar { flex-wrap: wrap; justify-content: end; padding: 1px 4px; }
+  #tall .bar .view { height: 24px; }
+  #tall #pitch { order: 1; flex: 1 0 100%; padding: 1px; }
+}
 #pitch { flex: 1; min-width: 0; padding: 4px; color: var(--dim); font: 13px var(--mono); white-space: nowrap; }
 #pitch.on { color: var(--amber); }
 #keying { flex: 1; min-height: 0; width: 100%; display: block; background: #02030f; cursor: pointer; }

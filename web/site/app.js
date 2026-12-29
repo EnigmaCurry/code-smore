@@ -20,7 +20,8 @@ const LINES = {
   receive: 'M8.5,21L12,11L15.5,21M9.8,17.5h4.4M12,11a1.6,1.6 0,1 0,-0.01 0M8.5,12.5a4.8,4.8 0,0 1,0 -6.5M15.5,6a4.8,4.8 0,0 1,0 6.5M5.8,15a8.5,8.5 0,0 1,0 -11.5M18.2,3.5a8.5,8.5 0,0 1,0 11.5',
   wide: 'M3,7.5h18v9H3zM9,7.5v9',
   tall: 'M7.5,3h9v18h-9zM7.5,9h9',
-  off: 'M3,12h18',
+  minimize: 'M5,18h14',
+  restore: 'M6,14.5L12,8.5L18,14.5',
   settings: 'M12,8.8a3.2,3.2 0,1 1,-0.01 0zM10.3,2.8h3.4l0.6,2.6l1.9,1.1l2.6,-0.8l1.7,3l-2,1.8v2.2l2,1.8l-1.7,3l-2.6,-0.8l-1.9,1.1l-0.6,2.6h-3.4l-0.6,-2.6l-1.9,-1.1l-2.6,0.8l-1.7,-3l2,-1.8v-2.2l-2,-1.8l1.7,-3l2.6,0.8l1.9,-1.1z',
 }
 const SOLID = { bookmarked: LINES.bookmark, play: 'M8,5v14l11,-7z', stop: 'M7,7h10v10H7z' }
@@ -161,19 +162,23 @@ $('waterfall').onkeydown = (e) => {
   e.preventDefault()
 }
 
-const VIEWS = { wide: ['tall', 'Show the waterfall tall, with only the signal that is copied'], tall: ['off', 'Hide the waterfall'], off: ['wide', 'Show the waterfall wide, to choose a signal'] }
-for (const e of document.querySelectorAll('.view, #no-waterfall')) e.onclick = () => session.set('view', VIEWS[session.settings.view][0])
+const OTHER = { wide: ['tall', 'Show the waterfall tall, with only the signal that is copied'], tall: ['wide', 'Show the waterfall wide, to choose a signal'] }
+const turns = document.querySelectorAll('.view:not(.minimize)')
+for (const e of turns) e.onclick = () => session.set('view', OTHER[session.settings.view][0])
+for (const e of document.querySelectorAll('.minimize')) e.onclick = () => session.set('minimized', true)
+$('no-waterfall').onclick = () => session.set('minimized', false)
 
 function drawView() {
-  const view = VIEWS[session.settings.view] ? session.settings.view : session.settings.view = 'tall'
+  const { settings } = session
+  if (!OTHER[settings.view]) settings.view = 'tall'
+  const view = settings.minimized ? 'off' : settings.view
   $('scale').hidden = $('waterfall').hidden = document.querySelector('.corner').hidden = view !== 'wide'
   $('tall').hidden = view !== 'tall'
   document.body.dataset.view = view
-  document.body.classList.toggle('rising', session.settings.rising)
+  document.body.classList.toggle('rising', settings.rising)
   $('no-waterfall').hidden = view !== 'off'
-  $('no-waterfall').title = VIEWS.off[1]
-  const [next, label] = VIEWS[view]
-  for (const e of document.querySelectorAll('.view')) { setIcon(e, next); e.title = label; e.setAttribute('aria-label', label) }
+  const [other, label] = OTHER[settings.view]
+  for (const e of turns) { setIcon(e, other); e.title = label; e.setAttribute('aria-label', label) }
   if (view === 'wide') drawWaterfall()
   if (view === 'tall') drawTall()
 }

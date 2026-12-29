@@ -11,7 +11,7 @@ It does what the [Android app](../android/README.md) does:
 - **Letters on the waterfall**: each character is written beside its signal, with a line
   along its keying, a few seconds after it was heard, when it is final. A setting hides them.
 - **Tall or wide**: at first the waterfall is a tall one beside the copy, with only the signal that is copied and more of
-  its past. The button in its corner hides it, then shows the wide one, then the tall one again. The tall one has each
+  its past. One button in its corner changes it for the wide one and back, the other minimizes it. The tall one has each
   dit and dah as long as it was keyed: gray when just heard, and in color when it is of a letter. Those that stay gray
   were not copied. Tap a letter to hear its word. Drag its side to zoom in, up to twice as wide and as fast;
   double-click there for the usual size.

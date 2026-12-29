@@ -15,7 +15,7 @@ export const DISPLAY = 'display'
 export const FILE = 'file'
 const END = { tokens: [], guess: '', pitch: null, end: true, signal: false, level: -100, telemetry: {} }
 
-const DEFAULTS = { width: 120, size: 22, guess: false, letters: true, view: 'tall', rising: true, zoom: 1, screenOn: true, deaf: true, source: '', output: '' }
+const DEFAULTS = { width: 120, size: 22, guess: false, letters: true, view: 'tall', minimized: false, rising: true, zoom: 1, screenOn: true, deaf: true, source: '', output: '' }
 
 export class Session {
   /** Called when anything here has changed. */
@@ -61,6 +61,8 @@ export class Session {
 
   constructor() {
     try { Object.assign(this.settings, JSON.parse(localStorage.getItem('settings') ?? '{}')) } catch { /* the defaults */ }
+    // as it was saved when that was a third view
+    if (this.settings.view === 'off') Object.assign(this.settings, { view: 'tall', minimized: true })
     this.source = this.settings.source
     this.#worker = new Worker(new URL('worker.js', import.meta.url), { type: 'module' })
     this.#worker.onmessage = ({ data }) => this.#on[data.type](data)
