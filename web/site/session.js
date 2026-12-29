@@ -28,7 +28,7 @@ export function wordClipOf(file, message, word, toSound = soundOf) {
   const samples = samplesOf(file.sound, Math.round(from * RATE), Math.round(to * RATE))
   if (!samples.length) return null
   const keying = keyingOf(samples.map((v) => v * 32767), [word.text], { hz: message.pitch ?? message.telemetry.hz, wpm: message.telemetry.wpm })
-  return { message, word, sound: toSound(samples, RATE), title: word.text, keying }
+  return { message, word, sound: toSound(samples, RATE), title: word.text, keying, within: file, from }
 }
 
 export class Session {
@@ -64,7 +64,7 @@ export class Session {
   pending = new Set()
   /** While the transcript is being saved. */
   saving = false
-  /** What was chosen for playing: {message, word, sound, title, keying}; or it is `file`, or a {transcript, sound, tape}. */
+  /** What was chosen for playing: {message, word, sound, title, keying}, of a word in `file` also {within, from}: where it is there; or it is `file`, or a {transcript, sound, tape}. */
   clip = null
   /** The recording that was opened last: {id, title, sound, tape}. */
   file = null
@@ -596,16 +596,18 @@ export class Session {
     if (word) return transcript ? this.replayTranscript(transcript, message, word) : this.replayMessage(message, word)
   }
 
-  get isReplayed() { return !this.live && this.replayed && !!this.clip?.tape }
+  get isReplayed() { return !this.live && this.replayed && !!(this.clip?.within ?? this.clip)?.tape }
 
   /** The waterfall that is to be seen, with at least so many seconds of it: of what is received, or of what is played, where it is played. */
   look(seconds) {
     if (!this.isReplayed) return this.waterfall
-    const { sound } = this.clip
-    const { at } = this.player
+    // a word of the recording is seen where it is in that
+    const { within = this.clip, from: begins = 0 } = this.clip
+    const { sound, tape } = within
+    const at = begins + this.player.at
     this.replay.open(sound, (from, to) => samplesOf(sound, from, to))
     // and a little of what comes: a word is to have its color from its beginning
-    this.replay.show(at, this.parts(at - seconds, at + 1))
+    this.replay.show(at, tape.parts(this.#copied, at - seconds, at + 1))
     return this.replay
   }
 
@@ -617,7 +619,7 @@ export class Session {
 
   async #play(from = 0, to = this.clip.sound.seconds) {
     const { clip } = this
-    if (!this.live && clip.tape) this.replayed = true
+    if (!this.live && (clip.within ?? clip).tape) this.replayed = true
     const { sink, name, risk } = this.#output()
     if (risk && !this.#allowed.has(name)) {
       this.player.move(from)
@@ -631,7 +633,7 @@ export class Session {
   scrub(at) {
     if (!this.clip) return
     this.#resume ||= this.player.playing
-    if (!this.live && this.clip.tape) this.replayed = true
+    if (!this.live && (this.clip.within ?? this.clip).tape) this.replayed = true
     this.player.move(Math.max(0, Math.min(this.clip.sound.seconds, at)))
   }
   letGo() {

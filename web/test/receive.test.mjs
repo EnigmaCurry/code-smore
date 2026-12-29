@@ -483,6 +483,8 @@ test('a word clicked in an opened recording becomes its own clip', () => {
   assert.equal(clip.title, 'DE')
   assert.equal(clip.message, message)
   assert.equal(clip.word, message.words[1])
+  assert.equal(clip.within, file)      // the waterfall shows it there
+  near(clip.from, beganAt(message.words[1], message.telemetry.wpm) - 0.08 - file.tape.offset, 1e-9)
   assert.ok(clip.sound.seconds > 0.5 && clip.sound.seconds < 2)
   assert.equal(clip.keying.letters.map((l) => l.text).join(''), 'DE')
   assert.equal(clip.keying.marks.map((m) => m.letter?.text).join(''), 'DDDE')
