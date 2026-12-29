@@ -175,9 +175,9 @@ mod tests {
         assert_eq!(parse_preset(1), SimPreset::Normal);
         assert_eq!(parse_preset(2), SimPreset::Busy);
         assert_eq!(parse_preset(3), SimPreset::Dx);
-        assert_eq!(parse_preset(-1), SimPreset::Normal);
-        assert_eq!(parse_preset(4), SimPreset::Normal);
-        assert_eq!(parse_preset(1000), SimPreset::Normal);
+        assert_eq!(parse_preset(-1), SimPreset::Quiet);
+        assert_eq!(parse_preset(4), SimPreset::Quiet);
+        assert_eq!(parse_preset(1000), SimPreset::Quiet);
     }
 
     #[test]

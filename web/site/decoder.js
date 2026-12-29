@@ -8,8 +8,8 @@ export const COLUMNS = 145
 export const SIM_PRESETS = Object.freeze({ quiet: 0, normal: 1, busy: 2, dx: 3 })
 
 export function presetId(preset) {
-  if (typeof preset === 'number') return preset >= 0 && preset <= 3 ? preset | 0 : SIM_PRESETS.normal
-  return SIM_PRESETS[String(preset ?? '').toLowerCase()] ?? SIM_PRESETS.normal
+  if (typeof preset === 'number') return preset >= 0 && preset <= 3 ? preset | 0 : SIM_PRESETS.quiet
+  return SIM_PRESETS[String(preset ?? '').toLowerCase()] ?? SIM_PRESETS.quiet
 }
 
 /** Instantiates a WebAssembly.Module once so Decoder and BandSim share linear memory and weights. */
@@ -61,7 +61,7 @@ export class BandSim {
   #handle
 
   /** wasm: exports from instantiate(), a WebAssembly.Instance, or a WebAssembly.Module. */
-  constructor(wasm, rate, preset = SIM_PRESETS.normal, seedLo = 0, seedHi = 0) {
+  constructor(wasm, rate, preset = SIM_PRESETS.quiet, seedLo = 0, seedHi = 0) {
     this.#wasm = instantiate(wasm)
     this.#handle = this.#wasm.sim_open(rate, presetId(preset), seedLo >>> 0, seedHi >>> 0)
     if (!this.#handle) throw new Error('Could not open the simulated band')

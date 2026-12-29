@@ -58,10 +58,11 @@ The sound comes from:
 - **a recording**: choose or drop a file. It is decoded faster than real time, and can be played at once: drag the bar below
   it, or its waveform, to go anywhere in it. Until it is all read, the button at the top cancels it, and nothing of it stays but bookmarks. The word that is heard is marked in the copy, and a tap on a word plays it there.
 - **Simulated band**: a built-in, offline CW band simulator running right in WebAssembly — no radio, microphone, or HTTPS
-  required. Choose an activity preset (**Quiet QSO**, **Active band**, **Busy / QRM**, or **Weak DX**) beside the source
-  selector to switch band conditions live with a smooth crossfade, and toggle the speaker button to hear or mute the live
-  audio. Waterfall pitch locking, two-lane copy, tap-to-replay, bookmarks, and saved transcripts all work identically to
-  live radio capture.
+  required. Choose an activity preset beside the source selector — **Quiet QSO** (default, a single clean QSO with two-lane
+  pitch offset that copies cleanly without pitch-lock), or multi-signal **Active band**, **Busy / QRM**, and **Weak DX**
+  presets that add concurrent QSOs across the passband to lock onto on the waterfall — to switch band conditions live with
+  a smooth crossfade, and toggle the speaker button to hear or mute the live audio. Waterfall pitch locking, two-lane copy,
+  tap-to-replay, bookmarks, and saved transcripts all work identically to live radio capture.
 
 ## Before you replay with a radio connected
 

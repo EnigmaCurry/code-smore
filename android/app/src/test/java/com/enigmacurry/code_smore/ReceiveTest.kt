@@ -115,7 +115,7 @@ class ReceiveTest {
     }
 
     @Test fun `sim presets match Rust ids and persist cleanly`() {
-        assertEquals(SimPreset.Normal, SimPreset.DEFAULT)
+        assertEquals(SimPreset.Quiet, SimPreset.DEFAULT)
         assertEquals(
             listOf(
                 Triple(0, "quiet", "Quiet QSO"),

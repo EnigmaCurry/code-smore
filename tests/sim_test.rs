@@ -98,6 +98,59 @@ fn quiet_preset_decodes_qso_through_streaming_ml_decoder() {
 }
 
 #[test]
+fn cli_receive_sim_defaults_to_quiet_preset() {
+    assert_eq!(SimPreset::default(), SimPreset::Quiet);
+    let bin = env!("CARGO_BIN_EXE_code-smore");
+
+    // Default `receive --sim` (without --sim-preset) must match `--sim-preset quiet`.
+    let out_default = Command::new(bin)
+        .args([
+            "receive",
+            "--sim",
+            "--sim-seed",
+            "42",
+            "--sim-duration",
+            "18",
+            "--no-preview",
+        ])
+        .output()
+        .expect("run code-smore receive --sim with default preset");
+    assert!(
+        out_default.status.success(),
+        "default --sim failed: status={:?} stderr={}",
+        out_default.status,
+        String::from_utf8_lossy(&out_default.stderr)
+    );
+    let default_stdout = String::from_utf8(out_default.stdout).expect("valid utf8 stdout");
+
+    let out_quiet = Command::new(bin)
+        .args([
+            "receive",
+            "--sim",
+            "--sim-preset",
+            "quiet",
+            "--sim-seed",
+            "42",
+            "--sim-duration",
+            "18",
+            "--no-preview",
+        ])
+        .output()
+        .expect("run code-smore receive --sim --sim-preset quiet");
+    assert!(out_quiet.status.success());
+    let quiet_stdout = String::from_utf8(out_quiet.stdout).expect("valid utf8 stdout");
+
+    assert_eq!(
+        default_stdout, quiet_stdout,
+        "default --sim output should match explicit --sim-preset quiet"
+    );
+    assert!(
+        default_stdout.contains("CQ") && default_stdout.contains("DE"),
+        "expected clean unlocked QSO copy from default --sim, got: {default_stdout:?}"
+    );
+}
+
+#[test]
 fn cli_receive_sim_plain_and_json_modes() {
     let bin = env!("CARGO_BIN_EXE_code-smore");
 

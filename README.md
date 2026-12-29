@@ -285,8 +285,10 @@ Available at [EnigmaCurry.github.io/code-smore/app/](https://EnigmaCurry.github.
 - **Audio sources**: microphone or sound adapter (browser AGC/NS/AEC disabled),
   another browser tab or system audio (Chromium desktop), dropped audio files
   (decoded faster than real time), or **Simulated band** (built-in offline CW
-  band simulator with live-switchable activity presets — Quiet QSO, Active band,
-  Busy / QRM, Weak DX — and a radio-safe live audio monitor).
+  band simulator with live-switchable activity presets — **Quiet QSO** by
+  default for clean single-QSO copy, plus multi-signal **Active band**, **Busy /
+  QRM**, and **Weak DX** presets for practicing waterfall pitch-lock — and a
+  radio-safe live audio monitor).
 - **Offline and radio-safe**: strict CSP plus offline service worker. Before
   replaying audio or unmuting the simulated band when a radio sound adapter
   (such as a Digirig) may be connected, the app prompts so playback does not
@@ -330,8 +332,8 @@ build instructions are in [android/README.md](android/README.md):
 # Decode a WAV or FLAC recording (see sample/ for included IC-7300 recordings):
 code-smore receive --file sample/straight-key-sample.flac
 
-# Simulate a live amateur CW band offline (omit --sound to decode silently):
-code-smore receive --sim --sound --sim-preset normal
+# Simulate a live amateur CW band offline (defaults to Quiet QSO; omit --sound to decode silently):
+code-smore receive --sim --sound
 
 # Run a deterministic 30-second simulated band capture faster than real time:
 code-smore receive --sim --sim-preset quiet --sim-seed 42 --sim-duration 30 --json
@@ -351,9 +353,12 @@ QSOs (callsigns, RST/POTA/contest exchanges, paddle/bug/straight/sideswiper
 fists, QSB fading, VFO drift, and band-shaped noise) with zero external audio
 hardware:
 
-- `--sim-preset <quiet|normal|busy|dx>` (default `normal`): single clean QSO
-  (`quiet`), three spaced QSOs (`normal`), four crowded QSOs (`busy`), or
-  weaker drifting DX (`dx`).
+- `--sim-preset <quiet|normal|busy|dx>` (default `quiet`): single clean QSO
+  with two-lane pitch offset (`quiet` / **Quiet QSO**, default — copies cleanly
+  without pitch-lock), or multi-signal presets that place simultaneous QSOs
+  across the passband for practicing waterfall pitch-lock: three spaced QSOs
+  (`normal` / **Active band**), four crowded QSOs (`busy` / **Busy / QRM**), or
+  weaker drifting DX (`dx` / **Weak DX**).
 - `--sim-seed <U64>`: deterministic PRNG seed for reproducible output (omit for
   a time-derived seed).
 - `--sim-duration <SEC>`: finite duration in seconds; runs faster than real

@@ -45,7 +45,7 @@ enum class SimPreset(val id: Int, val key: String, val label: String) {
     Dx(3, "dx", "Weak DX");
 
     companion object {
-        val DEFAULT = Normal
+        val DEFAULT = Quiet
         fun fromId(id: Int): SimPreset = entries.firstOrNull { it.id == id } ?: DEFAULT
         fun fromKey(key: String?): SimPreset = entries.firstOrNull { it.key.equals(key, ignoreCase = true) } ?: DEFAULT
     }

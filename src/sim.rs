@@ -29,13 +29,19 @@ const TONE_MAX_HZ: f32 = 1090.0;
 const NEIGHBOR_CLEARANCE_HZ: f32 = 130.0;
 
 /// Band activity preset for [`BandSim`].
+///
+/// Defaults to [`SimPreset::Quiet`], a single QSO with two-lane pitch offset
+/// that copies cleanly without pitch-lock engaged. Multi-signal presets
+/// ([`SimPreset::Normal`], [`SimPreset::Busy`], [`SimPreset::Dx`]) place
+/// simultaneous QSOs across the passband for practicing waterfall pitch-lock.
 #[repr(u8)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum SimPreset {
-    /// Single clean QSO (~550–700 Hz), 16–22 WPM, +20..+26 dB SNR, gentle QSB.
+    /// Single clean QSO (~550–700 Hz) with two-lane pitch offset, 16–22 WPM,
+    /// +20..+26 dB SNR, gentle QSB (default).
+    #[default]
     Quiet = 0,
     /// Three well-spaced simultaneous QSOs across 430–1030 Hz, 14–26 WPM.
-    #[default]
     Normal = 1,
     /// Four active QSOs across 400–1080 Hz mixing ragchew, POTA, and contest.
     Busy = 2,
@@ -1688,7 +1694,7 @@ mod tests {
         assert_eq!(SimPreset::from_u8(4), None);
         assert_eq!(SimPreset::parse("invalid"), None);
         assert!("invalid".parse::<SimPreset>().is_err());
-        assert_eq!(SimPreset::default(), SimPreset::Normal);
+        assert_eq!(SimPreset::default(), SimPreset::Quiet);
     }
 
     #[test]

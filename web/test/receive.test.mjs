@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { BandSim, COLUMNS, Decoder, instantiate, SIM_PRESETS } from '../site/decoder.js'
+import { BandSim, COLUMNS, Decoder, instantiate, presetId, SIM_PRESETS } from '../site/decoder.js'
 import { fromHsv, toHsv, typed } from '../site/picker.js'
 import { keyingOf, marksOf, Tape } from '../site/keying.js'
 import { samplesOf, waveformOf } from '../site/player.js'
@@ -1442,7 +1442,19 @@ test('WASM BandSim is deterministic, switches presets 0..3, and decodes cleanly 
   const wasm = new WebAssembly.Module(readFileSync(new URL('../site/code_smore.wasm', import.meta.url)))
   const exports = instantiate(wasm)
 
-  // 1. 64-bit seed determinism & sim_output() export check on shared instance
+  // 1. Default preset & presetId() fallbacks map to Quiet QSO
+  assert.equal(presetId(), SIM_PRESETS.quiet)
+  assert.equal(presetId(null), SIM_PRESETS.quiet)
+  assert.equal(presetId('unknown'), SIM_PRESETS.quiet)
+  assert.equal(presetId(-1), SIM_PRESETS.quiet)
+  assert.equal(presetId(99), SIM_PRESETS.quiet)
+  const defSim = new BandSim(exports, RATE, undefined, 0x12345678, 0x9abcdef0)
+  const quietSim = new BandSim(exports, RATE, SIM_PRESETS.quiet, 0x12345678, 0x9abcdef0)
+  assert.deepEqual(defSim.next(1600), quietSim.next(1600))
+  defSim.close()
+  quietSim.close()
+
+  // 2. 64-bit seed determinism & sim_output() export check on shared instance
   const a = new BandSim(exports, RATE, 'normal', 0x12345678, 0x9abcdef0)
   const b = new BandSim(exports, RATE, SIM_PRESETS.normal, 0x12345678, 0x9abcdef0)
   const c = new BandSim(exports, RATE, 'normal', 0x12345678, 0x9abcdef1)
@@ -1459,7 +1471,7 @@ test('WASM BandSim is deterministic, switches presets 0..3, and decodes cleanly 
   // Closing null handle is a safe no-op
   exports.sim_close(0)
 
-  // 2. Preset switching across 0..3 stays finite, bounded, and non-silent
+  // 3. Preset switching across 0..3 stays finite, bounded, and non-silent
   const switcher = new BandSim(exports, RATE, 0, 77, 0)
   for (const preset of [0, 1, 2, 3, 'quiet', 'normal', 'busy', 'dx']) {
     switcher.setPreset(preset)
@@ -1476,7 +1488,7 @@ test('WASM BandSim is deterministic, switches presets 0..3, and decodes cleanly 
   }
   switcher.close()
 
-  // 3. BandSim + Decoder sharing the exact same WASM instance decode live simulated CW
+  // 4. BandSim + Decoder sharing the exact same WASM instance decode live simulated CW
   const sim = new BandSim(exports, RATE, 'quiet', 42, 0)
   const dec = new Decoder(exports, RATE)
   let t = EMPTY
@@ -1570,7 +1582,7 @@ test('Session simulated band works without navigator.mediaDevices, switches pres
 
   try {
     const session = new Session()
-    assert.equal(session.settings.simPreset, 'normal')
+    assert.equal(session.settings.simPreset, 'quiet')
     assert.equal(session.settings.simSound, true)
 
     // 1. Start SIM with no navigator.mediaDevices (offline / plain HTTP / no mic)
@@ -1583,7 +1595,7 @@ test('Session simulated band works without navigator.mediaDevices, switches pres
     const startMsg = posted.find((m) => m.type === 'start')
     assert.ok(startMsg, 'expected start message to worker')
     assert.equal(startMsg.rate, RATE)
-    assert.equal(startMsg.sim.preset, 'normal')
+    assert.equal(startMsg.sim.preset, 'quiet')
     assert.equal(typeof startMsg.sim.seedLo, 'number')
     assert.equal(typeof startMsg.sim.seedHi, 'number')
     assert.ok(posted.some((m) => m.type === 'sim-sound' && m.on === true))

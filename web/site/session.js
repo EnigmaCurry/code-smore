@@ -18,7 +18,7 @@ export const FILE = 'file'
 export const SIM = 'sim'
 const END = { tokens: [], guess: '', pitch: null, end: true, signal: false, level: -100, telemetry: {} }
 
-const DEFAULTS = { width: 120, size: 22, guess: false, letters: true, dits: false, view: 'tall', minimized: false, rising: true, zoom: 1, screenOn: true, deaf: true, source: '', output: '', theme: null, mode: 'dark', simPreset: 'normal', simSound: true }
+const DEFAULTS = { width: 120, size: 22, guess: false, letters: true, dits: false, view: 'tall', minimized: false, rising: true, zoom: 1, screenOn: true, deaf: true, source: '', output: '', theme: null, mode: 'dark', simPreset: 'quiet', simSound: true }
 
 /** Tightens [from, to] to the selected character slice of a boundary word using keyingOf, with proportional fallback. */
 function trimWordBounds(pcm, pcmFrom, word, { startCol, endCol }, { hz, wpm }, trimStart, trimEnd) {

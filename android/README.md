@@ -20,12 +20,15 @@ decoded on the phone; the app has no network permission.
   with the text of the last 500 others.
 
 Choose **Simulated band** as the source to practice or test with a built-in
-multi-signal CW band — realistic amateur QSOs, operator fists, QSB fading, and
-receiver noise — with four live presets (**Quiet QSO**, **Active band**,
-**Busy / QRM**, **Weak DX**) and a live audio monitor toggle. It needs no
-microphone or network permission, feeds the same waterfall, pitch lock,
-two-lane copy, 1-hour touch-to-replay, and bookmark pipeline as live radio
-audio, and keeps working in the background or Picture-in-Picture.
+CW band — realistic amateur QSOs, operator fists, QSB fading, and receiver
+noise — with four live presets: **Quiet QSO** (default, a single clean QSO with
+two-lane pitch offset that copies cleanly without pitch-lock), plus multi-signal
+**Active band**, **Busy / QRM**, and **Weak DX** presets that add concurrent
+signals across the passband to lock onto on the waterfall, along with a live
+audio monitor toggle. It needs no microphone or network permission, feeds the
+same waterfall, pitch lock, two-lane copy, 1-hour touch-to-replay, and bookmark
+pipeline as live radio audio, and keeps working in the background or
+Picture-in-Picture.
 
 Choose **System audio** as the source to copy what other apps play, such as a web
 receiver in the browser (Android 10 or later). Android asks for consent each time, in words about

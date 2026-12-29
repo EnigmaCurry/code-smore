@@ -16,7 +16,7 @@ let receiving = null
 let lock = { hz: null, width: 120 }
 let deaf = false
 let simSound = false
-let simPreset = 'normal'
+let simPreset = 'quiet'
 
 class Receiving {
   pieces = []
@@ -147,7 +147,7 @@ const on = {
   },
   start({ id, rate = RATE, sim }) {
     wanted = id
-    simPreset = sim?.preset ?? simPreset
+    simPreset = sim?.preset ?? 'quiet'
     simSound = Boolean(sim?.sound)
     return attempt(id, async () => {
       const exports = await wasm

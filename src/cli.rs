@@ -262,7 +262,7 @@ pub fn app() -> Command {
                         .value_parser(clap::builder::PossibleValuesParser::new([
                             "quiet", "normal", "busy", "dx",
                         ]))
-                        .default_value("normal")
+                        .default_value("quiet")
                         .help("Simulated CW band preset: quiet, normal, busy, or dx"),
                 )
                 .arg(
