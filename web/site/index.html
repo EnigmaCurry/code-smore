@@ -26,12 +26,12 @@
       <span data-icon="mic" id="source-icon"></span>
       <select id="source" aria-label="Where the sound comes from"></select>
       <input type="file" id="file" accept="audio/*,.flac,.wav,.ogg,.mp3,.m4a" hidden>
+      <button id="show-waterfall" class="chip" title="Show the waterfall" hidden><span id="waterfall-icon"></span>Waterfall</button>
       <span id="live">
         <span class="level" title="Level of the sound"><i id="level"></i></span>
         <span class="rec"></span><time id="time"></time>
       </span>
     </div>
-    <button id="no-waterfall" title="Show the waterfall" hidden>Waterfall disabled<span data-icon="restore"></span></button>
     <div id="scale" aria-hidden="true"></div>
     <div id="waterfall" tabindex="0" role="slider" aria-label="Pitch to lock on to" aria-valuemin="300" aria-valuemax="1200">
       <canvas id="picture"></canvas>

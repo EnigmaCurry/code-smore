@@ -24,7 +24,6 @@ const LINES = {
   wide: 'M3,7.5h18v9H3zM9,7.5v9',
   tall: 'M7.5,3h9v18h-9zM7.5,9h9',
   minimize: 'M5,18h14',
-  restore: 'M6,14.5L12,8.5L18,14.5',
   settings: 'M12,8.8a3.2,3.2 0,1 1,-0.01 0zM10.3,2.8h3.4l0.6,2.6l1.9,1.1l2.6,-0.8l1.7,3l-2,1.8v2.2l2,1.8l-1.7,3l-2.6,-0.8l-1.9,1.1l-0.6,2.6h-3.4l-0.6,-2.6l-1.9,-1.1l-2.6,0.8l-1.7,-3l2,-1.8v-2.2l-2,-1.8l1.7,-3l2.6,0.8l1.9,-1.1z',
 }
 const SOLID = { bookmarked: LINES.bookmark, play: 'M8,5v14l11,-7z', pause: 'M7,5h3.5v14h-3.5zM13.5,5h3.5v14h-3.5z' }
@@ -194,7 +193,7 @@ const OTHER = { wide: ['tall', 'Show the waterfall tall, with only the signal th
 const turns = document.querySelectorAll('.view:not(.minimize)')
 for (const e of turns) e.onclick = () => session.set('view', OTHER[session.settings.view][0])
 for (const e of document.querySelectorAll('.minimize')) e.onclick = () => session.set('minimized', true)
-$('no-waterfall').onclick = () => session.set('minimized', false)
+$('show-waterfall').onclick = () => session.set('minimized', false)
 
 function drawView() {
   const { settings } = session
@@ -204,7 +203,8 @@ function drawView() {
   $('tall').hidden = view !== 'tall'
   document.body.dataset.view = view
   document.body.classList.toggle('rising', settings.rising)
-  $('no-waterfall').hidden = view !== 'off'
+  $('show-waterfall').hidden = view !== 'off'
+  setIcon($('waterfall-icon'), settings.view)
   const [other, label] = OTHER[settings.view]
   for (const e of turns) { setIcon(e, other); e.title = label; e.setAttribute('aria-label', label) }
   if (view === 'wide') drawWaterfall()
