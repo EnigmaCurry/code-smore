@@ -22,7 +22,7 @@ It does what the [Android app](../android/README.md) does:
   may still change, and bright a few seconds later, when it is final. A setting hides those that are dim.
 - **Two lanes**: two stations that take turns at different pitches, told apart.
 - **Colors**: choose two in the settings, or let it choose at random, and the rest of the page and the waterfall are made to
-  go with them (`theme.js`). It stays dark, and what is written stays readable. Another button brings back the usual ones.
+  go with them (`theme.js`). The picker is the page's own (`picker.js`), the same in every browser. It stays dark, and what is written stays readable. Another button brings back the usual ones.
 - **Touch to replay**: tap a word to hear it as it was received. The last hour of
   sound is there while the page is open.
 - **Bookmarks**: keep a transmission with its sound, and save it as a WAV file.

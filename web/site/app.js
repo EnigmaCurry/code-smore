@@ -1,5 +1,6 @@
 // The page: draws what session has, and hands on what the user does.
 import { COLUMNS, HIGH, LOW } from './decoder.js'
+import { Picker } from './picker.js'
 import { Player } from './player.js'
 import { RATE, wav } from './recording.js'
 import { DISPLAY, FILE, Session } from './session.js'
@@ -147,11 +148,25 @@ function drawTheme() {
     Object.assign(COLOR, { call: css('--call'), lanes: [css('--copy'), css('--other')], deep: css('--deep') })
     document.querySelector('meta[name=theme-color]').content = css('--back')
   })
-  pickers.forEach((e, i) => { const color = (theme ?? USUAL)[i]; if (e.value !== color) e.value = color })
+  colors = theme ?? USUAL
+  swatches.forEach((e, i) => { e.style.backgroundColor = colors[i]; e.setAttribute('aria-expanded', i === picking) })
+  $('picker').hidden = picking == null
+  if (picking != null) picker.show(colors[picking])
   $('theme-reset').disabled = !theme
 }
-const pickers = [...document.querySelectorAll('#theme input')]
-for (const e of pickers) e.oninput = () => session.set('theme', pickers.map((p) => p.value))
+let colors = USUAL
+let picking = null              // which of the two the picker is open for
+const picker = new Picker($('picker'))
+picker.onpick = (color) => session.set('theme', colors.with(picking, color))
+const swatches = [...document.querySelectorAll('.swatch')]
+swatches.forEach((e, i) => {
+  e.onclick = () => {
+    picking = picking === i ? null : i
+    e.closest('label').after($('picker'))
+    draw()
+  }
+})
+$('settings').onclose = () => { picking = null; changed() }
 $('theme-random').onclick = () => session.set('theme', random())
 $('theme-reset').onclick = () => session.set('theme', null)
 
@@ -617,7 +632,10 @@ async function save(m) {
 // -- settings, tabs and what went wrong --
 
 for (const e of document.querySelectorAll('[data-close]')) e.onclick = () => e.closest('dialog').close()
-for (const e of document.querySelectorAll('dialog')) e.addEventListener('click', (c) => { if (c.target === e) e.close() })
+// beside it, and not where something that was dragged in it is let go
+let pressed = null
+addEventListener('pointerdown', (e) => { pressed = e.target }, true)
+for (const e of document.querySelectorAll('dialog')) e.addEventListener('click', (c) => { if (c.target === e && pressed === e) e.close() })
 $('open-settings').onclick = () => $('settings').showModal()
 for (const e of document.querySelectorAll('fieldset[data-setting] .chip')) e.onclick = () => session.set(e.closest('fieldset').dataset.setting, Number(e.value))
 for (const e of document.querySelectorAll('input[data-setting]')) e.onchange = () => session.set(e.dataset.setting, e.checked)

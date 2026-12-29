@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { COLUMNS, Decoder } from '../site/decoder.js'
+import { fromHsv, toHsv, typed } from '../site/picker.js'
 import { RATE, Recording, Resampler, wav } from '../site/recording.js'
 import { apart, contrast, hex, isTheme, lch, random, scheme, USUAL } from '../site/theme.js'
 import { add, certain, EMPTY, guessGoesOn, isCall, keyed, parseCopy, textOf } from '../site/transcript.js'
@@ -274,4 +275,13 @@ test('the waterfall changes its colors and back', () => {
   assert.notDeepEqual(w.pixels, usual)
   w.recolor()
   assert.deepEqual(w.pixels, usual)
+})
+
+test('the picker gives back the color it shows', () => {
+  for (let i = 0; i < 0x1000000; i += 4099) {
+    const color = '#' + i.toString(16).padStart(6, '0')
+    assert.equal(fromHsv(toHsv(color)), color)
+  }
+  assert.equal(fromHsv({ h: 120, s: 1, v: 1 }), '#00ff00')
+  assert.deepEqual(['#FF5fa2', ' ff5fa2', '#f0a', 'f0', '#12345g', ''].map(typed), ['#ff5fa2', '#ff5fa2', '#ff00aa', null, null, null])
 })
