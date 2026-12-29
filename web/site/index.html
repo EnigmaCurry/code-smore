@@ -48,8 +48,8 @@
     <div class="bar">
       <h2>Live copy</h2>
       <button id="clear" class="text">Clear</button>
-      <button id="copy" class="icon" data-icon="copy" aria-label="Copy the text"></button>
-      <button id="mark" class="icon" data-icon="bookmark" aria-label="Bookmark"></button>
+      <button id="copy" class="icon" data-icon="copy" aria-label="Copy all of the text" title="Copy all of the text"></button>
+      <button id="save-transcript" class="icon" data-icon="transcript"></button>
     </div>
     <div id="transcript">
       <div id="empty"><p id="advice"></p><div class="ways"><button id="begin" class="main">Start receiving</button><button id="open-file" class="pill"><span data-icon="file"></span>Open file</button></div></div>
@@ -67,9 +67,11 @@
       <h2>History</h2>
       <button id="all" class="chip" aria-pressed="true">All</button>
       <button id="bookmarks" class="chip" aria-pressed="false">Bookmarks</button>
+      <button id="transcripts" class="chip" aria-pressed="false">Transcripts</button>
       <button id="clear-history" class="icon" data-icon="delete" aria-label="Clear the history" title="Clear the history"></button>
     </div>
     <div id="past"></div>
+    <div id="saved" hidden></div>
   </section>
 </main>
 <footer>
@@ -111,7 +113,7 @@
   <label><span>Keep the screen on while receiving</span><input type="checkbox" data-setting="screenOn"></label>
   <label><span>Do not copy a replay that the microphone hears. Turn this off if you listen with headphones</span><input type="checkbox" data-setting="deaf"></label>
   <label id="output-row"><span>Replay plays on</span><select id="output"></select></label>
-  <p class="dim">Everything is decoded on this device; nothing is sent anywhere. The last hour of sound is kept while the page is open, and bookmarks keep theirs in this browser.</p>
+  <p class="dim">Everything is decoded on this device; nothing is sent anywhere. The last hour of sound is kept while the page is open, and bookmarks and saved transcripts keep theirs in this browser.</p>
   <p class="dim"><a href="https://github.com/EnigmaCurry/code-smore" target="_blank" rel="noopener">github.com/EnigmaCurry/code-smore</a>, MIT license</p>
   <button class="main" data-close>Done</button>
 </dialog>
@@ -124,6 +126,7 @@
   <h2>Clear the history?</h2>
   <p id="clear-text"></p>
   <label id="clear-marked-row"><span id="clear-marked-text"></span><input type="checkbox" id="clear-marked"></label>
+  <label id="clear-transcripts-row"><span id="clear-transcripts-text"></span><input type="checkbox" id="clear-transcripts"></label>
   <div class="ends"><button class="text" data-close>Keep</button><button class="main" id="clear-yes">Delete</button></div>
 </dialog>
 </body>

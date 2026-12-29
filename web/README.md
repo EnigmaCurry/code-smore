@@ -26,10 +26,14 @@ It does what the [Android app](../android/README.md) does:
 - **Touch to replay**: tap a word to hear it as it was received. The last hour of
   sound is there while the page is open. The player shows the dits and dahs of it, as long as they were keyed and with
   their letters, and lights each as it is heard. The gray ones are of no letter that was copied.
-- **Bookmarks**: keep a transmission with its sound, and save it as a WAV file.
+- **Bookmarks**: each transmission has a button that keeps it with its sound, and it can be saved as a WAV file.
   Under History, with the text of the last 500 others. All of it is in the browser's own
   storage, and is gone when that is cleared. The bin above the history deletes it all at once, and the
-  bookmarks only if you say so.
+  bookmarks and transcripts only if you say so.
+- **Transcripts**: the button above the live copy saves all that is there, with the sound from its beginning to its end,
+  pauses too, as far as the last hour goes back. Under History it can be read, played from any word, copied and saved
+  as a WAV file. Saved again when more has come in, it takes the place of the first one, until the copy is cleared.
+  An hour of sound takes 115 MB.
 
 The sound comes from:
 

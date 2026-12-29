@@ -272,7 +272,8 @@ Available at [EnigmaCurry.github.io/code-smore/app/](https://EnigmaCurry.github.
   opposite lanes with pitch tags; callsigns are highlighted in cyan.
 - **Touch-to-replay and history**: keeps the last hour of audio in memory while
   open for tap-to-replay, stores the last 500 transmissions in browser storage,
-  and lets you bookmark transmissions and export them as WAV files.
+  and lets you bookmark transmissions or save the whole transcript with its
+  sound, and export them as WAV files.
 - **Audio sources**: microphone or sound adapter (browser AGC/NS/AEC disabled),
   another browser tab or system audio (Chromium desktop), or dropped audio
   files (decoded faster than real time).

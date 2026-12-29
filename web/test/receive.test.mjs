@@ -6,8 +6,8 @@ import { COLUMNS, Decoder } from '../site/decoder.js'
 import { fromHsv, toHsv, typed } from '../site/picker.js'
 import { keyingOf, marksOf, Tape } from '../site/keying.js'
 import { waveformOf } from '../site/player.js'
-import { RATE, Recording, Resampler, wav } from '../site/recording.js'
 import { wordClipOf } from '../site/session.js'
+import { joined, RATE, Recording, Resampler, toPcm, wav } from '../site/recording.js'
 import { apart, contrast, hex, isTheme, lch, random, scheme, USUAL } from '../site/theme.js'
 import { add, beganAt, certain, EMPTY, guessGoesOn, isCall, keyed, parseCopy, textOf } from '../site/transcript.js'
 import { column, HEIGHT, KEPT, Waterfall } from '../site/waterfall.js'
@@ -79,6 +79,16 @@ test('the recording goes round', () => {
   assert.deepEqual(r.read(1, 4), all.slice(3.5 * RATE, 4 * RATE))       // the rest of it is gone
   assert.deepEqual(r.read(6, 9), all.slice(6 * RATE))
   assert.equal(r.read(1, 3), null)
+})
+
+test('a transcript that is saved again keeps the sound that is gone from the recording', () => {
+  const all = Int16Array.from({ length: 5 * RATE }, (_, i) => i % 30011)
+  const piece = (from, to) => ({ pcm: all.slice(from * RATE, to * RATE), from })
+  assert.deepEqual(joined(piece(0, 3), piece(2, 5)), piece(0, 5))
+  assert.deepEqual(joined(piece(0, 2), piece(2, 5)), piece(0, 5))
+  assert.deepEqual(joined(piece(1, 3), piece(1, 5)), piece(1, 5))
+  assert.equal(joined(piece(0, 1), piece(2, 5)), null)          // some is missing between them
+  assert.deepEqual(toPcm(Float32Array.of(0, 0.5, -1, 1, 2)), Int16Array.of(0, 16384, -32768, 32767, 32767))
 })
 
 test('resampling keeps the tone and takes away what would fold back', () => {

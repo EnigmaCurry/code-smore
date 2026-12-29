@@ -110,7 +110,8 @@ const on = {
   deaf({ on }) { deaf = on },
   read({ ask, from, to }) {
     const pcm = recording.read(from, to)
-    postMessage({ type: 'sound', ask, pcm }, pcm ? [pcm.buffer] : [])
+    // the beginning of it may be gone
+    postMessage({ type: 'sound', ask, pcm, from: Math.max(from, recording.seconds - recording.capacity / RATE, 0) }, pcm ? [pcm.buffer] : [])
   },
 }
 

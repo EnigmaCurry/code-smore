@@ -2,13 +2,13 @@
 import { keyingOf, Tape } from './keying.js'
 import { Library } from './library.js'
 import { Player, samplesOf, soundOf } from './player.js'
-import { RATE } from './recording.js'
+import { joined, RATE, toPcm } from './recording.js'
 import { add, beganAt, EMPTY, keyed, textOf } from './transcript.js'
 import { Waterfall } from './waterfall.js'
 
 const MARGIN = 0.5
 const BEFORE = 0.08
-const GONE = 'The sound of this one is gone: only bookmarks keep theirs'
+const GONE = 'The sound of this one is gone: only bookmarks and transcripts keep theirs'
 /** Sound adapters, as the ones between a radio and a computer are called. */
 const ADAPTER = /usb|digirig|codec|signalink|rigblaster|interface/i
 
@@ -55,7 +55,9 @@ export class Session {
   lock = null
   /** Bookmarked before they are complete: to be bookmarked again, whole, when they are. */
   pending = new Set()
-  /** What was chosen for playing: {message, word, sound, title, keying}; or it is `file`. */
+  /** While the transcript is being saved. */
+  saving = false
+  /** What was chosen for playing: {message, word, sound, title, keying}; or it is `file`, or a {transcript, sound, tape}. */
   clip = null
   /** The recording that was opened last: {id, title, sound, tape}. */
   file = null
@@ -91,7 +93,7 @@ export class Session {
       this.#receiving?.context?.resume()
     })
     this.findDevices()
-    this.library.open().catch((e) => this.#say(`The history cannot be kept: ${e.message}`)).finally(() => this.onchange())
+    this.library.open(() => this.#say('The history is there when the other tabs with this page are closed or loaded again: they have an older version of it')).catch((e) => this.#say(`The history cannot be kept: ${e.message}`)).finally(() => this.onchange())
   }
 
   set(name, value) {
@@ -322,7 +324,7 @@ export class Session {
       this.#receivings.delete(id)
       if (this.#receiving?.id === id) this.#ended(why)
     },
-    sound: ({ ask, pcm }) => { this.#asks.get(ask)(pcm); this.#asks.delete(ask) },
+    sound: ({ ask, pcm, from }) => { this.#asks.get(ask)(pcm && { pcm, from }); this.#asks.delete(ask) },
   }
 
   #take(id, offset, copy) {
@@ -390,7 +392,7 @@ export class Session {
 
   async #bookmark(m) {
     const from = Math.max(0, m.words[0].from - MARGIN)
-    const pcm = m.run === this.#run ? await this.#read(from, m.words.at(-1).to + MARGIN) : null
+    const pcm = m.run === this.#run ? (await this.#read(from, m.words.at(-1).to + MARGIN))?.pcm : null
     if (!pcm) { this.pending.delete(m.id); return this.#say(GONE) }
     // what was asked for when it was still open is not to undo what came after
     const now = this.library.get(m.id)
@@ -404,12 +406,85 @@ export class Session {
     return this.#keep(this.library.delete(m.id))
   }
 
-  /** All that was received before; the bookmarks only if they are to go too. */
-  clearHistory(bookmarksToo) {
+  // -- transcripts --
+
+  /** The transcript that was saved of what is on the screen, or of the first part of it. */
+  get #savedOfThis() {
+    const first = this.transcript.messages[0]?.id
+    return this.library.transcripts.find((t) => t.messages[0].id === first)
+  }
+
+  /** Is all that is on the screen in a saved transcript? */
+  get isSaved() {
+    const { messages } = this.transcript
+    const saved = this.#savedOfThis?.messages
+    return !!saved && saved.length === messages.length && textOf(saved.at(-1)) === textOf(messages.at(-1))
+  }
+
+  /** Saves all that is on the screen, with the sound from its beginning to its end. What was saved of it before is replaced. */
+  async saveTranscript() {
+    const { messages } = this.transcript
+    if (this.saving || !messages.length) return
+    this.saving = true
+    this.onchange()
+    try {
+      const from = Math.max(0, messages[0].words[0].from - MARGIN)
+      const now = await this.#soundOfAll(messages, from, messages.at(-1).words.at(-1).to + MARGIN)
+      if (!now) return this.#say(GONE)
+      let sound = now
+      let { id } = messages[0]
+      const was = this.#savedOfThis
+      if (was && now.from > was.audioFrom) {
+        // the recording has not all of it any more, but what was saved may
+        const pcm = await this.library.transcriptSound(was.id)
+        const both = pcm && joined({ pcm, from: was.audioFrom }, now)
+        if (both) { sound = both; id = was.id } else id = Date.now()
+      } else if (was) id = was.id
+      await this.library.saveTranscript({ id, messages, audioFrom: sound.from, seconds: sound.pcm.length / RATE }, sound.pcm)
+      const lost = Math.ceil((sound.from - from) / 60)
+      if (sound.from - from > 1) this.#say(`The transcript is saved, but the sound of its first ${lost === 1 ? 'minute' : `${lost} minutes`} is gone: only the last hour is kept`)
+    } catch (e) { this.#say(`Could not save the transcript: ${e.message}`) } finally {
+      this.saving = false
+      this.onchange()
+    }
+  }
+
+  /** {pcm, from}, or null. Of a file there is all of it, however long it is. */
+  #soundOfAll(messages, from, to) {
+    const { file } = this
+    if (!file || !messages.every((m) => this.#inFile(m))) return this.#read(from, to)
+    const { offset } = file.tape
+    const first = Math.max(0, Math.round((from - offset) * RATE))
+    return { pcm: toPcm(samplesOf(file.sound, first, Math.round((to - offset) * RATE))), from: offset + first / RATE }
+  }
+
+  /** From its beginning, or only this word. */
+  async replayTranscript(transcript, message = null, word = null) {
+    if (this.clip?.transcript !== transcript) {
+      const pcm = await this.library.transcriptSound(transcript.id).catch(() => null)
+      if (!pcm) return this.#say('The sound of this transcript is gone')
+      this.player.stop()
+      const sound = soundOf(pcm, RATE, 1 / 32768)
+      this.clip = { transcript, sound, tape: new Tape((from, to) => samplesOf(sound, from, to), transcript.audioFrom) }
+      this.onchange()
+    }
+    if (!word) return this.#play()
+    const at = (t) => Math.max(0, Math.min(this.clip.sound.seconds, t - transcript.audioFrom))
+    return this.#play(at(beganAt(word, message.telemetry.wpm) - BEFORE), at(word.to + BEFORE))
+  }
+
+  deleteTranscript(t) {
+    if (this.clip?.transcript?.id === t.id) this.closeClip()
+    return this.#keep(this.library.deleteAll([], [t.id]))
+  }
+
+  /** All that was received before; the bookmarks and the transcripts only if they are to go too. */
+  clearHistory(bookmarksToo, transcriptsToo) {
     const gone = this.library.messages.filter((m) => bookmarksToo || !this.isBookmarked(m)).map((m) => m.id)
     if (gone.includes(this.clip?.message?.id)) this.closeClip()
     for (const id of gone) this.pending.delete(id)
-    return this.#keep(this.library.deleteAll(gone))
+    if (transcriptsToo && this.clip?.transcript) this.closeClip()
+    return this.#keep(this.library.deleteAll(gone, transcriptsToo ? this.library.transcripts.map((t) => t.id) : []))
   }
 
   clearCopy() {
@@ -418,6 +493,7 @@ export class Session {
     this.onchange()
   }
 
+  /** {pcm, from}: as much of it as there is, and when that begins; or null. */
   #read(from, to) {
     const ask = ++this.#count
     return new Promise((yes) => { this.#asks.set(ask, yes); this.#worker.postMessage({ type: 'read', ask, from, to }) })
@@ -433,7 +509,7 @@ export class Session {
       const at = (t) => Math.max(0, Math.min(own.length, Math.trunc((t - m.audioFrom) * RATE)))
       if (at(to) > at(from)) return own.slice(at(from), at(to))
     }
-    return message.run === this.#run ? this.#read(from, to) : null
+    return message.run === this.#run ? (await this.#read(from, to))?.pcm ?? null : null
   }
 
   /** In the recording that was opened, a whole message is played there; a word gets a clip of its own. */
@@ -509,8 +585,9 @@ export class Session {
     return offset != null && m.run === this.#run && m.words[0].from >= offset && m.words[0].from < offset + this.file.sound.seconds
   }
 
-  /** What was copied of the recording that is open, also what is not on the screen any more. */
+  /** What was copied of the transcript or the recording that is played, of this one also what is not on the screen any more. */
   get #copied() {
+    if (this.clip?.transcript) return this.clip.transcript.messages
     const { messages } = this.transcript
     const shown = new Set(messages.map((m) => m.id))
     return [...messages, ...this.library.messages.filter((m) => !shown.has(m.id))].filter((m) => this.#inFile(m))
@@ -518,22 +595,23 @@ export class Session {
 
   /** The dits and dahs of the clip between these seconds of it: see Tape. */
   parts(from, to) {
-    const { clip, file } = this
-    return clip === file ? file.tape.parts(this.#copied, from, to) : [{ at: 0, lane: clip.message.lane ?? 0, keying: clip.keying }]
+    const { clip } = this
+    return clip.tape ? clip.tape.parts(this.#copied, from, to) : [{ at: 0, lane: clip.message.lane ?? 0, keying: clip.keying }]
   }
 
   /** How long a dit of the clip is, about, in seconds. */
   get dit() {
-    if (this.clip !== this.file) return this.clip.keying.dit
-    return this.file.dit ??= (({ telemetry } = {}) => telemetry && 1.2 / telemetry.wpm)(this.#copied.find((m) => m.telemetry.wpm)) ?? null
+    const { clip } = this
+    if (!clip.tape) return clip.keying.dit
+    return clip.dit ??= (({ telemetry } = {}) => telemetry && 1.2 / telemetry.wpm)(this.#copied.find((m) => m.telemetry.wpm)) ?? null
   }
 
-  /** What is played, or was chosen for it: {message, word}, or null. In a recording, that which is heard now. */
+  /** What is played, or was chosen for it: {message, word}, or null. In a recording or a transcript, that which is heard now. */
   get played() {
-    const { clip, file, player } = this
-    if (!clip || clip !== file) return clip
+    const { clip, player } = this
+    if (!clip?.tape) return clip
     if (!player.playing && !player.at) return null
-    const t = player.at + file.tape.offset
+    const t = player.at + clip.tape.offset
     const message = this.#copied.find((m) => beganAt(m.words[0], m.telemetry.wpm) <= t && m.words.at(-1).to >= t)
     return message ? { message, word: message.words.findLast((w) => beganAt(w, message.telemetry.wpm) <= t) } : null
   }
