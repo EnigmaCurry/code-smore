@@ -1066,3 +1066,374 @@ test('Session canPlaySelection and replaySelection across saved transcripts, liv
     }
   }
 })
+
+test('history tabs are ordered Bookmarks, Transcripts, All with Bookmarks default', async () => {
+  const html = readFileSync(new URL('../site/index.html', import.meta.url), 'utf8')
+  const historyBar = html.match(/<section id="history"[\s\S]*?<div class="bar">([\s\S]*?)<\/div>/)?.[1]
+  assert.ok(historyBar, 'expected #history .bar in index.html')
+  const chips = [...historyBar.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)]
+    .map(([, attrs, label]) => ({
+      id: attrs.match(/\bid="([^"]*)"/)?.[1] ?? '',
+      className: attrs.match(/\bclass="([^"]*)"/)?.[1] ?? '',
+      ariaPressed: attrs.match(/\baria-pressed="([^"]*)"/)?.[1] ?? null,
+      label: label.trim(),
+    }))
+    .filter((b) => b.className.split(/\s+/).includes('chip'))
+
+  assert.deepEqual(chips.map((b) => b.id), ['bookmarks', 'transcripts', 'all'])
+  assert.deepEqual(chips.map((b) => b.label), ['Bookmarks', 'Transcripts', 'All'])
+  assert.deepEqual(chips.map((b) => b.ariaPressed), ['true', 'false', 'false'])
+
+  class FakeElement {
+    constructor(tag) {
+      this.tagName = tag.toUpperCase()
+      this.id = ''
+      this.className = ''
+      this.attributes = new Map()
+      this.dataset = {}
+      this.childNodes = []
+      this.parentElement = null
+      this.hidden = false
+      this.disabled = false
+      this.value = ''
+      this.checked = false
+      this.open = false
+      this.selectedIndex = 0
+      this.clientWidth = 0
+      this.clientHeight = 0
+      this.offsetWidth = 176
+      this.width = 0
+      this.height = 0
+      this.scrollHeight = 0
+      this.scrollTop = 0
+      const props = new Map()
+      this.style = {
+        setProperty: (k, v) => props.set(k, String(v)),
+        getPropertyValue: (k) => props.get(k) ?? '',
+      }
+      this.classList = {
+        add: (...names) => {
+          const set = new Set(this.className.split(/\s+/).filter(Boolean))
+          for (const n of names) set.add(n)
+          this.className = [...set].join(' ')
+        },
+        remove: (...names) => {
+          const drop = new Set(names)
+          this.className = this.className.split(/\s+/).filter((n) => n && !drop.has(n)).join(' ')
+        },
+        toggle: (name, force) => {
+          const has = this.classList.contains(name)
+          const want = force === undefined ? !has : Boolean(force)
+          if (want) this.classList.add(name)
+          else this.classList.remove(name)
+          return want
+        },
+        contains: (name) => this.className.split(/\s+/).includes(name),
+      }
+    }
+    get children() { return this.childNodes.filter((n) => n instanceof FakeElement) }
+    get childElementCount() { return this.children.length }
+    get firstElementChild() { return this.children[0] ?? null }
+    get lastElementChild() { return this.children.at(-1) ?? null }
+    get nextElementSibling() {
+      if (!this.parentElement) return null
+      const siblings = this.parentElement.children
+      const i = siblings.indexOf(this)
+      return i >= 0 ? siblings[i + 1] ?? null : null
+    }
+    get textContent() {
+      return this.childNodes.map((n) => typeof n === 'string' ? n : n.textContent).join('')
+    }
+    set textContent(v) {
+      for (const c of this.children) c.parentElement = null
+      this.childNodes = v === '' || v == null ? [] : [String(v)]
+    }
+    setAttribute(k, v) {
+      const s = String(v)
+      this.attributes.set(k, s)
+      if (k === 'id') this.id = s
+      if (k === 'class') this.className = s
+    }
+    getAttribute(k) { return this.attributes.get(k) ?? null }
+    removeAttribute(k) { this.attributes.delete(k) }
+    toggleAttribute(k, force) {
+      const want = force === undefined ? !this.attributes.has(k) : Boolean(force)
+      if (want) this.attributes.set(k, '')
+      else this.attributes.delete(k)
+      return want
+    }
+    append(...nodes) {
+      for (const n of nodes) {
+        if (n instanceof FakeElement) {
+          n.remove()
+          n.parentElement = this
+          this.childNodes.push(n)
+        } else if (n != null) {
+          this.childNodes.push(String(n))
+        }
+      }
+    }
+    replaceChildren(...nodes) {
+      for (const c of this.children) c.parentElement = null
+      this.childNodes = []
+      this.append(...nodes)
+    }
+    insertBefore(node, ref) {
+      if (node instanceof FakeElement) {
+        node.remove()
+        node.parentElement = this
+      }
+      const idx = ref ? this.childNodes.indexOf(ref) : -1
+      if (idx >= 0) this.childNodes.splice(idx, 0, node)
+      else this.childNodes.push(node)
+      return node
+    }
+    remove() {
+      if (!this.parentElement) return
+      const i = this.parentElement.childNodes.indexOf(this)
+      if (i >= 0) this.parentElement.childNodes.splice(i, 1)
+      this.parentElement = null
+    }
+    replaceWith(node) {
+      if (!this.parentElement) return
+      const parent = this.parentElement
+      const i = parent.childNodes.indexOf(this)
+      if (node instanceof FakeElement) {
+        node.remove()
+        node.parentElement = parent
+      }
+      if (i >= 0) parent.childNodes.splice(i, 1, node)
+      this.parentElement = null
+    }
+    matches(sel) {
+      if (sel.startsWith('#')) return this.id === sel.slice(1)
+      if (sel.startsWith('.')) return this.classList.contains(sel.slice(1))
+      return this.tagName === sel.toUpperCase()
+    }
+    querySelectorAll(sel) {
+      const direct = sel.split('>').map((s) => s.trim())
+      const out = []
+      const walk = (el) => {
+        for (const c of el.children) {
+          if (direct.length === 2) {
+            if (el.matches(direct[0]) && c.matches(direct[1])) out.push(c)
+          } else if (c.matches(sel)) {
+            out.push(c)
+          }
+          walk(c)
+        }
+      }
+      walk(this)
+      return out
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] ?? null }
+    closest() { return null }
+    contains() { return false }
+    addEventListener() {}
+    focus() {}
+    showModal() {}
+    close() {}
+    getBoundingClientRect() { return { left: 0, top: 0, width: 100, height: 100 } }
+    getContext() {
+      return {
+        createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+        putImageData() {},
+        setTransform() {},
+        clearRect() {},
+        measureText: () => ({ width: 8 }),
+        fillRect() {},
+        strokeText() {},
+        fillText() {},
+        save() {},
+        translate() {},
+        scale() {},
+        drawImage() {},
+        restore() {},
+        beginPath() {},
+        roundRect() {},
+        fill() {},
+      }
+    }
+  }
+
+  const byId = new Map()
+  const getEl = (id) => {
+    if (!byId.has(id)) {
+      const el = new FakeElement('div')
+      el.id = id
+      byId.set(id, el)
+    }
+    return byId.get(id)
+  }
+
+  const historySection = new FakeElement('section')
+  historySection.id = 'history'
+  byId.set('history', historySection)
+  const bar = new FakeElement('div')
+  bar.className = 'bar'
+  historySection.append(bar)
+  for (const chip of chips) {
+    const btn = new FakeElement('button')
+    btn.setAttribute('id', chip.id)
+    btn.setAttribute('class', chip.className)
+    btn.setAttribute('aria-pressed', chip.ariaPressed)
+    btn.textContent = chip.label
+    byId.set(chip.id, btn)
+    bar.append(btn)
+  }
+  const past = getEl('past')
+  const saved = getEl('saved')
+  saved.hidden = true
+  historySection.append(past, saved)
+
+  const colorPicker = getEl('color-picker')
+  const shades = new FakeElement('div'); shades.className = 'shades'; shades.append(new FakeElement('i'))
+  const hues = new FakeElement('div'); hues.className = 'hues'; hues.append(new FakeElement('i'))
+  const codeInput = new FakeElement('input')
+  colorPicker.append(shades, hues, codeInput)
+  getEl('problem').append(new FakeElement('span'))
+  const corner = new FakeElement('div'); corner.className = 'corner'
+  const themeMeta = { content: '' }
+
+  const bookmarkedMsg = {
+    id: 5002,
+    run: 1,
+    audio: true,
+    audioFrom: 0,
+    words: [{ text: 'CQ', from: 1, to: 1.5 }, { text: 'K1BOOK', from: 2, to: 3 }],
+    telemetry: { wpm: 20, hz: 600, rst: '599' },
+    pitch: 600,
+    lane: 0,
+  }
+  const plainMsg = {
+    id: 5001,
+    run: 1,
+    audio: false,
+    audioFrom: 0,
+    words: [{ text: 'TEST', from: 4, to: 4.8 }, { text: 'K1ALL', from: 5, to: 6 }],
+    telemetry: { wpm: 18, hz: 650, rst: '579' },
+    pitch: 650,
+    lane: 0,
+  }
+  const savedTranscript = {
+    id: 6001,
+    messages: [{
+      id: 6001,
+      run: 1,
+      words: [{ text: 'DE', from: 1, to: 1.4 }, { text: 'K1SAVED', from: 1.6, to: 2.8 }],
+      telemetry: { wpm: 20, hz: 600 },
+      pitch: 600,
+      lane: 0,
+    }],
+    audioFrom: 0,
+    seconds: 4,
+  }
+
+  const propNames = ['Worker', 'document', 'localStorage', 'indexedDB', 'addEventListener', 'getComputedStyle', 'matchMedia', 'devicePixelRatio', 'requestAnimationFrame', 'setInterval']
+  const savedDescriptors = Object.fromEntries(propNames.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]))
+  const frames = []
+  const flushFrames = () => { while (frames.length) frames.shift()() }
+  const idbReq = (result) => {
+    const r = { result }
+    queueMicrotask(() => r.onsuccess?.())
+    return r
+  }
+  const fakeDb = {
+    transaction() {
+      return {
+        objectStore: (name) => ({
+          getAll: () => idbReq(name === 'messages' ? [plainMsg, bookmarkedMsg] : name === 'transcripts' ? [savedTranscript] : []),
+        }),
+      }
+    },
+  }
+
+  const setGlobal = (k, value) => Object.defineProperty(globalThis, k, { value, configurable: true, writable: true })
+  setGlobal('Worker', class { postMessage() {} })
+  setGlobal('localStorage', undefined)
+  setGlobal('indexedDB', { open: () => idbReq(fakeDb) })
+  setGlobal('addEventListener', () => {})
+  setGlobal('getComputedStyle', () => ({
+    getPropertyValue: (name) => name === '--base' ? '176' : name === '--mono' ? 'monospace' : '#ffffff',
+  }))
+  setGlobal('matchMedia', () => ({ matches: false }))
+  setGlobal('devicePixelRatio', 1)
+  setGlobal('requestAnimationFrame', (fn) => { frames.push(fn); return frames.length })
+  setGlobal('setInterval', () => 0)
+  setGlobal('document', {
+    documentElement: new FakeElement('html'),
+    body: new FakeElement('body'),
+    visibilityState: 'hidden',
+    activeElement: null,
+    getElementById: getEl,
+    createElement: (tag) => new FakeElement(tag),
+    createElementNS: (_ns, tag) => new FakeElement(tag),
+    addEventListener() {},
+    querySelector: (sel) => sel === 'meta[name=theme-color]' ? themeMeta : sel === '.corner' ? corner : null,
+    querySelectorAll: (sel) => sel === '#history .bar .chip' ? bar.querySelectorAll('.chip') : [],
+  })
+
+  try {
+    await import('../site/app.js')
+
+    // Initial synchronous draw before IndexedDB finishes: Bookmarks is active with its empty state
+    assert.deepEqual(document.querySelectorAll('#history .bar .chip').map((b) => b.id), ['bookmarks', 'transcripts', 'all'])
+    assert.equal(getEl('bookmarks').getAttribute('aria-pressed'), 'true')
+    assert.equal(getEl('transcripts').getAttribute('aria-pressed'), 'false')
+    assert.equal(getEl('all').getAttribute('aria-pressed'), 'false')
+    assert.equal(past.hidden, false)
+    assert.equal(saved.hidden, true)
+    assert.match(past.textContent, /No bookmarks yet\./)
+
+    // Let Library.open() finish loading seeded history and flush scheduled redraw
+    await new Promise((r) => setTimeout(r, 0))
+    flushFrames()
+
+    // Default tab ("bookmarks") filters to bookmarked messages only
+    assert.equal(getEl('bookmarks').getAttribute('aria-pressed'), 'true')
+    assert.equal(getEl('transcripts').getAttribute('aria-pressed'), 'false')
+    assert.equal(getEl('all').getAttribute('aria-pressed'), 'false')
+    assert.equal(past.hidden, false)
+    assert.equal(saved.hidden, true)
+    assert.equal(past.children.length, 1)
+    assert.match(past.textContent, /K1BOOK/)
+    assert.doesNotMatch(past.textContent, /K1ALL/)
+
+    // Clicking #all shows both bookmarked and unbookmarked messages
+    getEl('all').onclick()
+    assert.equal(getEl('bookmarks').getAttribute('aria-pressed'), 'false')
+    assert.equal(getEl('transcripts').getAttribute('aria-pressed'), 'false')
+    assert.equal(getEl('all').getAttribute('aria-pressed'), 'true')
+    assert.equal(past.hidden, false)
+    assert.equal(saved.hidden, true)
+    assert.equal(past.children.length, 2)
+    assert.match(past.textContent, /K1BOOK/)
+    assert.match(past.textContent, /K1ALL/)
+
+    // Clicking #transcripts switches to saved transcripts
+    getEl('transcripts').onclick()
+    assert.equal(getEl('bookmarks').getAttribute('aria-pressed'), 'false')
+    assert.equal(getEl('transcripts').getAttribute('aria-pressed'), 'true')
+    assert.equal(getEl('all').getAttribute('aria-pressed'), 'false')
+    assert.equal(past.hidden, true)
+    assert.equal(saved.hidden, false)
+    assert.equal(saved.children.length, 1)
+    assert.match(saved.textContent, /K1SAVED/)
+
+    // Clicking #bookmarks switches cleanly back to bookmarked-only messages
+    getEl('bookmarks').onclick()
+    assert.equal(getEl('bookmarks').getAttribute('aria-pressed'), 'true')
+    assert.equal(getEl('transcripts').getAttribute('aria-pressed'), 'false')
+    assert.equal(getEl('all').getAttribute('aria-pressed'), 'false')
+    assert.equal(past.hidden, false)
+    assert.equal(saved.hidden, true)
+    assert.equal(past.children.length, 1)
+    assert.match(past.textContent, /K1BOOK/)
+    assert.doesNotMatch(past.textContent, /K1ALL/)
+  } finally {
+    for (const [k, desc] of Object.entries(savedDescriptors)) {
+      if (desc) Object.defineProperty(globalThis, k, desc)
+      else delete globalThis[k]
+    }
+  }
+})

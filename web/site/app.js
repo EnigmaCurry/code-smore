@@ -760,8 +760,8 @@ $('close-clip').onclick = () => session.closeClip()
 
 // -- history --
 
-let kind = 'all'
-const KINDS = ['all', 'bookmarks', 'transcripts']
+let kind = 'bookmarks'
+const KINDS = ['bookmarks', 'transcripts', 'all']
 for (const id of KINDS) $(id).onclick = () => { kind = id; draw() }
 const iconButton = (name, label, onclick, more = '') => el('button', { className: `icon ${more}`, label, onclick }, icon(name))
 /** Asks first. */
