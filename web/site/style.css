@@ -79,19 +79,39 @@ header, .bar, .row { display: flex; align-items: center; gap: 6px; padding: 4px 
 #no-waterfall { display: flex; align-items: center; justify-content: space-between; flex: none; padding: 4px 12px 4px 14px; border-bottom: 1px solid var(--line); color: var(--dim); font-size: 13px; }
 #no-waterfall:hover { color: #fff; background: rgb(255 255 255 / .07); }
 #no-waterfall svg { width: 20px; height: 20px; }
-#tall { width: 116px; flex: none; display: flex; flex-direction: column; border-left: 1px solid var(--line); }
-@media (min-width: 1000px) { #tall { width: 176px; } }
-@media (min-width: 1000px) and (max-width: 1199.9px) {
-  body[data-view=tall] #history h2 { font-size: 16px; }
-  body[data-view=tall] #history .bar { padding-right: 2px; gap: 4px; }
-  body[data-view=tall] #history .chip { padding: 5px 9px; }
+/* as wide as its zoom, if that leaves enough for the rest */
+#tall { --base: 116px; position: relative; width: calc(var(--base) * var(--zoom, 1)); max-width: calc(100% - 250px); flex: none; display: flex; flex-direction: column; border-left: 1px solid var(--line); }
+@media (min-width: 1000px) {
+  #tall { --base: 176px; max-width: calc(100% - 660px); }
+  /* it takes its room from the history first, so that the side that is dragged is the one that moves */
+  body[data-view=tall] #receive { flex: 0 1 calc((100% - 176px) * .63); }
+  body[data-view=tall] #history { min-width: 290px; }
+}
+#widen { position: absolute; top: 0; bottom: 0; left: -6px; width: 12px; z-index: 1; cursor: ew-resize; touch-action: none; }
+#widen::after { content: ''; position: absolute; top: calc(50% - 18px); left: 4px; width: 4px; height: 36px; border-radius: 2px; background: var(--dim); opacity: .6; }
+#widen:hover::after, #widen.on::after { background: var(--cyan); opacity: 1; }
+@media (min-width: 1000px) { #widen { left: auto; right: -6px; } }
+#history { container-type: inline-size; }
+@container (max-width: 340px) {
+  #history h2 { font-size: 16px; }
+  #history .bar { padding-right: 2px; gap: 4px; }
+  #history .chip { padding: 5px 9px; }
 }
 @media (max-width: 999.9px) { body[data-tab=history] #tall { display: none; } }
-@media (max-width: 599.9px) {
-  body[data-view=tall] .logo { display: none; }
-  body[data-view=tall] :is(h1, #receive h2) { font-size: 17px; white-space: nowrap; }
-  body[data-view=tall] #receive :is(.bar, header) { padding-left: 10px; gap: 2px; }
-  body[data-view=tall] dd { font-size: 14px; }
+/* what is beside the tall one can be narrow, however wide the page is */
+#receive { container-type: inline-size; }
+@container (max-width: 375px) {
+  .logo { display: none; }
+  #receive :is(h1, h2) { font-size: 17px; white-space: nowrap; }
+  #receive :is(.bar, header) { padding-left: 10px; gap: 2px; }
+}
+@container (max-width: 300px) {
+  #receive dd { font-size: 13px; }
+  #telemetry div { padding-left: 8px; }
+  #receive .icon { width: 36px; }
+  #receive .text { padding: 8px 6px; }
+  #receive .pill { padding: 7px 10px; }
+  #receive .pill svg { display: none; }
 }
 #tall .bar { padding: 4px; }
 #pitch { flex: 1; min-width: 0; padding: 4px; color: var(--dim); font: 13px var(--mono); white-space: nowrap; }

@@ -13,7 +13,8 @@ It does what the [Android app](../android/README.md) does:
 - **Tall or wide**: at first the waterfall is a tall one beside the copy, with only the signal that is copied and more of
   its past. The button in its corner hides it, then shows the wide one, then the tall one again. The tall one has each
   dit and dah as long as it was keyed: gray when just heard, and in color when it is of a letter. Those that stay gray
-  were not copied. Tap a letter to hear its word.
+  were not copied. Tap a letter to hear its word. Drag its side to zoom in, up to twice as wide and as fast;
+  double-click there for the usual size.
 - **Either way up**: the newest is at the bottom, so that words read downwards; a setting puts it on top.
 - **Live telemetry**: speed, SNR, estimated RST and the decoder's confidence.
 - **Live copy**: callsigns in cyan. Only what is final is shown, a few seconds after it was heard.

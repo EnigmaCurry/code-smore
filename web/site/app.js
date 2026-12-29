@@ -249,7 +249,7 @@ function drawLetters() {
 
 // -- the tall one: only the signal that is copied, with its dits and dahs --
 
-const SPEED = 48                // px a second: a dit at 20 WPM is 3
+const SPEED = 48                // px a second: a dit at 20 WPM is 3; with the zoom, up to twice that
 const strip = document.createElement('canvas')
 const calm = matchMedia('(prefers-reduced-motion: reduce)')
 let shownRow = 0                // what is on top; it goes evenly, though the rows come a few at a time
@@ -264,8 +264,44 @@ $('keying').onclick = (e) => {
   if (at && Math.abs(at.y - e.offsetY) < 20) session.replayWord(at.word)
 }
 
+/** As wide as it may be is up to the page: what it is then is the zoom. */
+const usualWidth = () => parseFloat(getComputedStyle($('tall')).getPropertyValue('--base'))
+const zoomOf = () => Math.max(1, Math.min(2, $('tall').offsetWidth / usualWidth()))
+function setZoom(zoom, keep = true) {
+  session.settings.zoom = Math.max(1, Math.min(2, zoom))
+  $('tall').style.setProperty('--zoom', session.settings.zoom)
+  if (keep) session.set('zoom', zoomOf()); else changed()
+}
+$('widen').onpointerdown = (e) => {
+  if (e.button) return
+  e.preventDefault()
+  const handle = $('widen')
+  const [from, was, usual] = [e.clientX, $('tall').offsetWidth, usualWidth()]
+  // on a narrow page it is at the right edge, and its left side is dragged
+  const way = matchMedia('(min-width: 1000px)').matches ? 1 : -1
+  let moved = false
+  handle.setPointerCapture(e.pointerId)
+  handle.classList.add('on')
+  handle.onpointermove = (m) => { moved = true; setZoom((was + way * (m.clientX - from)) / usual, false) }
+  handle.onlostpointercapture = () => {
+    handle.onpointermove = handle.onlostpointercapture = null
+    handle.classList.remove('on')
+    if (moved) setZoom(session.settings.zoom)
+  }
+}
+$('widen').ondblclick = () => setZoom(1)
+$('widen').onkeydown = (e) => {
+  const zoom = { ArrowLeft: zoomOf() - 0.1, ArrowRight: zoomOf() + 0.1, Home: 1, End: 2 }[e.key]
+  if (zoom == null) return
+  setZoom(zoom)
+  e.preventDefault()
+}
+
 function drawTall() {
   const { waterfall, lock, settings } = session
+  $('tall').style.setProperty('--zoom', settings.zoom)
+  const zoom = zoomOf()
+  $('widen').setAttribute('aria-valuenow', Math.round(zoom * 100))
   const hz = heardHz()
   $('pitch').disabled = hz == null
   $('pitch').classList.toggle('on', lock != null)
@@ -284,7 +320,7 @@ function drawTall() {
   const passed = (now - shownAt) / 1000 / ROW
   shownAt = now
   shownRow = moving ? Math.max(rows - 5, Math.min(rows, shownRow + passed * (1 + (rows - 2 - shownRow) * 0.1))) : rows
-  const px = SPEED * ROW          // to a row
+  const px = SPEED * zoom * ROW   // to a row
   const yOf = (row) => upright((shownRow + 0.5 - row) * px, high)
   /** From top to bottom, whichever of them is newer. */
   const span = ({ from, to }) => [yOf(from), yOf(to)].sort((a, b) => a - b)
@@ -309,7 +345,7 @@ function drawTall() {
   g.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0)
   g.globalAlpha = 1
   g.clearRect(0, 0, wide, high)
-  const lane = Math.min(72, wide * 0.42)          // of the signal; the letters are beside it
+  const lane = Math.min(72 * zoom, wide * 0.42)          // of the signal; the letters are beside it
   g.globalAlpha = 0.5
   g.save()
   g.translate(0, yOf(rows + 0.5))
@@ -320,7 +356,8 @@ function drawTall() {
   // darker behind the marks, so that the gaps between them are seen
   g.globalAlpha = 0.7
   g.fillStyle = '#02030f'
-  g.fillRect(lane / 2 - 9, 0, 18, high)
+  const thick = 18 * zoom
+  g.fillRect((lane - thick) / 2, 0, thick, high)
 
   const words = wordsOf(waterfall.letters)
   for (const m of marks) {
@@ -328,12 +365,12 @@ function drawTall() {
     if (top > high || bottom < 0) continue
     g.globalAlpha = (m.letter ? m.letter.maybe ? 0.6 : 1 : 0.65) * (0.45 + 0.55 * m.strength)
     g.fillStyle = m.letter ? colorOf(m.letter, words) : '#c4c8cc'
-    g.fillRect(lane / 2 - 9, top, 18, Math.max(1.5, bottom - top))
+    g.fillRect((lane - thick) / 2, top, thick, Math.max(1.5, bottom - top))
   }
 
   tallLetters = []
   if (settings.letters) {
-    g.font = `bold 15px ${MONO}`
+    g.font = `bold ${Math.round(10 + 5 * zoom)}px ${MONO}`
     g.textBaseline = 'middle'
     const step = g.measureText('0').width
     const room = Math.max(1, Math.floor((wide - lane - 12) / step))
