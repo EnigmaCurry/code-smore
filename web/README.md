@@ -9,7 +9,8 @@ It does what the [Android app](../android/README.md) does:
 - **Waterfall**: 300 to 1200 Hz, the newest on top. Tap a signal to lock the
   decoder on to it, tap it again to let go; or use the arrow keys and Escape.
 - **Live telemetry**: speed, SNR, estimated RST and the decoder's confidence.
-- **Live copy**: callsigns in cyan. The dim text at the end may still change.
+- **Live copy**: callsigns in cyan. The dim text at the end may still change;
+  a setting hides it, so that only what is final is shown, a few seconds later.
 - **Two lanes**: two stations that take turns at different pitches, told apart.
 - **Touch to replay**: tap a word to hear it as it was received. The last hour of
   sound is there while the page is open.

@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { COLUMNS, Decoder } from '../site/decoder.js'
 import { RATE, Recording, Resampler, wav } from '../site/recording.js'
-import { add, EMPTY, guessGoesOn, isCall, parseCopy, textOf } from '../site/transcript.js'
+import { add, certain, EMPTY, guessGoesOn, isCall, parseCopy, textOf } from '../site/transcript.js'
 import { column, Waterfall } from '../site/waterfall.js'
 
 const near = (a, b, by) => assert.ok(Math.abs(a - b) <= by, `${a} is not ${b}`)
@@ -40,6 +40,7 @@ test('two stations are in two lanes', () => {
   assert.deepEqual(t.messages.map(textOf), ['K EEE'])
   assert.equal(t.guessLane, 1)
   assert.ok(!guessGoesOn(t))
+  assert.ok(guessGoesOn(certain(t)) && certain(t).guess === '')       // not shown: the cursor stays with the last message
   take(say(5, [['R', 600], ['R', 600], [' ', null], ['T', null]], { pitch: 600 }))
   assert.ok(guessGoesOn(t))
   take(say(9, [['S', 553]], { end: true }))
