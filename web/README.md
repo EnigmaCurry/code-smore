@@ -36,7 +36,8 @@ The sound comes from:
 - a **microphone or sound adapter**. The browser's noise reduction, echo cancellation and gain control are turned off.
 - **a tab or the system**, such as a web receiver in another tab: in Chrome, Edge and other
   Chromium browsers on a computer. Turn on "Also share audio" when it asks.
-- **a recording**: choose or drop a file. It is decoded faster than real time.
+- **a recording**: choose or drop a file. It is decoded faster than real time, and can be played at once: drag the bar below
+  it, or its dits and dahs, to go anywhere in it. The word that is heard is marked in the copy, and a tap on a word plays it there.
 
 ## Before you replay with a radio connected
 

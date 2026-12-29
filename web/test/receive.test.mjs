@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { COLUMNS, Decoder } from '../site/decoder.js'
 import { fromHsv, toHsv, typed } from '../site/picker.js'
-import { keyingOf, marksOf } from '../site/keying.js'
+import { keyingOf, marksOf, Tape } from '../site/keying.js'
 import { RATE, Recording, Resampler, wav } from '../site/recording.js'
 import { apart, contrast, hex, isTheme, lch, random, scheme, USUAL } from '../site/theme.js'
 import { add, beganAt, certain, EMPTY, guessGoesOn, isCall, keyed, parseCopy, textOf } from '../site/transcript.js'
@@ -322,4 +322,24 @@ test('a word begins with its first dit or dah, not after it', () => {
   near(beganAt({ text: 'K1ABC', from: 10 }, 20), 10 - 2.8 * 0.06, 1e-9)
   near(beganAt({ text: 'EE', from: 10 }, 20), 10 - 0.75 * 0.06, 1e-9)
   assert.equal(beganAt({ text: '<BK>', from: 10 }, 20), 10)
+})
+
+test('the tape of a long recording, piece by piece', () => {
+  const sound = noise(70)
+  const words = []
+  for (let i = 0; i < 30; i++) {
+    key(sound, '-.-. --.-', 2 + i * 2, 600, 0.2)
+    words.push({ text: 'CQ', from: 100 + 2 + i * 2 + 0.17, to: 100 + 2 + i * 2 + 1.7 })
+  }
+  const messages = [{ words, telemetry: { wpm: 20 }, pitch: 600, lane: 1 }]
+  const tape = new Tape((from, to) => sound.slice(from, to), 100)
+  assert.equal(tape.parts(messages, 65, 70).length, 0)
+  assert.equal(tape.parts(messages, 0, 5).length, 1)
+  const all = tape.parts(messages, 0, 70)
+  assert.equal(all.length, 2)
+  assert.equal(all[0].keying, tape.parts(messages, 0, 5)[0].keying)           // not again
+  const marks = all.flatMap(({ at, keying }) => keying.marks.map((m) => [at + m.from, m.letter?.text]))
+  assert.equal(marks.map((m) => m[1]).join(''), 'CCCCQQQQ'.repeat(30))
+  for (let i = 0; i < 30; i++) near(marks[i * 8][0], 2 + i * 2, 0.02)
+  assert.equal(all[0].lane, 1)
 })

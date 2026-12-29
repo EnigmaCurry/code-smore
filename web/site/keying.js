@@ -2,7 +2,7 @@
 // once, also that of an old bookmark, and needs no more than the sound and what was copied.
 import { HIGH, LOW } from './decoder.js'
 import { RATE } from './recording.js'
-import { codeOf, isCall } from './transcript.js'
+import { beganAt, codeOf, isCall } from './transcript.js'
 
 const HOP = RATE / 200          // 5 ms
 const SHAPE = [1, 2, 3, 2, 1]   // of a window of so many hops
@@ -145,4 +145,43 @@ export function keyingOf(pcm, words, { hz = null, wpm = null } = {}) {
     result.letters.unshift(letter)
   }
   return result
+}
+
+const PIECE = 25                // words
+
+/** The keying of a long sound, worked out only where it is looked at. */
+export class Tape {
+  #known = new WeakMap()        // by the last word of a piece
+
+  /** read: gives the samples, -1 to 1, from one to another, at RATE. offset: when it begins, in the time of the messages. */
+  constructor(read, offset = 0) { this.read = read; this.offset = offset }
+
+  /** Between these seconds of it: [{at, lane, keying}], the keying as of keyingOf, its times from `at` on. */
+  parts(messages, from, to) {
+    const parts = []
+    for (const { words, telemetry, pitch, lane } of messages) {
+      const { wpm, hz } = telemetry
+      const began = (word) => beganAt(word, wpm) - this.offset
+      for (let i = 0; i < words.length; i += PIECE) {
+        const piece = words.slice(i, i + PIECE)
+        const next = words[i + PIECE]
+        const last = piece.at(-1)
+        const at = Math.max(0, began(piece[0]) - 0.1)
+        const end = next ? began(next) - 0.05 : last.to - this.offset + 0.1
+        if (end < from || at > to) continue
+        let known = this.#known.get(last)
+        if (known?.end !== end) {
+          const sound = this.read(Math.round(at * RATE), Math.round(end * RATE)).map((v) => v * 32767)
+          const keying = keyingOf(sound, piece.map((w) => w.text), { hz: pitch ?? hz, wpm })
+          // what is before and after it is of others
+          const [first, final] = [keying.letters[0], keying.letters.at(-1)]
+          keying.marks = keying.marks.filter((m) => first && m.from >= first.from && m.to <= final.to)
+          known = { end, keying }
+          this.#known.set(last, known)
+        }
+        parts.push({ at, lane: lane ?? 0, keying: known.keying })
+      }
+    }
+    return parts
+  }
 }
