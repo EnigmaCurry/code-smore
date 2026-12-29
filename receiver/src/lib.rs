@@ -76,9 +76,13 @@ impl Receiver {
 
     /// No more audio: what the decoder still has.
     pub fn finish(&mut self) -> Copy {
-        self.decoder.push_audio(&self.lock.push(&[0.0; lock::DELAY]));
+        // this may already release some, and the flush begins anew
+        let update = self.decoder.push_audio(&self.lock.push(&[0.0; lock::DELAY]));
+        let mut tokens = self.copy(update).tokens;
         let (committed, confidence, _) = self.decoder.flush();
-        self.copy(StreamUpdate { committed, confidence, message_end: true, ..Default::default() })
+        let mut copy = self.copy(StreamUpdate { committed, confidence, message_end: true, ..Default::default() });
+        tokens.append(&mut copy.tokens);
+        Copy { tokens, ..copy }
     }
 
     /// The new rows of the waterfall, `spectrum::COLUMNS` bytes each, oldest first.
@@ -199,6 +203,16 @@ mod tests {
             assert_eq!(text(&tokens), "CQ DE AI7XP", "lock {lock:?}");
             assert!((tokens[0].1 - 6.0).abs() < 0.25, "{tokens:?}");
             assert!((435..=440).contains(&rows), "{rows} rows");
+        }
+    }
+
+    #[test]
+    fn the_end_is_copied_wherever_it_falls() {
+        // one of these is where the decoder commits a window with the last push
+        for tenths in 118..=122 {
+            let mut pcm = static_noise(tenths as f32 / 10.0, 0.02);
+            key(&mut pcm, "-.-. --.-  -.. .  -.-", 3.0, 600.0, 0.2, false);
+            assert_eq!(text(&receive(&pcm, None).0).replace(' ', ""), "CQDEK", "{tenths}");
         }
     }
 
