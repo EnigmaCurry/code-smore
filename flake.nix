@@ -1,5 +1,5 @@
 {
-  description = "code-smore - a morse code practice tool";
+  description = "code-smore - Offline neural Morse code (CW) decoder, sender, and character-recognition trainer";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";

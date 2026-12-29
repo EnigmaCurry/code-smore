@@ -1,4 +1,4 @@
-//! `code-smore` library: a morse code practice tool.
+//! `code-smore` library: offline neural Morse code (CW) decoder, sender, and character-recognition trainer.
 //!
 //! Split from the `main.rs` binary so the pure-Rust ML CW decoder
 //! (`ml_decoder`), anti-aliased resampler (`resampler`) and audio-file readers
