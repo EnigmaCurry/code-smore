@@ -135,6 +135,7 @@ picture.height = HEIGHT
 const paint = picture.getContext('2d')
 const image = paint.createImageData(COLUMNS, HEIGHT)
 const pointer = el('b')
+let seen = session.waterfall    // or that of what is played
 const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim()
 const MONO = css('--mono')
 const COLOR = {}                // for what is drawn on a canvas
@@ -146,7 +147,7 @@ function drawTheme() {
     const { css: its, stops } = theme ? scheme(theme) : {}
     root.removeAttribute('style')
     for (const [name, color] of Object.entries(its ?? {})) root.style.setProperty(name, color)
-    session.waterfall.recolor(stops)
+    for (const w of [session.waterfall, session.replay]) w.recolor(stops)
     Object.assign(COLOR, { call: css('--call'), lanes: [css('--copy'), css('--other')], deep: css('--deep') })
     document.querySelector('meta[name=theme-color]').content = css('--back')
   })
@@ -177,7 +178,7 @@ $('waterfall').onclick = (e) => {
   const box = $('waterfall').getBoundingClientRect()
   const at = LOW + (e.clientX - box.left) / box.width * (HIGH - LOW)
   const off = session.lock != null && Math.abs(session.lock - at) < Math.max(session.settings.width / 2, 40)
-  session.setLock(off ? null : session.waterfall.nearest(at))
+  session.setLock(off ? null : seen.nearest(at))
 }
 $('unlock').onclick = (e) => { e.stopPropagation(); session.setLock(null) }
 $('waterfall').onkeydown = (e) => {
@@ -210,11 +211,12 @@ function drawView() {
 }
 
 function drawWaterfall() {
-  new Uint32Array(image.data.buffer).set(session.waterfall.pixels)
+  seen = session.look(HEIGHT * ROW)
+  seen.whole(new Uint32Array(image.data.buffer))
   paint.putImageData(image, 0, 0)
   drawLetters()
   const { lock } = session
-  const hz = lock ?? (session.signal ? session.telemetry.hz : null)
+  const hz = lock ?? (session.isReplayed ? seen.marks.findLast((m) => m.from <= seen.rows && m.to > seen.rows - 1 / ROW)?.hz : session.signal ? session.telemetry.hz : null)
   pointer.hidden = hz == null
   if (hz != null) pointer.style.left = place(hz)
   $('hint').hidden = lock != null || !session.live
@@ -240,7 +242,7 @@ function wordsOf(letters) {
   for (const l of letters) words.set(l.word, (words.get(l.word) ?? '') + l.text)
   return words
 }
-const colorOf = (l, words) => isCall(words.get(l.word)) ? COLOR.call : COLOR.lanes[l.lane]
+const colorOf = (l, words) => l.call ?? isCall(words.get(l.word)) ? COLOR.call : COLOR.lanes[l.lane]
 
 /** Each character level with its keying, one step further to the side than the one before it, so that a word can be read. */
 function drawLetters() {
@@ -258,7 +260,7 @@ function drawLetters() {
   g.textBaseline = 'middle'
   g.lineJoin = 'round'
   const step = g.measureText('0').width + 1
-  const { waterfall } = session
+  const waterfall = seen
   const words = wordsOf(waterfall.letters)
   const places = []
   const panels = new Map()      // of each word, dark, so that its letters can be read over a strong signal
@@ -299,7 +301,7 @@ let shownRow = 0                // what is on top; it goes evenly, though the ro
 let shownAt = 0
 let tallLetters = []            // {y, word}, for a tap
 
-const heardHz = () => session.lock ?? session.waterfall.down?.hz ?? session.waterfall.marks.at(-1)?.hz ?? session.telemetry.hz ?? null
+const heardHz = () => session.lock ?? seen.down?.hz ?? seen.marks.findLast((m) => m.from <= seen.rows + 2)?.hz ?? session.telemetry.hz ?? null
 
 $('pitch').onclick = () => session.setLock(session.lock == null ? heardHz() : null)
 $('keying').onclick = (e) => {
@@ -341,18 +343,20 @@ $('widen').onkeydown = (e) => {
 }
 
 function drawTall() {
-  const { waterfall, lock, settings } = session
+  const { lock, settings } = session
   $('tall').style.setProperty('--zoom', settings.zoom)
   const zoom = zoomOf()
   $('widen').setAttribute('aria-valuenow', Math.round(zoom * 100))
+  const c = $('keying')
+  const [wide, high] = [c.clientWidth, c.clientHeight]
+  const px = SPEED * zoom * ROW   // to a row
+  const waterfall = seen = session.look(Math.min(KEPT, high / px + 6) * ROW)
   const hz = heardHz()
   $('pitch').disabled = hz == null
   $('pitch').classList.toggle('on', lock != null)
   say('pitch', lock != null ? `${Math.round(lock)} Hz ×` : hz != null ? `Lock ${Math.round(hz)}` : '– Hz')
   $('pitch').title = lock != null ? 'Let go of this pitch' : 'Lock on to this pitch'
 
-  const c = $('keying')
-  const [wide, high] = [c.clientWidth, c.clientHeight]
   if (!wide || !high) return
   const [w, h] = [wide, high].map((v) => Math.round(v * devicePixelRatio))
   if (c.width !== w || c.height !== h) { c.width = w; c.height = h }
@@ -362,8 +366,8 @@ function drawTall() {
   const { rows } = waterfall
   const passed = (now - shownAt) / 1000 / ROW
   shownAt = now
-  shownRow = moving ? Math.max(rows - 5, Math.min(rows, shownRow + passed * (1 + (rows - 2 - shownRow) * 0.1))) : rows
-  const px = SPEED * zoom * ROW   // to a row
+  if (session.isReplayed) shownRow = calm.matches ? rows : waterfall.position
+  else shownRow = moving ? Math.max(rows - 5, Math.min(rows, shownRow + passed * (1 + (rows - 2 - shownRow) * 0.1))) : rows
   const yOf = (row) => upright((shownRow + 0.5 - row) * px, high)
   /** From top to bottom, whichever of them is newer. */
   const span = ({ from, to }) => [yOf(from), yOf(to)].sort((a, b) => a - b)
@@ -372,7 +376,7 @@ function drawTall() {
   const marks = waterfall.down ? [...waterfall.marks, waterfall.down] : waterfall.marks
   let i = marks.length - 1
   const hzOf = (row) => {
-    if (lock != null) return lock
+    if (lock != null && !session.isReplayed) return lock
     while (i > 0 && row < (marks[i].from + marks[i - 1].to) / 2) i--
     return marks[i]?.hz ?? hz ?? 600
   }
@@ -443,7 +447,7 @@ function drawTelemetry() {
 // -- the copy --
 
 /** Tap one to hear it: play does that, if there is sound. guess: what may come next, dim, if this message is still being received. */
-function words(m, { guess = null, spaced = false, cursor = false, sound = session.hasSound(m), play = (w) => session.replay(m, w) } = {}) {
+function words(m, { guess = null, spaced = false, cursor = false, sound = session.hasSound(m), play = (w) => session.replayMessage(m, w) } = {}) {
   // the guess may go on with the last word, or begin a new one
   const joined = guess == null || spaced || guess.startsWith(' ') ? '' : guess.split(' ', 1)[0]
   const rest = guess?.slice(joined.length).trim() ?? ''
@@ -737,7 +741,7 @@ function drawHistory() {
       el('div', {},
         el('div', { className: 'about dim' }, el('p', { textContent: m.file ? `${m.file}, ${when(m)}` : when(m, DAY) }), el('p', { textContent: about })),
         session.hasSound(m) && [
-          iconButton('play', 'Play all of it', () => session.replay(m), 'play'),
+          iconButton('play', 'Play all of it', () => session.replayMessage(m), 'play'),
           m.audio && iconButton('save', 'Save the sound as a file', async () => save('cw', m.id, await session.library.sound(m.id))),
           iconButton(m.audio ? 'bookmarked' : 'bookmark', m.audio ? 'Remove the bookmark' : 'Bookmark', () => session.toggleBookmark(m), m.audio ? 'on' : ''),
         ],

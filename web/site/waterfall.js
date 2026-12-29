@@ -7,7 +7,7 @@ const STEP = (HIGH - LOW) / (COLUMNS - 1)
 const NEAR = 40
 // of spectrum.rs: seconds from one row to the next, and from the middle of a row's sound to its end
 export const ROW = 0.05
-const LATE = 0.08
+export const LATE = 0.08
 const GAP = 2               // rows, at least, between the lines of two characters
 const REACH = 4             // rows that a letter's marks may begin away from where they should
 
@@ -50,7 +50,6 @@ const colorsOf = (stops) => Uint32Array.from({ length: 256 }, (_, i) => {
 /** The picture: the newest row on top. */
 export class Waterfall {
   #colors = colorsOf(STOPS)
-  pixels = new Uint32Array(COLUMNS * HEIGHT).fill(this.#colors[0])
   #values = new Uint8Array(COLUMNS * KEPT)
   /** How many there have been. */
   rows = 0
@@ -74,23 +73,35 @@ export class Waterfall {
     this.marks = this.marks.filter((m) => this.y(m.to) < KEPT)
     this.#values.copyWithin(fresh * COLUMNS, 0)
     for (let y = 0; y < fresh; y++) this.#values.set(rows.subarray((n - 1 - y) * COLUMNS, (n - y) * COLUMNS), y * COLUMNS)
-    this.pixels.copyWithin(fresh * COLUMNS, 0)
-    for (let i = 0; i < Math.min(fresh, HEIGHT) * COLUMNS; i++) this.pixels[i] = this.#colors[this.#values[i]]
+  }
+
+  /** Empties it. */
+  clear() {
+    this.#values.fill(0)
+    this.letters = []
+    this.marks = []
+    this.down = null
+  }
+
+  /** The values of the row that is so many before the newest, which is less than KEPT. */
+  row(y) { return this.#values.subarray(y * COLUMNS, (y + 1) * COLUMNS) }
+
+  /** All of its width into `pixels`, the newest row on top. */
+  whole(pixels) {
+    for (let y = 0; y < pixels.length / COLUMNS; y++) this.row(y).forEach((v, x) => { pixels[y * COLUMNS + x] = this.#colors[v] })
   }
 
   /** In other colors, also what is there already. stops: [value, 0xrrggbb] from 0 to 256; the usual ones if there are none. */
-  recolor(stops = STOPS) {
-    this.#colors = colorsOf(stops)
-    for (let i = 0; i < this.pixels.length; i++) this.pixels[i] = this.#colors[this.#values[i]]
-  }
+  recolor(stops = STOPS) { this.#colors = colorsOf(stops) }
 
   /** Into `pixels`, `across` wide and the newest row on top: only what is around the pitch that hzOf says for a row. */
   around(pixels, across, hzOf) {
     for (let y = 0; y < pixels.length / across; y++) {
       const first = column(hzOf(this.rows - y)) - (across - 1) / 2
+      const row = y < KEPT ? this.row(y) : null
       for (let x = 0; x < across; x++) {
         const c = first + x
-        pixels[y * across + x] = this.#colors[c >= 0 && c < COLUMNS && y < KEPT ? this.#values[y * COLUMNS + c] : 0]
+        pixels[y * across + x] = this.#colors[row?.[c] ?? 0]
       }
     }
   }
@@ -155,11 +166,12 @@ export class Waterfall {
   nearest(hz) {
     const c = column(hz)
     const reach = Math.round(NEAR / STEP)
+    const rows = Array.from({ length: HEIGHT / 2 }, (_, y) => this.row(y))
     let best = c
     let most = -1
     for (let x = Math.max(0, c - reach); x <= Math.min(COLUMNS - 1, c + reach); x++) {
       let sum = 0
-      for (let y = 0; y < HEIGHT / 2; y++) sum += this.#values[y * COLUMNS + x]
+      for (const row of rows) sum += row[x]
       if (sum > most || sum === most && Math.abs(x - c) < Math.abs(best - c)) { best = x; most = sum }
     }
     return pitch(best)

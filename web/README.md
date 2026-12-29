@@ -15,6 +15,7 @@ It does what the [Android app](../android/README.md) does:
   dit and dah as long as it was keyed: gray when just heard, and in color when it is of a letter. Those that stay gray
   were not copied. Tap a letter to hear its word. Drag its side to zoom in, up to twice as wide and as fast;
   double-click there for the usual size.
+- **Of a recording too**: it goes fast while a recording is read, and then shows what is played, wherever that is. The same for a saved transcript.
 - **Either way up**: the newest is at the bottom, so that words read downwards; a setting puts it on top.
 - **Live telemetry**: speed, SNR, estimated RST and the decoder's confidence.
 - **Live copy**: callsigns in a color of their own.

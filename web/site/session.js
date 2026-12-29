@@ -3,6 +3,7 @@ import { keyingOf, Tape } from './keying.js'
 import { Library } from './library.js'
 import { Player, samplesOf, soundOf } from './player.js'
 import { joined, RATE, toPcm } from './recording.js'
+import { Replay } from './replay.js'
 import { add, beganAt, EMPTY, keyed, textOf } from './transcript.js'
 import { Waterfall } from './waterfall.js'
 
@@ -34,6 +35,10 @@ export class Session {
   /** Called when anything here has changed. */
   onchange = () => {}
   waterfall = new Waterfall()
+  /** That of the recording or the transcript that is played. */
+  replay = new Replay()
+  /** Is it what is to be seen, when nothing is received? What was played last, and not what was received since. */
+  replayed = false
   player = new Player()
   library = new Library()
   settings = { ...DEFAULTS }
@@ -219,6 +224,7 @@ export class Session {
     this.#receivings.set(receiving.id, receiving)
     this.#receiving = receiving
     this.live = true
+    this.replayed = !!more.file
     this.started = performance.now()
     this.#tellLock()
     this.#deafen()
@@ -316,6 +322,8 @@ export class Session {
     closed: ({ id, offset, copy, finished }) => {
       this.#take(id, offset, copy)
       this.#receivings.delete(id)
+      // from now on it is seen where it is played
+      if (this.file?.id === id) this.waterfall.clear()
       if (finished && this.#receiving?.id === id) this.#ended(null)
       this.onchange()
     },
@@ -513,7 +521,7 @@ export class Session {
   }
 
   /** In the recording that was opened, a whole message is played there; a word gets a clip of its own. */
-  async replay(message, word = null) {
+  async replayMessage(message, word = null) {
     const { file } = this
     if (file && this.#inFile(message)) {
       if (word) {
@@ -540,8 +548,24 @@ export class Session {
 
   /** What `word` of a letter on the waterfall says: that word. */
   replayWord(from) {
-    const message = this.transcript.messages.findLast((m) => m.words.some((w) => w.from === from))
-    if (message) return this.replay(message, message.words.find((w) => w.from === from))
+    const { transcript } = this.isReplayed ? this.clip : {}
+    const messages = this.isReplayed ? this.#copied : this.transcript.messages
+    const message = messages.findLast((m) => m.words.some((w) => w.from === from))
+    const word = message?.words.find((w) => w.from === from)
+    if (word) return transcript ? this.replayTranscript(transcript, message, word) : this.replayMessage(message, word)
+  }
+
+  get isReplayed() { return !this.live && this.replayed && !!this.clip?.tape }
+
+  /** The waterfall that is to be seen, with at least so many seconds of it: of what is received, or of what is played, where it is played. */
+  look(seconds) {
+    if (!this.isReplayed) return this.waterfall
+    const { sound } = this.clip
+    const { at } = this.player
+    this.replay.open(sound, (from, to) => samplesOf(sound, from, to))
+    // and a little of what comes: a word is to have its color from its beginning
+    this.replay.show(at, this.parts(at - seconds, at + 1))
+    return this.replay
   }
 
   /** Goes on where it is, or pauses. */
@@ -552,6 +576,7 @@ export class Session {
 
   async #play(from = 0, to = this.clip.sound.seconds) {
     const { clip } = this
+    if (!this.live && clip.tape) this.replayed = true
     const { sink, name, risk } = this.#output()
     if (risk && !this.#allowed.has(name)) {
       this.player.move(from)
@@ -565,6 +590,7 @@ export class Session {
   scrub(at) {
     if (!this.clip) return
     this.#resume ||= this.player.playing
+    if (!this.live && this.clip.tape) this.replayed = true
     this.player.move(Math.max(0, Math.min(this.clip.sound.seconds, at)))
   }
   letGo() {

@@ -8,6 +8,7 @@ import { keyingOf, marksOf, Tape } from '../site/keying.js'
 import { waveformOf } from '../site/player.js'
 import { wordClipOf } from '../site/session.js'
 import { joined, RATE, Recording, Resampler, toPcm, wav } from '../site/recording.js'
+import { Replay } from '../site/replay.js'
 import { apart, contrast, hex, isTheme, lch, random, scheme, USUAL } from '../site/theme.js'
 import { add, beganAt, certain, EMPTY, guessGoesOn, isCall, keyed, parseCopy, textOf } from '../site/transcript.js'
 import { column, HEIGHT, KEPT, Waterfall } from '../site/waterfall.js'
@@ -212,6 +213,39 @@ test('copies a locked station beside a louder one', () => {
   }
 })
 
+test('the waterfall of what is played is that of the decoder', () => {
+  const pcm = noise(30)
+  key(pcm, '-.-. --.-  -.. .  -.-', 13, 600, 0.2)
+  const wasm = new WebAssembly.Module(readFileSync(new URL('../site/code_smore.wasm', import.meta.url)))
+  const d = new Decoder(wasm, RATE)
+  const live = new Waterfall()
+  for (let i = 0; i < pcm.length; i += 1600) { d.push(pcm.subarray(i, i + 1600)); live.add(d.waterfall()) }
+  const replay = new Replay()
+  const sound = { seconds: 30 }
+  replay.open(sound, (from, to) => pcm.slice(from, to))
+  const words = [{ text: 'CQ', from: 113 }]
+  const letter = { text: 'C', call: false, word: 0, column: 0, from: 13, to: 13.66 }
+  const parts = [{ at: 0, lane: 1, hz: 600, words, keying: { marks: [{ from: 13, to: 13.18, letter }], letters: [letter] } }]
+  for (const at of [20, 15, 28]) {                // there and back
+    replay.show(at, parts)
+    let off = 0
+    for (let y = 0; y < 200; y++) {
+      const other = live.row(live.rows - replay.rows + y)
+      replay.row(y).forEach((v, x) => { off += Math.abs(v - other[x]) / 200 / COLUMNS })
+    }
+    assert.ok(off < 12, `${at}: ${off} of 255`)
+  }
+  replay.show(15, parts)
+  near(replay.nearest(620), 600, 7)
+  assert.equal(replay.marks[0].letter, replay.letters[0])
+  assert.equal(replay.letters[0].word, 113)
+  // the first dah is where it is heard
+  const loud = (t) => replay.row(replay.rows - Math.round((t + 0.08) / 0.05))[column(600)]
+  assert.ok(loud(13.09) > 200 && loud(12.6) < 128)
+  replay.show(0, [])
+  assert.ok(replay.row(5).every((v) => !v))
+})
+
 test('letters are level with their keying', () => {
   const pcm = noise(14)
   key(pcm, '-.-. --.-  -.. .  -.-', 3, 600, 0.2)
@@ -283,11 +317,12 @@ test('a color that can be read is kept as it was chosen', () => {
 test('the waterfall changes its colors and back', () => {
   const w = new Waterfall()
   w.add(new Uint8Array(COLUMNS * 3).map((_, i) => i))
-  const usual = w.pixels.slice()
+  const pixels = () => { const p = new Uint32Array(COLUMNS * HEIGHT); w.whole(p); return p }
+  const usual = pixels()
   w.recolor(scheme(['#ff0000', '#ffff00']).stops)
-  assert.notDeepEqual(w.pixels, usual)
+  assert.notDeepEqual(pixels(), usual)
   w.recolor()
-  assert.deepEqual(w.pixels, usual)
+  assert.deepEqual(pixels(), usual)
 })
 
 test('the picker gives back the color it shows', () => {
