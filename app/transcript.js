@@ -47,6 +47,21 @@ export function keyed({ text, at }, wpm) {
 /** When the keying of a word began, about: its `from` is what the decoder says of its first character. */
 export const beganAt = ({ text, from }, wpm) => keyed({ text: text.match(/^(?:<[^>]*>|R~|.)/u)?.[0] ?? '', at: from }, wpm).from
 
+/** Expands a character range in a word so any partially-selected multi-character token (`<SK>`, `R~`) is whole. */
+export function expandTokenSpan(text, startCol, endCol) {
+  let start = Math.max(0, Math.min(text.length, startCol))
+  let end = Math.max(start, Math.min(text.length, endCol))
+  if (start >= end) return { startCol: start, endCol: end, text: '' }
+  for (const { 0: tok, index } of text.matchAll(/<[^>]*>|R~/gu)) {
+    const tokEnd = index + tok.length
+    if (start < tokEnd && end > index) {
+      start = Math.min(start, index)
+      end = Math.max(end, tokEnd)
+    }
+  }
+  return { startCol: start, endCol: end, text: text.slice(start, end) }
+}
+
 /** What the decoder says, for the screen: tokens are {text, at, hz}. */
 export function parseCopy(json) {
   const c = JSON.parse(json)
