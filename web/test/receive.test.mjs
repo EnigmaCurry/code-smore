@@ -5,8 +5,8 @@ import test from 'node:test'
 import { COLUMNS, Decoder } from '../site/decoder.js'
 import { fromHsv, toHsv, typed } from '../site/picker.js'
 import { keyingOf, marksOf, Tape } from '../site/keying.js'
-import { waveformOf } from '../site/player.js'
-import { wordClipOf } from '../site/session.js'
+import { samplesOf, waveformOf } from '../site/player.js'
+import { Session, wordClipOf } from '../site/session.js'
 import { joined, RATE, Recording, Resampler, toPcm, wav } from '../site/recording.js'
 import { Replay } from '../site/replay.js'
 import { apart, contrast, hex, isTheme, lch, random, scheme, USUAL } from '../site/theme.js'
@@ -492,6 +492,154 @@ test('a word clicked in an opened recording becomes its own clip', () => {
   assert.equal(wave.length, 40)
   near(Math.max(...wave), 1, 1e-6)
 
-  // out-of-range word produces no clip
+  // out-of-range word or missing tape offset produces no clip
   assert.equal(wordClipOf(file, message, { text: 'X', from: 200, to: 201 }, (samples, rate) => fakeSound(samples, rate)), null)
+  assert.equal(wordClipOf({ sound: file.sound, tape: { offset: null } }, message, message.words[1], (samples, rate) => fakeSound(samples, rate)), null)
+  assert.equal(wordClipOf({ sound: file.sound, tape: {} }, message, message.words[1], (samples, rate) => fakeSound(samples, rate)), null)
+  assert.equal(wordClipOf(null, message, message.words[1], (samples, rate) => fakeSound(samples, rate)), null)
+})
+
+test('a word clicked in a saved transcript becomes its own clip, with replay waterfall and lifecycle', async () => {
+  const pcm = noise(10)
+  key(pcm, '-.-. --.-', 2, 600, 0.2)
+  key(pcm, '-.. .', 6, 600, 0.2)
+  const audioFrom = 250
+  const message = {
+    id: 1001,
+    run: 1,
+    words: [
+      { text: 'CQ', from: audioFrom + 2.17, to: audioFrom + 3.7 },
+      { text: 'DE', from: audioFrom + 6.17, to: audioFrom + 6.7 },
+    ],
+    telemetry: { wpm: 20, hz: 600 },
+    pitch: 600,
+    lane: 1,
+  }
+  const transcript = { id: 1001, messages: [message], audioFrom, seconds: 10 }
+
+  // pure wordClipOf on a saved transcript container with non-zero audioFrom
+  const fullSound = fakeSound(pcm)
+  const container = { transcript, sound: fullSound, tape: new Tape((from, to) => samplesOf(fullSound, from, to), audioFrom) }
+  const sliced = wordClipOf(container, message, message.words[1], (samples, rate) => fakeSound(samples, rate))
+  assert.ok(sliced)
+  assert.equal(sliced.title, 'DE')
+  assert.equal(sliced.within, container)
+  const expectedFrom = Math.round((beganAt(message.words[1], 20) - 0.08 - audioFrom) * RATE) / RATE
+  near(sliced.from, expectedFrom, 1e-12)
+  assert.ok(sliced.sound.seconds > 0.5 && sliced.sound.seconds < 2)
+  assert.equal(sliced.keying.letters.map((l) => l.text).join(''), 'DE')
+
+  // full Session flow with minimal browser-global stubs
+  const savedGlobals = { Worker: globalThis.Worker, document: globalThis.document, AudioBuffer: globalThis.AudioBuffer }
+  class StubWorker { postMessage() {} }
+  class StubAudioBuffer {
+    constructor({ length, sampleRate }) { this.length = length; this.sampleRate = sampleRate; this.duration = length / sampleRate; this.data = new Float32Array(length) }
+    getChannelData() { return this.data }
+    copyFromChannel(to, channel, start = 0) { to.set(this.data.subarray(start, start + to.length)) }
+  }
+  globalThis.Worker = StubWorker
+  globalThis.document = { addEventListener() {}, visibilityState: 'hidden' }
+  globalThis.AudioBuffer = StubAudioBuffer
+  try {
+    const session = new Session()
+    const pcm16 = toPcm(pcm)
+    let soundReads = 0
+    session.library.transcripts = [transcript]
+    session.library.messages = [{ ...message, audio: false, audioFrom: 0 }]
+    session.library.transcriptSound = async (id) => {
+      if (id !== transcript.id) return null
+      soundReads++
+      return pcm16
+    }
+    const playedRanges = []
+    let playerAt = 0
+    session.player = {
+      playing: false,
+      get at() { return playerAt },
+      async play(sound, _sink, from = 0, to = sound.seconds) {
+        playedRanges.push({ sound, from, to })
+        playerAt = from
+        this.playing = true
+      },
+      pause() { this.playing = false },
+      move(at) { this.playing = false; playerAt = at },
+      stop() { this.playing = false; playerAt = 0 },
+    }
+
+    // 1. Clicking a word in a saved transcript opens a standalone single-word clip
+    await session.replayTranscript(transcript, message, message.words[1])
+    assert.equal(soundReads, 1)
+    assert.equal(session.clip.title, 'DE')
+    assert.equal(session.clip.word, message.words[1])
+    assert.equal(session.clip.within.transcript, transcript)
+    assert.equal(session.clip.tape, undefined)
+    assert.ok(session.clip.sound.seconds < 2)
+    assert.equal(playedRanges.at(-1).from, 0)
+    near(playedRanges.at(-1).to, session.clip.sound.seconds, 1e-9)
+    assert.equal(session.parts(0, 10).length, 1)
+    assert.equal(session.parts(0, 10)[0].keying, session.clip.keying)
+    assert.equal(session.dit, session.clip.keying.dit)
+    assert.equal(session.played, session.clip)
+
+    // 2. Replay waterfall aligns to clip.from + player.at and sees the saved transcript's messages
+    assert.equal(session.isReplayed, true)
+    playerAt = 0.25
+    const wf = session.look(8)
+    assert.equal(wf, session.replay)
+    near(wf.position, (session.clip.from + 0.25 + 0.08) / 0.05, 1e-9)
+    assert.ok(wf.letters.some((l) => l.word === message.words[0].from && l.text === 'C'))
+    assert.ok(wf.letters.some((l) => l.word === message.words[1].from && l.text === 'D'))
+
+    // 3. Clicking another word on the waterfall while viewing a word clip reuses the container and slices the new word
+    const firstContainer = session.clip.within
+    await session.replayWord(message.words[0].from)
+    assert.equal(soundReads, 1) // no second IndexedDB read
+    assert.equal(session.clip.title, 'CQ')
+    assert.equal(session.clip.word, message.words[0])
+    assert.equal(session.clip.within, firstContainer)
+    assert.ok(session.clip.sound.seconds < 2.5)
+
+    // 4. "Play all of it" on the same transcript reuses the container
+    await session.replayTranscript(transcript)
+    assert.equal(soundReads, 1)
+    assert.equal(session.clip, firstContainer)
+    near(session.clip.sound.seconds, 10, 1e-9)
+
+    // 5. closeClip() from a word clip returns to the full saved transcript; closing again returns to file (or null)
+    const fakeFile = { id: 99, title: 'rec.wav', sound: fullSound, tape: new Tape(() => new Float32Array(0), 0) }
+    session.file = fakeFile
+    await session.replayTranscript(transcript, message, message.words[1])
+    assert.equal(session.clip.within, firstContainer)
+    session.closeClip()
+    assert.equal(session.clip, firstContainer)
+    session.closeClip()
+    assert.equal(session.clip, fakeFile)
+    session.closeClip()
+    assert.equal(session.clip, null)
+
+    // 6. clearHistory(false, false) and delete(m) do NOT close a saved transcript's word clip
+    await session.replayTranscript(transcript, message, message.words[1])
+    const wordClip = session.clip
+    await session.clearHistory(false, false)
+    assert.equal(session.clip, wordClip)
+    await session.delete(message)
+    assert.equal(session.clip, wordClip)
+
+    // 7. deleteTranscript(t) while viewing a word clip of t resets to file (NOT the deleted within transcript)
+    await session.deleteTranscript(transcript)
+    assert.equal(session.clip, fakeFile)
+
+    // 8. clearHistory(false, true) while viewing a word clip of t resets to file (NOT the deleted within transcript)
+    session.library.transcripts = [transcript]
+    session.library.messages = [{ ...message, audio: false, audioFrom: 0 }]
+    await session.replayTranscript(transcript, message, message.words[1])
+    assert.equal(session.clip.within.transcript, transcript)
+    await session.clearHistory(false, true)
+    assert.equal(session.clip, fakeFile)
+  } finally {
+    for (const [k, v] of Object.entries(savedGlobals)) {
+      if (v === undefined) delete globalThis[k]
+      else globalThis[k] = v
+    }
+  }
 })

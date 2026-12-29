@@ -19,16 +19,18 @@ const END = { tokens: [], guess: '', pitch: null, end: true, signal: false, leve
 
 const DEFAULTS = { width: 120, size: 22, guess: true, letters: true, dits: true, view: 'tall', minimized: false, rising: true, zoom: 1, screenOn: true, deaf: true, source: '', output: '', theme: null }
 
-/** Just this word's sound and keying out of an opened recording, or null if it has no samples. */
-export function wordClipOf(file, message, word, toSound = soundOf) {
-  const at = (t) => Math.max(0, Math.min(file.sound.seconds, t - file.tape.offset))
+/** Just this word's sound and keying out of an opened recording or saved transcript, or null if it has no samples. */
+export function wordClipOf(within, message, word, toSound = soundOf) {
+  if (within?.tape?.offset == null || !within.sound) return null
+  const at = (t) => Math.max(0, Math.min(within.sound.seconds, t - within.tape.offset))
   const from = at(beganAt(word, message.telemetry.wpm) - BEFORE)
   const to = at(word.to + BEFORE)
   if (!(to > from)) return null
-  const samples = samplesOf(file.sound, Math.round(from * RATE), Math.round(to * RATE))
+  const first = Math.round(from * RATE)
+  const samples = samplesOf(within.sound, first, Math.round(to * RATE))
   if (!samples.length) return null
   const keying = keyingOf(samples.map((v) => v * 32767), [word.text], { hz: message.pitch ?? message.telemetry.hz, wpm: message.telemetry.wpm })
-  return { message, word, sound: toSound(samples, RATE), title: word.text, keying, within: file, from }
+  return { message, word, sound: toSound(samples, RATE), title: word.text, keying, within, from: first / RATE }
 }
 
 export class Session {
@@ -64,7 +66,7 @@ export class Session {
   pending = new Set()
   /** While the transcript is being saved. */
   saving = false
-  /** What was chosen for playing: {message, word, sound, title, keying}, of a word in `file` also {within, from}: where it is there; or it is `file`, or a {transcript, sound, tape}. */
+  /** What was chosen for playing: {message, word, sound, title, keying}, of a word in `file` or a saved transcript also {within, from}: where it is there; or it is `file`, or a {transcript, sound, tape}. */
   clip = null
   /** The recording that was opened last: {id, title, sound, tape}. */
   file = null
@@ -291,7 +293,7 @@ export class Session {
     if (before) this.transcript = before
     const gone = this.library.messages.filter((m) => m.id > after && !this.isBookmarked(m)).map((m) => m.id)
     this.pending.clear()
-    if (this.clip === this.file || this.clip?.message?.id > after) { this.player.stop(); this.clip = clip }
+    if (this.clip === this.file || this.clip?.within === this.file || this.clip?.message?.id > after) { this.player.stop(); this.clip = clip }
     this.file = file
     this.replayed = replayed
     this.telemetry = telemetry
@@ -450,7 +452,7 @@ export class Session {
   }
 
   delete(m) {
-    if (this.clip?.message?.id === m.id) this.closeClip()
+    if (!this.clip?.within?.transcript && this.clip?.message?.id === m.id) this.closeClip()
     this.pending.delete(m.id)
     return this.#keep(this.library.delete(m.id))
   }
@@ -509,30 +511,37 @@ export class Session {
 
   /** From its beginning, or only this word. */
   async replayTranscript(transcript, message = null, word = null) {
-    if (this.clip?.transcript !== transcript) {
+    let container = this.clip?.within?.transcript === transcript ? this.clip.within
+      : this.clip?.transcript === transcript ? this.clip : null
+    if (!container) {
       const pcm = await this.library.transcriptSound(transcript.id).catch(() => null)
       if (!pcm) return this.#say('The sound of this transcript is gone')
-      this.player.stop()
       const sound = soundOf(pcm, RATE, 1 / 32768)
-      this.clip = { transcript, sound, tape: new Tape((from, to) => samplesOf(sound, from, to), transcript.audioFrom) }
-      this.onchange()
+      container = { transcript, sound, tape: new Tape((from, to) => samplesOf(sound, from, to), transcript.audioFrom) }
     }
-    if (!word) return this.#play()
-    const at = (t) => Math.max(0, Math.min(this.clip.sound.seconds, t - transcript.audioFrom))
-    return this.#play(at(beganAt(word, message.telemetry.wpm) - BEFORE), at(word.to + BEFORE))
+    if (!word) {
+      if (this.clip !== container) { this.player.stop(); this.clip = container; this.onchange() }
+      return this.#play()
+    }
+    const clip = wordClipOf(container, message, word)
+    if (!clip) return
+    this.player.stop()
+    this.clip = clip
+    this.onchange()
+    return this.#play()
   }
 
   deleteTranscript(t) {
-    if (this.clip?.transcript?.id === t.id) this.closeClip()
+    if ((this.clip?.within ?? this.clip)?.transcript?.id === t.id) this.#dropClip()
     return this.#keep(this.library.deleteAll([], [t.id]))
   }
 
   /** All that was received before; the bookmarks and the transcripts only if they are to go too. */
   clearHistory(bookmarksToo, transcriptsToo) {
     const gone = this.library.messages.filter((m) => bookmarksToo || !this.isBookmarked(m)).map((m) => m.id)
-    if (gone.includes(this.clip?.message?.id)) this.closeClip()
+    if (!this.clip?.within?.transcript && gone.includes(this.clip?.message?.id)) this.closeClip()
     for (const id of gone) this.pending.delete(id)
-    if (transcriptsToo && this.clip?.transcript) this.closeClip()
+    if (transcriptsToo && (this.clip?.within ?? this.clip)?.transcript) this.#dropClip()
     return this.#keep(this.library.deleteAll(gone, transcriptsToo ? this.library.transcripts.map((t) => t.id) : []))
   }
 
@@ -589,7 +598,7 @@ export class Session {
 
   /** What `word` of a letter on the waterfall says: that word. */
   replayWord(from) {
-    const { transcript } = this.isReplayed ? this.clip : {}
+    const transcript = this.isReplayed ? (this.clip.within ?? this.clip).transcript : null
     const messages = this.isReplayed ? this.#copied : this.transcript.messages
     const message = messages.findLast((m) => m.words.some((w) => w.from === from))
     const word = message?.words.find((w) => w.from === from)
@@ -641,11 +650,18 @@ export class Session {
     this.#resume = false
   }
 
-  /** After a word or a message, the recording that is open is there again. */
+  /** After a word, what it came from is there again; after anything else, the recording that is open. */
   closeClip() {
     this.player.stop()
     this.#resume = false
-    this.clip = this.clip === this.file ? null : this.file
+    this.clip = !this.clip || this.clip === this.file ? null : this.clip.within ?? this.file
+    this.onchange()
+  }
+
+  #dropClip() {
+    this.player.stop()
+    this.#resume = false
+    this.clip = this.file
     this.onchange()
   }
 
@@ -656,7 +672,8 @@ export class Session {
 
   /** What was copied of the transcript or the recording that is played, of this one also what is not on the screen any more. */
   get #copied() {
-    if (this.clip?.transcript) return this.clip.transcript.messages
+    const transcript = (this.clip?.within ?? this.clip)?.transcript
+    if (transcript) return transcript.messages
     const { messages } = this.transcript
     const shown = new Set(messages.map((m) => m.id))
     return [...messages, ...this.library.messages.filter((m) => !shown.has(m.id))].filter((m) => this.#inFile(m))
