@@ -162,7 +162,7 @@ $('waterfall').onkeydown = (e) => {
 }
 
 const VIEWS = { wide: ['tall', 'Show the waterfall tall, with only the signal that is copied'], tall: ['off', 'Hide the waterfall'], off: ['wide', 'Show the waterfall wide, to choose a signal'] }
-for (const e of document.querySelectorAll('.view')) e.onclick = () => session.set('view', VIEWS[session.settings.view][0])
+for (const e of document.querySelectorAll('.view, #no-waterfall')) e.onclick = () => session.set('view', VIEWS[session.settings.view][0])
 
 function drawView() {
   const view = VIEWS[session.settings.view] ? session.settings.view : session.settings.view = 'wide'
@@ -170,6 +170,7 @@ function drawView() {
   $('tall').hidden = view !== 'tall'
   document.body.dataset.view = view
   $('no-waterfall').hidden = view !== 'off'
+  $('no-waterfall').title = VIEWS.off[1]
   const [next, label] = VIEWS[view]
   for (const e of document.querySelectorAll('.view')) { setIcon(e, next); e.title = label; e.setAttribute('aria-label', label) }
   if (view === 'wide') drawWaterfall()
