@@ -65,6 +65,27 @@ header, .bar, .row { display: flex; align-items: center; gap: 6px; padding: 4px 
 #band { position: absolute; top: 0; bottom: 0; border: solid var(--cyan); border-width: 0 1.5px; pointer-events: none; }
 #unlock { position: absolute; top: 60%; padding: 3px 8px; border: 1px solid var(--amber); border-radius: 6px; background: rgb(11 12 14 / .85); color: var(--amber); font: 13px var(--mono); white-space: nowrap; }
 
+.view { width: 32px; height: 28px; display: grid; place-items: center; border-radius: 6px; color: var(--dim); flex: none; }
+.view:hover { color: #fff; background: rgb(255 255 255 / .1); }
+.view svg { width: 20px; height: 20px; }
+/* over the corner of the waterfall, which is right before it */
+.corner { position: relative; height: 0; }
+.corner .view { position: absolute; right: 6px; bottom: 7px; background: rgb(11 12 14 / .75); }
+#no-waterfall { display: flex; justify-content: flex-end; padding: 1px 6px; border-bottom: 1px solid var(--line); }
+#tall { width: 116px; flex: none; display: flex; flex-direction: column; border-left: 1px solid var(--line); }
+@media (min-width: 1000px) { #tall { width: 176px; } }
+@media (max-width: 999.9px) { body[data-tab=history] #tall { display: none; } }
+@media (max-width: 599.9px) {
+  body[data-view=tall] .logo { display: none; }
+  body[data-view=tall] :is(h1, #receive h2) { font-size: 17px; white-space: nowrap; }
+  body[data-view=tall] #receive :is(.bar, header) { padding-left: 10px; gap: 2px; }
+  body[data-view=tall] dd { font-size: 14px; }
+}
+#tall .bar { padding: 4px; }
+#pitch { flex: 1; min-width: 0; padding: 4px; color: var(--dim); font: 13px var(--mono); white-space: nowrap; }
+#pitch.on { color: var(--amber); }
+#keying { flex: 1; min-height: 0; width: 100%; display: block; background: #02030f; cursor: pointer; }
+
 #telemetry { display: flex; border-bottom: 1px solid var(--line); padding: 7px 0; }
 #telemetry div { flex: 1; padding-left: 12px; }
 #telemetry div + div { border-left: 1px solid var(--line); }

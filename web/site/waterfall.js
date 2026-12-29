@@ -1,12 +1,33 @@
 import { COLUMNS, HIGH, LOW } from './decoder.js'
+import { codeOf } from './transcript.js'
 
 export const HEIGHT = 160           // eight seconds
+export const KEPT = 1200            // rows: a minute, for the tall one
 const STEP = (HIGH - LOW) / (COLUMNS - 1)
 const NEAR = 40
 // of spectrum.rs: seconds from one row to the next, and from the middle of a row's sound to its end
-const ROW = 0.05
+export const ROW = 0.05
 const LATE = 0.08
 const GAP = 2               // rows, at least, between the lines of two characters
+const REACH = 4             // rows that a letter's marks may begin away from where they should
+
+const rowOf = (t, start) => start + (t + LATE) / ROW
+
+/** How little these marks, from the one `at` on, look like the code: 0 if they are just that. */
+function unlike(marks, at, its, code) {
+  if (!code) return 0
+  const lengths = marks.slice(Math.max(0, at - 8), at + 12).map((m) => m.to - m.from)
+  const [least, most] = [Math.min(...lengths), Math.max(...lengths)]
+  let off = code.length - its.length
+  // where there are dits and dahs
+  if (most > 2 * least) its.forEach((m, k) => { if (m.to - m.from > Math.sqrt(least * most) !== (code[k] === '-')) off++ })
+  const gap = (k) => (marks[k]?.from ?? Infinity) - (marks[k - 1]?.to ?? -Infinity)
+  const within = Math.max(0, ...its.slice(1).map((_, k) => gap(at + k + 1)))
+  // there is more room before it and after it than in it
+  if (gap(at) < within * 1.4) off++
+  if (gap(at + its.length) < within * 1.4) off++
+  return off
+}
 
 export const column = (hz) => Math.max(0, Math.min(COLUMNS - 1, Math.round((hz - LOW) / STEP)))
 export const pitch = (column) => LOW + column * STEP
@@ -27,27 +48,76 @@ const COLORS = Uint32Array.from({ length: 256 }, (_, i) => {
 /** The picture: the newest row on top. */
 export class Waterfall {
   pixels = new Uint32Array(COLUMNS * HEIGHT).fill(COLORS[0])
-  #values = new Uint8Array(COLUMNS * HEIGHT)
+  #values = new Uint8Array(COLUMNS * KEPT)
   /** How many there have been. */
   rows = 0
-  /** Those of the words still in the picture, oldest first: {text, word, column, hz, lane, from, to}; from and to are rows; maybe: may still change. */
+  /**
+   * Those of the words that are kept, oldest first: {text, word, column, hz, lane, from, to, about}; from and to are rows,
+   * measured if its marks are known, else as in about; maybe: may still change.
+   */
   letters = []
+  /** The dits and dahs, oldest first: {from, to, hz, strength, letter}; from and to are rows; letter: whose it is, if known. */
+  marks = []
+  /** The one that has not ended. */
+  down = null
 
   /** Rows from Decoder.waterfall. */
   add(rows) {
     const n = rows.length / COLUMNS
-    const fresh = Math.min(n, HEIGHT)
+    const fresh = Math.min(n, KEPT)
     this.rows += n
-    const seen = new Set(this.letters.filter((l) => this.y(l.to) < HEIGHT).map((l) => l.word))
+    const seen = new Set(this.letters.filter((l) => this.y(l.to) < KEPT).map((l) => l.word))
     this.letters = this.letters.filter((l) => seen.has(l.word))
+    this.marks = this.marks.filter((m) => this.y(m.to) < KEPT)
     this.#values.copyWithin(fresh * COLUMNS, 0)
+    for (let y = 0; y < fresh; y++) this.#values.set(rows.subarray((n - 1 - y) * COLUMNS, (n - y) * COLUMNS), y * COLUMNS)
     this.pixels.copyWithin(fresh * COLUMNS, 0)
-    for (let y = 0; y < fresh; y++) {
-      for (let x = 0; x < COLUMNS; x++) {
-        const v = rows[(n - 1 - y) * COLUMNS + x]
-        this.#values[y * COLUMNS + x] = v
-        this.pixels[y * COLUMNS + x] = COLORS[v]
+    for (let i = 0; i < Math.min(fresh, HEIGHT) * COLUMNS; i++) this.pixels[i] = COLORS[this.#values[i]]
+  }
+
+  /** Into `pixels`, `across` wide and the newest row on top: only what is around the pitch that hzOf says for a row. */
+  around(pixels, across, hzOf) {
+    for (let y = 0; y < pixels.length / across; y++) {
+      const first = column(hzOf(this.rows - y)) - (across - 1) / 2
+      for (let x = 0; x < across; x++) {
+        const c = first + x
+        pixels[y * across + x] = COLORS[c >= 0 && c < COLUMNS && y < KEPT ? this.#values[y * COLUMNS + c] : 0]
       }
+    }
+  }
+
+  /** New marks, [from, to, hz, strength] in seconds after the row `start`, and the one that has not ended, or null. */
+  key(marks, down, start) {
+    const mark = ([from, to, hz, strength]) => ({ from: rowOf(from, start), to: rowOf(to, start), hz, strength, letter: null })
+    this.marks.push(...marks.map(mark))
+    this.down = down && mark(down)
+  }
+
+  /** Finds out which marks are of which letter: those that begin about when it does, and look the most like it. */
+  match() {
+    const { marks } = this
+    for (const m of marks) m.letter = null
+    let free = 0
+    for (const [i, l] of this.letters.entries()) {
+      Object.assign(l, l.about)
+      const { from, to } = l.about
+      while (free < marks.length && marks[free].to < from - REACH) free++
+      const code = codeOf(l.text)
+      let best = null
+      for (let at = free; at < marks.length && marks[at].from < from + REACH; at++) {
+        const its = marks.slice(at, code ? at + code.length : undefined)
+        if (!code) its.splice(Math.max(1, its.findLastIndex((m) => m.to <= to + REACH) + 1))
+        const off = Math.abs(marks[at].from - from) / REACH + unlike(marks, at, its, code)
+        if (!best || off < best.off) best = { off, at, its }
+      }
+      if (!best) continue
+      // not those of the next one, if there are fewer than there should be
+      const next = this.letters[i + 1]?.about.from ?? Infinity
+      const its = best.its.filter((m, k) => !k || (m.from + m.to) / 2 < next)
+      for (const m of its) m.letter = l
+      free = best.at + its.length
+      l.from = its[0].from
+      l.to = its.at(-1).to
     }
   }
 
@@ -62,11 +132,11 @@ export class Waterfall {
     const before = this.letters.findLast((l) => l.word === word)
     if (before) hz = before.hz
     if (hz == null) return
-    const row = (t) => start + (t + LATE) / ROW
+    const about = { from: rowOf(from, start), to: rowOf(to, start) }
     // the speed is not exact: the line of the one before is to end before this one's begins
     const last = this.letters.at(-1)
-    if (last) last.to = Math.max(last.from, Math.min(last.to, row(from) - GAP))
-    this.letters.push({ text, word, hz, lane, column: before ? before.column + before.text.length : 0, from: row(from), to: row(to), maybe })
+    if (last) last.about.to = last.to = Math.max(last.from, Math.min(last.to, about.from - GAP))
+    this.letters.push({ text, word, hz, lane, column: before ? before.column + before.text.length : 0, ...about, about, maybe })
   }
 
   /** How far down the picture this row is, in rows. */

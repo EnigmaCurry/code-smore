@@ -4,7 +4,7 @@ import { Player } from './player.js'
 import { RATE, wav } from './recording.js'
 import { DISPLAY, FILE, Session } from './session.js'
 import { certain, guessGoesOn, isCall, textOf } from './transcript.js'
-import { HEIGHT } from './waterfall.js'
+import { HEIGHT, KEPT, ROW } from './waterfall.js'
 
 const $ = (id) => document.getElementById(id)
 const LINES = {
@@ -18,6 +18,9 @@ const LINES = {
   save: 'M12,3v12M7,10.5l5,5l5,-5M4,20h16',
   file: 'M6,3h8l5,5v13h-13zM14,3v5h5',
   receive: 'M8.5,21L12,11L15.5,21M9.8,17.5h4.4M12,11a1.6,1.6 0,1 0,-0.01 0M8.5,12.5a4.8,4.8 0,0 1,0 -6.5M15.5,6a4.8,4.8 0,0 1,0 6.5M5.8,15a8.5,8.5 0,0 1,0 -11.5M18.2,3.5a8.5,8.5 0,0 1,0 11.5',
+  wide: 'M3,7.5h18v9H3zM9,7.5v9',
+  tall: 'M7.5,3h9v18h-9zM7.5,9h9',
+  off: 'M3,12h18',
   settings: 'M12,8.8a3.2,3.2 0,1 1,-0.01 0zM10.3,2.8h3.4l0.6,2.6l1.9,1.1l2.6,-0.8l1.7,3l-2,1.8v2.2l2,1.8l-1.7,3l-2.6,-0.8l-1.9,1.1l-0.6,2.6h-3.4l-0.6,-2.6l-1.9,-1.1l-2.6,0.8l-1.7,-3l2,-1.8v-2.2l-2,-1.8l1.7,-3l2.6,0.8l1.9,-1.1z',
 }
 const SOLID = { bookmarked: LINES.bookmark, play: 'M8,5v14l11,-7z', stop: 'M7,7h10v10H7z' }
@@ -158,6 +161,21 @@ $('waterfall').onkeydown = (e) => {
   e.preventDefault()
 }
 
+const VIEWS = { wide: ['tall', 'Show the waterfall tall, with only the signal that is copied'], tall: ['off', 'Hide the waterfall'], off: ['wide', 'Show the waterfall wide, to choose a signal'] }
+for (const e of document.querySelectorAll('.view')) e.onclick = () => session.set('view', VIEWS[session.settings.view][0])
+
+function drawView() {
+  const view = VIEWS[session.settings.view] ? session.settings.view : session.settings.view = 'wide'
+  $('scale').hidden = $('waterfall').hidden = document.querySelector('.corner').hidden = view !== 'wide'
+  $('tall').hidden = view !== 'tall'
+  document.body.dataset.view = view
+  $('no-waterfall').hidden = view !== 'off'
+  const [next, label] = VIEWS[view]
+  for (const e of document.querySelectorAll('.view')) { setIcon(e, next); e.title = label; e.setAttribute('aria-label', label) }
+  if (view === 'wide') drawWaterfall()
+  if (view === 'tall') drawTall()
+}
+
 function drawWaterfall() {
   new Uint32Array(image.data.buffer).set(session.waterfall.pixels)
   paint.putImageData(image, 0, 0)
@@ -180,6 +198,14 @@ function drawWaterfall() {
   $('unlock').style.right = right ? '' : `calc(${100 - (lock - width / 2 - LOW) / (HIGH - LOW) * 100}% + 6px)`
 }
 
+/** By their key, the words that these letters make. */
+function wordsOf(letters) {
+  const words = new Map()
+  for (const l of letters) words.set(l.word, (words.get(l.word) ?? '') + l.text)
+  return words
+}
+const colorOf = (l, words) => isCall(words.get(l.word)) ? COLOR.call : COLOR.lanes[l.lane]
+
 /** Each character level with its keying, one step further to the side than the one before it, so that a word can be read. */
 function drawLetters() {
   const c = $('letters')
@@ -196,9 +222,9 @@ function drawLetters() {
   g.lineJoin = 'round'
   const step = g.measureText('0').width + 1
   const { waterfall } = session
-  const words = new Map()
-  for (const l of waterfall.letters) words.set(l.word, (words.get(l.word) ?? '') + l.text)
+  const words = wordsOf(waterfall.letters)
   for (const l of waterfall.letters) {
+    if (waterfall.y(l.to) > HEIGHT) continue
     const word = words.get(l.word)
     const left = l.hz > LOW + (HIGH - LOW) * 0.75         // no room to the right of it
     const side = left ? -1 : 1
@@ -207,13 +233,110 @@ function drawLetters() {
     const y = (top + bottom) / 2
     const at = left ? x - 6 - (word.length - l.column) * step : x + 6 + l.column * step
     g.globalAlpha = l.maybe ? 0.55 : 1
-    g.fillStyle = isCall(word) ? COLOR.call : COLOR.lanes[l.lane]
+    g.fillStyle = colorOf(l, words)
     g.fillRect(x - 1, top, 2, Math.max(2, bottom - top))
     g.strokeStyle = 'rgb(2 3 15 / .85)'
     g.lineWidth = 4
     g.strokeText(l.text, at, y)
     g.fillText(l.text, at, y)
   }
+}
+
+// -- the tall one: only the signal that is copied, with its dits and dahs --
+
+const SPEED = 48                // px a second: a dit at 20 WPM is 3
+const strip = document.createElement('canvas')
+const calm = matchMedia('(prefers-reduced-motion: reduce)')
+let shownRow = 0                // what is on top; it goes evenly, though the rows come a few at a time
+let shownAt = 0
+let tallLetters = []            // {y, word}, for a tap
+
+const heardHz = () => session.lock ?? session.waterfall.down?.hz ?? session.waterfall.marks.at(-1)?.hz ?? session.telemetry.hz ?? null
+
+$('pitch').onclick = () => session.setLock(session.lock == null ? heardHz() : null)
+$('keying').onclick = (e) => {
+  const at = tallLetters.reduce((best, l) => Math.abs(l.y - e.offsetY) < Math.abs((best?.y ?? Infinity) - e.offsetY) ? l : best, null)
+  if (at && Math.abs(at.y - e.offsetY) < 20) session.replayWord(at.word)
+}
+
+function drawTall() {
+  const { waterfall, lock, settings } = session
+  const hz = heardHz()
+  $('pitch').disabled = hz == null
+  $('pitch').classList.toggle('on', lock != null)
+  say('pitch', lock != null ? `${Math.round(lock)} Hz ×` : hz != null ? `Lock ${Math.round(hz)}` : '– Hz')
+  $('pitch').title = lock != null ? 'Let go of this pitch' : 'Lock on to this pitch'
+
+  const c = $('keying')
+  const [wide, high] = [c.clientWidth, c.clientHeight]
+  if (!wide || !high) return
+  const [w, h] = [wide, high].map((v) => Math.round(v * devicePixelRatio))
+  if (c.width !== w || c.height !== h) { c.width = w; c.height = h }
+
+  const now = performance.now()
+  const moving = session.live && session.progress == null && !calm.matches
+  const { rows } = waterfall
+  const passed = (now - shownAt) / 1000 / ROW
+  shownAt = now
+  shownRow = moving ? Math.max(rows - 5, Math.min(rows, shownRow + passed * (1 + (rows - 2 - shownRow) * 0.1))) : rows
+  const px = SPEED * ROW          // to a row
+  const yOf = (row) => (shownRow + 0.5 - row) * px
+
+  // each row is around the pitch of the mark that is nearest: two stations are both in the middle
+  const marks = waterfall.down ? [...waterfall.marks, waterfall.down] : waterfall.marks
+  let i = marks.length - 1
+  const hzOf = (row) => {
+    if (lock != null) return lock
+    while (i > 0 && row < (marks[i].from + marks[i - 1].to) / 2) i--
+    return marks[i]?.hz ?? hz ?? 600
+  }
+  const across = Math.round(settings.width / ((HIGH - LOW) / (COLUMNS - 1)) / 2) * 2 + 1
+  const count = Math.min(KEPT, Math.ceil(high / px) + 6)
+  if (strip.width !== across || strip.height !== count) { strip.width = across; strip.height = count }
+  const s = strip.getContext('2d')
+  const picture = s.createImageData(across, count)
+  waterfall.around(new Uint32Array(picture.data.buffer), across, hzOf)
+  s.putImageData(picture, 0, 0)
+
+  const g = c.getContext('2d')
+  g.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0)
+  g.globalAlpha = 1
+  g.clearRect(0, 0, wide, high)
+  const lane = Math.min(72, wide * 0.42)          // of the signal; the letters are beside it
+  g.globalAlpha = 0.5
+  g.drawImage(strip, 0, yOf(rows + 0.5), lane, count * px)
+
+  // darker behind the marks, so that the gaps between them are seen
+  g.globalAlpha = 0.7
+  g.fillStyle = '#02030f'
+  g.fillRect(lane / 2 - 9, 0, 18, high)
+
+  const words = wordsOf(waterfall.letters)
+  for (const m of marks) {
+    const [top, bottom] = [yOf(m.to), yOf(m.from)]
+    if (top > high) continue
+    g.globalAlpha = (m.letter ? m.letter.maybe ? 0.6 : 1 : 0.65) * (0.45 + 0.55 * m.strength)
+    g.fillStyle = m.letter ? colorOf(m.letter, words) : '#c4c8cc'
+    g.fillRect(lane / 2 - 9, top, 18, Math.max(1.5, bottom - top))
+  }
+
+  tallLetters = []
+  if (settings.letters) {
+    g.font = `bold 15px ${MONO}`
+    g.textBaseline = 'middle'
+    const step = g.measureText('0').width
+    const room = Math.max(1, Math.floor((wide - lane - 12) / step))
+    for (const l of waterfall.letters) {
+      const y = (yOf(l.from) + yOf(l.to)) / 2
+      if (y > high + 10) continue
+      g.globalAlpha = l.maybe ? 0.55 : 1
+      g.fillStyle = colorOf(l, words)
+      g.fillRect(lane + 3, yOf(l.to), 2, Math.max(2, yOf(l.from) - yOf(l.to)))
+      g.fillText(l.text, lane + 9 + l.column % room * step, y)
+      tallLetters.push({ y, word: l.word })
+    }
+  }
+  if (moving) changed()
 }
 
 function drawTelemetry() {
@@ -435,7 +558,7 @@ $('act').onclick = () => session.problem?.act?.()
 $('dismiss').onclick = () => session.dismiss()
 
 function draw() {
-  drawFrame(); drawSource(); drawWaterfall(); drawTelemetry(); drawCopy(); drawPlayer(); drawHistory(); drawSettings()
+  drawFrame(); drawSource(); drawView(); drawTelemetry(); drawCopy(); drawPlayer(); drawHistory(); drawSettings()
 }
 let due = false
 /** Draws with the next frame, and not at all while the page is hidden. */

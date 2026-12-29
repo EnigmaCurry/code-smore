@@ -31,6 +31,7 @@
         <span class="rec"></span><time id="time"></time>
       </span>
     </div>
+    <div id="no-waterfall" hidden><button class="view"></button></div>
     <div id="scale" aria-hidden="true"></div>
     <div id="waterfall" tabindex="0" role="slider" aria-label="Pitch to lock on to" aria-valuemin="300" aria-valuemax="1200">
       <canvas id="picture"></canvas>
@@ -39,6 +40,7 @@
       <div id="band" hidden></div>
       <button id="unlock" tabindex="-1" hidden></button>
     </div>
+    <div class="corner"><button class="view"></button></div>
     <dl id="telemetry">
       <div><dt>Speed</dt><dd id="wpm"></dd></div><div><dt>SNR</dt><dd id="snr"></dd></div>
       <div><dt>RST</dt><dd id="rst"></dd></div><div><dt>Conf</dt><dd id="confidence"></dd></div>
@@ -55,6 +57,10 @@
       <p id="guess" hidden></p>
     </div>
   </section>
+  <aside id="tall" aria-label="The signal that is copied" hidden>
+    <div class="bar"><button id="pitch"></button><button class="view"></button></div>
+    <canvas id="keying" aria-hidden="true"></canvas>
+  </aside>
   <section id="history" aria-label="History">
     <div class="bar">
       <h2>History</h2>

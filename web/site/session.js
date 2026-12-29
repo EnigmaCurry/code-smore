@@ -15,7 +15,7 @@ export const DISPLAY = 'display'
 export const FILE = 'file'
 const END = { tokens: [], guess: '', pitch: null, end: true, signal: false, level: -100, telemetry: {} }
 
-const DEFAULTS = { width: 120, size: 22, guess: true, letters: true, screenOn: true, deaf: true, source: '', output: '' }
+const DEFAULTS = { width: 120, size: 22, guess: true, letters: true, view: 'wide', screenOn: true, deaf: true, source: '', output: '' }
 
 export class Session {
   /** Called when anything here has changed. */
@@ -304,12 +304,14 @@ export class Session {
     this.transcript = now
     const row = from.row ?? this.waterfall.rows
     this.waterfall.forget()
+    this.waterfall.key(copy.marks ?? [], copy.down ?? null, row)
     this.#annotate(now, copy, offset, row)
     if (this.settings.guess && !copy.end && copy.guesses?.length) {
       // in the words that it would make
       const guess = { ...copy, tokens: copy.guesses }
       this.#annotate(add(now, guess, { offset, epoch: from.epoch, run: this.#run, after: from.after }), guess, offset, row, true)
     }
+    this.waterfall.match()
     // those that were open, or are new, and are not open any more
     const open = now.open ? now.messages.at(-1) : null
     const before = was.messages.at(-1)?.id ?? 0
@@ -404,6 +406,12 @@ export class Session {
     this.clip = { message, word, pcm, title: word?.text ?? textOf(message) }
     this.onchange()
     await this.playClip()
+  }
+
+  /** What `word` of a letter on the waterfall says: that word. */
+  replayWord(from) {
+    const message = this.transcript.messages.findLast((m) => m.words.some((w) => w.from === from))
+    if (message) return this.replay(message, message.words.find((w) => w.from === from))
   }
 
   async playClip() {

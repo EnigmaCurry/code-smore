@@ -2,6 +2,7 @@
 //! live copy with the time of each character, a waterfall, a lock on one pitch,
 //! and no letters made out of static.
 
+mod keying;
 mod lock;
 pub mod spectrum;
 
@@ -10,6 +11,7 @@ use std::sync::{Arc, OnceLock};
 use code_smore::ml_decoder::{CwModel, SR, StreamUpdate, StreamingCwDecoder};
 use code_smore::receive::ReceiveOptions;
 use code_smore::resampler::Resampler;
+use keying::{Keying, Mark};
 use lock::Lock;
 use serde_json::json;
 use spectrum::Spectrum;
@@ -26,6 +28,10 @@ pub struct Copy {
     pub guess: String,
     /// The same, with its times and pitches.
     pub guesses: Vec<Token>,
+    /// New dits and dahs, as they were measured.
+    pub marks: Vec<Mark>,
+    /// The one that has not ended yet.
+    pub down: Option<Mark>,
     /// The pitch of the last second, which is the guess's.
     pub pitch: Option<f32>,
     /// The transmission is over.
@@ -45,6 +51,7 @@ pub struct Receiver {
     resampler: Resampler,
     spectrum: Spectrum,
     lock: Lock,
+    keying: Keying,
     decoder: StreamingCwDecoder,
     /// When the lock was last changed, in seconds.
     locked_at: f64,
@@ -60,7 +67,7 @@ impl Receiver {
         let config = ReceiveOptions::default().decoder_config();
         let decoder = StreamingCwDecoder::with_config(model, SR as f32, 6.0, 1.2, 0.4, config).map_err(|e| e.to_string())?;
         let resampler = Resampler::new(rate as f32, SR as f32);
-        Ok(Self { resampler, spectrum: Spectrum::new(), lock: Lock::new(), decoder, locked_at: 0.0 })
+        Ok(Self { resampler, spectrum: Spectrum::new(), lock: Lock::new(), keying: Keying::new(), decoder, locked_at: 0.0 })
     }
 
     /// Copy only the signal at this pitch; None: whatever there is.
@@ -72,19 +79,23 @@ impl Receiver {
     pub fn push(&mut self, samples: &[f32]) -> Copy {
         let samples = self.resampler.push(samples);
         self.spectrum.push(&samples, self.lock.hz);
-        let update = self.decoder.push_audio(&self.lock.push(&samples));
-        self.copy(update)
+        let samples = self.lock.push(&samples);
+        let (marks, down) = self.keying.push(&samples, LATE, self.lock.hz, &self.spectrum);
+        let update = self.decoder.push_audio(&samples);
+        Copy { marks, down, ..self.copy(update) }
     }
 
     /// No more audio: what the decoder still has.
     pub fn finish(&mut self) -> Copy {
         // this may already release some, and the flush begins anew
-        let update = self.decoder.push_audio(&self.lock.push(&[0.0; lock::DELAY]));
+        let samples = self.lock.push(&[0.0; lock::DELAY]);
+        let update = self.decoder.push_audio(&samples);
+        let marks = self.keying.finish(&samples, LATE, self.lock.hz, &self.spectrum);
         let mut tokens = self.copy(update).tokens;
         let (committed, confidence, _) = self.decoder.flush();
         let mut copy = self.copy(StreamUpdate { committed, confidence, message_end: true, ..Default::default() });
         tokens.append(&mut copy.tokens);
-        Copy { tokens, ..copy }
+        Copy { tokens, marks, ..copy }
     }
 
     /// The new rows of the waterfall, `spectrum::COLUMNS` bytes each, oldest first.
@@ -120,6 +131,8 @@ impl Receiver {
             tokens,
             guess,
             guesses,
+            marks: Vec::new(),
+            down: None,
             pitch: self.spectrum.pitch(self.spectrum.now() - 1.0, self.spectrum.now()),
             end: update.message_end,
             signal,
@@ -140,7 +153,7 @@ impl Copy {
 
     /// For an app: `Copy` in Decoder.kt, and in decoder.js.
     pub fn json(&self) -> String {
-        json!({"tokens": self.tokens, "guess": self.guess, "guesses": self.guesses, "pitch": self.pitch, "end": self.end, "signal": self.signal, "level": self.level,
+        json!({"tokens": self.tokens, "guess": self.guess, "guesses": self.guesses, "marks": self.marks, "down": self.down, "pitch": self.pitch, "end": self.end, "signal": self.signal, "level": self.level,
                "wpm": self.wpm, "snr": self.snr, "hz": self.hz, "rst": self.rst, "confidence": self.confidence})
         .to_string()
     }
@@ -214,6 +227,60 @@ mod tests {
         }
     }
 
+    /// When `key` would have the key down.
+    fn keyed(code: &str, at: f64, unit: f64) -> Vec<(f64, f64)> {
+        let (mut t, mut marks) = (at, Vec::new());
+        for c in code.chars() {
+            let n = unit * match c { '-' => 3.0, '.' => 1.0, _ => 2.0 };
+            if c != ' ' {
+                marks.push((t, t + n));
+                t += unit;
+            }
+            t += n;
+        }
+        marks
+    }
+
+    #[test]
+    fn marks_are_as_long_as_they_were_keyed() {
+        let mut bad = Vec::new();
+        for wpm in [10.0, 20.0, 30.0, 40.0] {
+            // the tone is 0.1: noise of 0.1 is 20 dB below it in 500 Hz, and that of 0.3 is 10 dB
+            for (noise, fade, lock) in [(0.002, false, None), (0.02, true, None), (0.1, false, None), (0.1, false, Some(700.0)), (0.3, false, None), (0.3, false, Some(700.0)), (0.0, false, None)] {
+                let unit = 1.2 / wpm;
+                let truth = keyed(CQ, 2.0, unit);
+                let end = truth.last().unwrap().1;
+                let mut pcm = static_noise(end as f32 + 3.0, noise);
+                for &(from, to) in &truth {
+                    for i in (from * RATE as f64) as usize..(to * RATE as f64) as usize {
+                        let t = i as f64 / RATE as f64;
+                        let edge = ((t - from).min(to - t) / 0.005).min(1.0) as f32;
+                        // down to a third and back in four seconds
+                        let loud = if fade { 0.067 + 0.033 * (t * 1.57).cos() as f32 } else { 0.1 };
+                        pcm[i] += loud * edge * (std::f64::consts::TAU * 700.0 * t).sin() as f32;
+                    }
+                }
+                let mut r = Receiver::new(RATE as u32).unwrap();
+                r.lock(lock, 120.0);
+                let mut marks = Vec::new();
+                for piece in pcm.chunks(1600) {
+                    marks.extend(r.push(piece).marks);
+                }
+                marks.extend(r.finish().marks);
+                let hit = |a: &(f64, f64), b: &Mark| (a.0 - b.0).abs() < 0.015 && (a.1 - b.1).abs() < 0.015;
+                let missed = truth.iter().filter(|t| !marks.iter().any(|m| hit(t, m))).count();
+                let extra = marks.iter().filter(|m| !truth.iter().any(|t| hit(t, m))).count();
+                for m in marks.iter().filter(|m| !truth.iter().any(|t| hit(t, m))) { println!("   extra {m:?} of {:.2}..{end:.2}", 2.0); }
+                let bias: f64 = marks.iter().map(|m| m.1 - m.0).sum::<f64>() - truth.iter().map(|t| t.1 - t.0).sum::<f64>();
+                println!("{wpm} WPM noise {noise} fade {fade} lock {lock:?}: {missed} missed, {extra} extra of {}; {:.1} ms each", truth.len(), bias * 1000.0 / truth.len() as f64);
+                if missed + extra > 0 {
+                    bad.push((wpm, noise, fade, lock, missed, extra));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{bad:?}");
+    }
+
     #[test]
     fn guesses_come_early_and_say_when() {
         let mut pcm = static_noise(16.0, 0.02);
@@ -255,6 +322,16 @@ mod tests {
                 assert_eq!(text(&receive(&static_noise(20.0, noise), lock).0), "", "noise {noise}, lock {lock:?}");
             }
         }
+    }
+
+    #[test]
+    fn static_has_no_marks() {
+        let mut r = Receiver::new(RATE as u32).unwrap();
+        for piece in static_noise(20.0, 0.3).chunks(1600) {
+            let copy = r.push(piece);
+            assert!(copy.marks.is_empty() && copy.down.is_none(), "{copy:?}");
+        }
+        assert!(r.finish().marks.is_empty());
     }
 
     #[test]

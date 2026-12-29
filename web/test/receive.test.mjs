@@ -5,7 +5,7 @@ import test from 'node:test'
 import { COLUMNS, Decoder } from '../site/decoder.js'
 import { RATE, Recording, Resampler, wav } from '../site/recording.js'
 import { add, certain, EMPTY, guessGoesOn, isCall, keyed, parseCopy, textOf } from '../site/transcript.js'
-import { column, HEIGHT, Waterfall } from '../site/waterfall.js'
+import { column, HEIGHT, KEPT, Waterfall } from '../site/waterfall.js'
 
 const near = (a, b, by) => assert.ok(Math.abs(a - b) <= by, `${a} is not ${b}`)
 const copy = (tokens, more = {}) => ({
@@ -123,14 +123,32 @@ test('letters go down with their signal', () => {
   const y = w.y(w.letters[1].to)
   w.add(new Uint8Array(COLUMNS * 10))
   near(w.y(w.letters[1].to), y + 10, 1e-9)
-  w.add(new Uint8Array(COLUMNS * (HEIGHT - 45)))
-  assert.ok(w.y(w.letters[0].to) > HEIGHT && w.y(w.letters[1].to) < HEIGHT)      // stays for the rest of its word
+  w.add(new Uint8Array(COLUMNS * (KEPT - 45)))
+  assert.ok(w.y(w.letters[0].to) > KEPT && w.y(w.letters[1].to) < KEPT)      // stays for the rest of its word
   w.add(new Uint8Array(COLUMNS * 45))
   assert.equal(w.letters.length, 0)
   write('A', 7, 600, 1)
   w.write({ text: 'B', word: 7, hz: 600, lane: 0, from: 2, to: 2.5, maybe: true }, 20)
   w.forget()
   assert.deepEqual(w.letters.map((l) => l.text), ['A'])
+})
+
+test('each letter has its own marks', () => {
+  // N and D at 20 WPM, then a stray mark
+  const w = new Waterfall()
+  const u = 0.06
+  const at = (units, n) => [1 + units * u, 1 + (units + n) * u, 600, 1]
+  w.key([at(0, 3), at(4, 1), at(8, 3), at(12, 1), at(14, 1), at(30, 1)], null, 0)
+  // where they are said to be is a little off
+  w.write({ text: 'N', word: 1, hz: 600, lane: 0, from: 1.05, to: 1.4 }, 0)
+  w.write({ text: 'D', word: 1, hz: 600, lane: 0, from: 1.42, to: 1.9 }, 0)
+  w.match()
+  assert.deepEqual(w.marks.map((m) => m.letter?.text), ['N', 'N', 'D', 'D', 'D', undefined])
+  near(w.letters[1].from, (1 + 8 * u + 0.08) / 0.05, 1e-9)
+  near(w.letters[1].to, (1 + 15 * u + 0.08) / 0.05, 1e-9)
+  w.forget()
+  w.match()
+  assert.equal(w.marks.filter((m) => m.letter).length, 5)       // the same again
 })
 
 // -- the decoder itself, as the browser runs it --
@@ -190,6 +208,7 @@ test('letters are level with their keying', () => {
   let wpm = null
   const take = (c) => {
     wpm = c.telemetry.wpm ?? wpm
+    w.key(c.marks, c.down, 0)
     for (const t of c.tokens) if (t.text !== ' ') { w.write({ text: t.text, word: t.at, hz: 600, lane: 0, ...keyed(t, wpm) }, 0); letters.push(w.letters.at(-1)) }
   }
   for (let i = 0; i < pcm.length; i += 1600) {
@@ -205,4 +224,8 @@ test('letters are level with their keying', () => {
   letters.forEach((l, i) => near(l.from, (begins[i] + 0.08) / 0.05, 1.5))
   letters.forEach((l, i) => near(l.to - l.from, [11, 13, 7, 1, 9][i] * 0.06 / 0.05, 1.5))
   near(heard.findIndex((v) => v > 128), letters[0].from, 2)
+  w.match()
+  assert.equal(w.marks.map((m) => m.letter?.text).join(''), 'CCCCQQQQDDDEKKK')
+  letters.forEach((l, i) => near(l.from, (begins[i] + 0.08) / 0.05, 0.3))
+  letters.forEach((l, i) => near(l.to - l.from, [11, 13, 7, 1, 9][i] * 0.06 / 0.05, 0.4))
 })

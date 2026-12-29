@@ -16,6 +16,14 @@ const CODE = {
   1: '.----', 2: '..---', 3: '...--', 4: '....-', 5: '.....', 6: '-....', 7: '--...', 8: '---..', 9: '----.', 0: '-----',
 }
 
+/** Of the prosigns and the signs, which are timed as before. */
+const MORE = {
+  '<BK>': '-...-.-', '<KN>': '-.--.', '<SK>': '...-.-', '<AS>': '.-...', '+': '.-.-.', '=': '-...-',
+  '.': '.-.-.-', ',': '--..--', '?': '..--..', '/': '-..-.', '-': '-....-',
+}
+/** Its dits and dahs, or null if they are not known. */
+export const codeOf = (token) => CODE[token] ?? MORE[token] ?? null
+
 /** How long this character or prosign takes to key, about. */
 export function keyingSeconds(token, wpm) {
   if (token === 'R~') return 3          // the dah of a proper Roger is as long as the operator likes
@@ -42,7 +50,7 @@ export function parseCopy(json) {
   const round = (v, by = 1) => v == null ? null : Math.round(v * by)
   return {
     tokens: c.tokens.map(([text, at, hz]) => ({ text, at, hz })),
-    guess: c.guess, guesses: (c.guesses ?? []).map(([text, at, hz]) => ({ text, at, hz })), pitch: c.pitch, end: c.end, signal: c.signal, level: c.level,
+    guess: c.guess, guesses: (c.guesses ?? []).map(([text, at, hz]) => ({ text, at, hz })), marks: c.marks ?? [], down: c.down ?? null, pitch: c.pitch, end: c.end, signal: c.signal, level: c.level,
     telemetry: { wpm: c.wpm, snr: round(c.snr), hz: round(c.hz), rst: c.rst, confidence: round(c.confidence, 100) },
   }
 }
