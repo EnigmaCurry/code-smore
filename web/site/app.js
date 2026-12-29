@@ -244,6 +244,7 @@ const colorOf = (l, words) => isCall(words.get(l.word)) ? COLOR.call : COLOR.lan
 function drawLetters() {
   const c = $('letters')
   c.hidden = !session.settings.letters
+  $('waterfall').classList.toggle('lettered', !c.hidden)
   if (c.hidden) return
   const [wide, high] = [c.clientWidth, c.clientHeight]
   const [w, h] = [wide, high].map((v) => Math.round(v * devicePixelRatio))
@@ -257,6 +258,8 @@ function drawLetters() {
   const step = g.measureText('0').width + 1
   const { waterfall } = session
   const words = wordsOf(waterfall.letters)
+  const places = []
+  const panels = new Map()      // of each word, dark, so that its letters can be read over a strong signal
   for (const l of waterfall.letters) {
     if (waterfall.y(l.to) > HEIGHT) continue
     const word = words.get(l.word)
@@ -266,6 +269,15 @@ function drawLetters() {
     const [top, bottom] = [l.to, l.from].map((row) => upright(waterfall.y(row) / HEIGHT * high, high)).sort((a, b) => a - b)
     const y = (top + bottom) / 2
     const at = left ? x - 6 - (word.length - l.column) * step : x + 6 + l.column * step
+    places.push({ l, x, at, y, top, bottom })
+    const across = word.length * step + 12
+    const p = panels.get(l.word) ?? { x: left ? x - across : x, across, top: Infinity, bottom: -Infinity }
+    panels.set(l.word, { ...p, top: Math.min(p.top, top, y - 9), bottom: Math.max(p.bottom, bottom, y + 9) })
+  }
+  g.globalAlpha = 0.65
+  g.fillStyle = COLOR.deep
+  for (const p of panels.values()) g.fillRect(p.x, p.top, p.across, p.bottom - p.top)
+  for (const { l, x, at, y, top, bottom } of places) {
     g.globalAlpha = l.maybe ? 0.55 : 1
     g.fillStyle = colorOf(l, words)
     g.fillRect(x - 1, top, 2, Math.max(2, bottom - top))
