@@ -6,15 +6,15 @@ allowed to send anything anywhere. Once opened, it also works without a network.
 
 It does what the [Android app](../android/README.md) does:
 
-- **Waterfall**: 300 to 1200 Hz, the newest on top. Tap a signal to lock the
+- **Waterfall**: 300 to 1200 Hz, the newest on top. In the wide one, tap a signal to lock the
   decoder on to it, tap it again to let go; or use the arrow keys and Escape.
 - **Letters on the waterfall**: each character is written beside its signal, with a line
   along its keying: dim about a second after it was heard, and bright a few seconds later, when it is final.
   A setting hides them, and the one for the dim text those that are dim.
-- **Tall or wide**: the button in the corner of the waterfall changes it for a tall one beside the
-  copy, with only the signal that is copied and more of its past; then for none; then back. The tall one has each dit and
-  dah as long as it was keyed: gray when just heard, and in color when it is of a letter. Those that stay gray were
-  not copied. Tap a letter to hear its word.
+- **Tall or wide**: at first the waterfall is a tall one beside the copy, with only the signal that is copied and more of
+  its past. The button in its corner hides it, then shows the wide one, then the tall one again. The tall one has each
+  dit and dah as long as it was keyed: gray when just heard, and in color when it is of a letter. Those that stay gray
+  were not copied. Tap a letter to hear its word.
 - **Live telemetry**: speed, SNR, estimated RST and the decoder's confidence.
 - **Live copy**: callsigns in cyan. The dim text at the end may still change;
   a setting hides it, so that only what is final is shown, a few seconds later.

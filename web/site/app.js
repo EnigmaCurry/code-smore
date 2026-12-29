@@ -165,7 +165,7 @@ const VIEWS = { wide: ['tall', 'Show the waterfall tall, with only the signal th
 for (const e of document.querySelectorAll('.view, #no-waterfall')) e.onclick = () => session.set('view', VIEWS[session.settings.view][0])
 
 function drawView() {
-  const view = VIEWS[session.settings.view] ? session.settings.view : session.settings.view = 'wide'
+  const view = VIEWS[session.settings.view] ? session.settings.view : session.settings.view = 'tall'
   $('scale').hidden = $('waterfall').hidden = document.querySelector('.corner').hidden = view !== 'wide'
   $('tall').hidden = view !== 'tall'
   document.body.dataset.view = view
