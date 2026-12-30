@@ -309,19 +309,42 @@ dialog .main { align-self: end; }
 .quiz-callout-text h2 { font-size: 20px; flex: 0; }
 .quiz-speed { font-weight: 600; color: var(--call); }
 
-.quiz-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; }
-.quiz-metrics > div { padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); display: flex; flex-direction: column; gap: 4px; }
-.quiz-metrics dd { font-size: 18px; color: var(--text); }
+.quiz-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+@media (min-width: 600px) { .quiz-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+.quiz-metrics > div { min-width: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); display: flex; flex-direction: column; gap: 4px; }
+.quiz-metrics dd { font-size: 18px; color: var(--text); white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 420px) { .quiz-metrics dd { font-size: 16px; } }
 
+.quiz-scale { padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
+.quiz-scale-row { display: flex; flex-direction: column; gap: 4px; }
+.quiz-scale-label { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--dim); }
+.quiz-scale-label em { font-style: normal; text-transform: none; letter-spacing: 0; font-weight: 400; }
+.quiz-scale-items { display: flex; flex-wrap: wrap; gap: 4px 12px; color: var(--dim); line-height: 1.45; }
+.quiz-scale-item strong { color: var(--text); font-weight: 600; white-space: nowrap; }
+.quiz-scale-item strong.grade { font-family: var(--mono); color: var(--copy); }
+.quiz-scale-item strong.grade.low { color: var(--red); }
+.quiz-scale-item strong.speed { color: var(--call); }
+
+.quiz-table-hint { margin-bottom: -8px; }
 .quiz-table-wrap { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); overflow-x: auto; }
 #quiz-table { width: 100%; border-collapse: collapse; font-size: 14px; }
 #quiz-table th, #quiz-table td { padding: 9px 12px; text-align: left; border-bottom: 1px solid var(--line); white-space: nowrap; }
 #quiz-table th { color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
 #quiz-table tr:last-child td { border-bottom: 0; }
 #quiz-table td.mono { font-family: var(--mono); }
-#quiz-table td.morse { font-family: var(--mono); color: var(--call); letter-spacing: .12em; }
+#quiz-table td.char-cell { padding-top: 5px; padding-bottom: 5px; }
+.quiz-char-btn { display: inline-flex; align-items: center; gap: 6px; min-height: 34px; padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--back); color: var(--text); font: 700 15px var(--mono); touch-action: manipulation; }
+.quiz-char-btn svg { width: 15px; height: 15px; color: var(--dim); flex: none; }
+.quiz-char-btn:hover { background: color-mix(in srgb, var(--text) 10%, var(--back)); border-color: var(--copy); }
+.quiz-char-btn:hover svg { color: var(--copy); }
+.quiz-char-btn.playing { background: var(--chosen); border-color: var(--copy); color: var(--copy); }
+.quiz-char-btn.playing svg { color: var(--copy); }
 #quiz-table tr.missed { background: color-mix(in srgb, var(--red) 12%, transparent); }
-#quiz-table tr.missed td:first-child { box-shadow: inset 3px 0 0 var(--red); color: var(--red); font-weight: 700; }
+#quiz-table tr.missed td:first-child { box-shadow: inset 3px 0 0 var(--red); }
+#quiz-table tr.missed .quiz-char-btn { border-color: color-mix(in srgb, var(--red) 55%, var(--line)); color: var(--red); }
+#quiz-table tr.missed .quiz-char-btn svg { color: var(--red); }
+#quiz-table tr.missed .quiz-char-btn.playing { background: var(--chosen); border-color: var(--copy); color: var(--copy); }
+#quiz-table tr.missed .quiz-char-btn.playing svg { color: var(--copy); }
 #quiz-table tr.missed td.miss-count { color: var(--red); font-weight: 600; }
 @media (max-width: 520px) {
   #quiz .logo { display: none; }

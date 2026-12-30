@@ -298,8 +298,9 @@ Available at [EnigmaCurry.github.io/code-smore/app/](https://EnigmaCurry.github.
   via `#quiz`): built-in offline Fast Enough Character Recognition (WA7PGE)
   trainer with personal baseline reaction-latency calibration, character set
   presets, physical keyboard and on-screen touch keypad input, speed/accuracy
-  grading, per-character performance breakdown, and focused practice for missed
-  characters.
+  grading with reaction-time standard deviation, per-character performance
+  breakdown with clickable character audio replay, and focused practice for
+  missed characters.
 - **Offline and radio-safe**: strict CSP plus offline service worker. Before
   replaying audio, unmuting the simulated band, or starting the FECR quiz when
   a radio sound adapter (such as a Digirig) may be connected, the app prompts

@@ -91,9 +91,9 @@
     </header>
     <div id="quiz-body">
       <div class="quiz-wrap">
+        <p id="quiz-error" class="quiz-error" role="alert" hidden></p>
         <div id="quiz-setup">
           <p class="quiz-intro dim">Fast Enough Character Recognition (WA7PGE): hear a Morse character and answer as soon as you recognize it. Type with your physical keyboard to measure the best reaction time (or use the keypad below on touch devices), and calibrate your baseline first to subtract your personal input latency.</p>
-          <p id="quiz-error" class="quiz-error" role="alert" hidden></p>
           <div class="quiz-field">
             <div class="quiz-label-row">
               <label for="quiz-chars">Characters</label>
@@ -138,6 +138,7 @@
         <div id="quiz-results" hidden>
           <div id="quiz-callout" class="quiz-callout"></div>
           <dl id="quiz-metrics" class="quiz-metrics"></dl>
+          <div id="quiz-scale" class="quiz-scale" hidden></div>
           <div id="quiz-result-actions" class="quiz-actions">
             <button type="button" id="quiz-use-baseline" class="main" hidden></button>
             <button type="button" id="quiz-save-baseline" class="pill" hidden>Save baseline</button>
@@ -145,10 +146,11 @@
             <button type="button" id="quiz-again" class="main">Run again</button>
             <button type="button" id="quiz-change-settings" class="pill">Change settings</button>
           </div>
+          <p id="quiz-table-hint" class="quiz-table-hint dim">Click or tap any character to hear its sound.</p>
           <div class="quiz-table-wrap">
             <table id="quiz-table">
               <thead>
-                <tr><th>Char</th><th>Morse</th><th>Trials</th><th>Correct</th><th>Incorrect</th><th>Avg correct</th><th>Avg incorrect</th></tr>
+                <tr><th>Char</th><th>Trials</th><th>Correct</th><th>Incorrect</th><th>Avg correct</th><th>Avg incorrect</th></tr>
               </thead>
               <tbody id="quiz-tbody"></tbody>
             </table>

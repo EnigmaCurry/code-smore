@@ -52,7 +52,8 @@ It does what the [Android app](../android/README.md) does:
 - **FECR Quiz** ([direct link](https://EnigmaCurry.github.io/code-smore/app/#quiz), or `#quiz` on any local server):
   built-in offline Fast Enough Character Recognition (WA7PGE) instant character recognition trainer and
   baseline reaction latency calibration, with presets or custom character sets, configurable WPM/tone/trials, an
-  on-screen keypad for touch devices alongside physical keyboard input, per-character timing breakdown, focused
+  on-screen keypad for touch devices alongside physical keyboard input, speed/accuracy grading with reaction-time
+  standard deviation, per-character timing breakdown with clickable character audio replay, focused
   practice for missed characters, and the same radio-adapter output safety check as replay.
 
 The sound comes from:

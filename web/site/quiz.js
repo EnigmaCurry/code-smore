@@ -69,7 +69,7 @@ export const DEFAULTS = Object.freeze({
 
 export const GRADE_MESSAGES = Object.freeze({
   'A+': 'Phenomenal! You nailed both speed and accuracy.',
-  A: "Excellent work! A little faster and you'll be perfect.",
+  A: 'Excellent work! Hit 100% accuracy within 1 dot for A+.',
   B: 'Great job! Keep honing your skills.',
   C: 'Good effort! Practice to improve both speed and accuracy.',
   D: 'Keep at it! You can do better with more focus.',
@@ -242,12 +242,14 @@ export function buildPrompts(charSet, trials, randomize = false, rng = Math.rand
 }
 
 /** Summarizes trial outcomes, per-character timing, speed rating, and grade. */
-export function summarizeResults({ prompts, responses, reactionMs, dotMs, calibration = false, baselineMs = 0 }) {
+export function summarizeResults({ prompts, responses, reactionMs, dotMs, toneHz = DEFAULTS.toneHz, calibration = false, baselineMs = 0 }) {
   const total = Math.min(prompts.length, responses.length, reactionMs.length)
   let correct = 0
   let totalMs = 0
   let correctSum = 0
   let incorrectSum = 0
+  const rts = []
+  const correctRts = []
   const stats = new Map()
 
   for (let i = 0; i < total; i++) {
@@ -255,6 +257,7 @@ export function summarizeResults({ prompts, responses, reactionMs, dotMs, calibr
     const ok = Boolean(responses[i])
     const rt = Math.max(0, Number(reactionMs[i]) || 0)
     totalMs += rt
+    rts.push(rt)
     let entry = stats.get(ch)
     if (!entry) {
       entry = { character: ch, count: 0, timesCorrect: 0, timesIncorrect: 0, correctSum: 0, incorrectSum: 0 }
@@ -264,6 +267,7 @@ export function summarizeResults({ prompts, responses, reactionMs, dotMs, calibr
     if (ok) {
       correct += 1
       correctSum += rt
+      correctRts.push(rt)
       entry.timesCorrect += 1
       entry.correctSum += rt
     } else {
@@ -278,6 +282,22 @@ export function summarizeResults({ prompts, responses, reactionMs, dotMs, calibr
   const avgMs = total > 0 ? totalMs / total : 0
   const avgCorrectMs = correct > 0 ? correctSum / correct : 0
   const avgIncorrectMs = incorrect > 0 ? incorrectSum / incorrect : 0
+
+  let stdDevMs = 0
+  if (total > 1) {
+    let sqSum = 0
+    for (const rt of rts) sqSum += (rt - avgMs) ** 2
+    stdDevMs = Math.sqrt(sqSum / total)
+  }
+
+  let correctStdDevMs = null
+  if (correct === 1) {
+    correctStdDevMs = 0
+  } else if (correct > 1) {
+    let sqSum = 0
+    for (const rt of correctRts) sqSum += (rt - avgCorrectMs) ** 2
+    correctStdDevMs = Math.sqrt(sqSum / correct)
+  }
 
   const rows = [...stats.values()].map((e) => ({
     character: e.character,
@@ -301,7 +321,7 @@ export function summarizeResults({ prompts, responses, reactionMs, dotMs, calibr
       ? 'Good'
       : 'Needs Improvement'
 
-  const grade = percentageCorrect >= 90 && speedScore === 'Excellent'
+  const grade = total > 0 && correct === total && speedScore === 'Excellent'
     ? 'A+'
     : percentageCorrect >= 90
       ? 'A'
@@ -313,6 +333,17 @@ export function summarizeResults({ prompts, responses, reactionMs, dotMs, calibr
             ? 'D'
             : 'F'
 
+  let message = GRADE_MESSAGES[grade]
+  if (grade === 'A') {
+    if (total > 0 && correct === total) {
+      message = 'Excellent work — 100% accuracy! Bring average correct reaction within 1 dot for A+.'
+    } else if (speedScore === 'Excellent') {
+      message = 'Excellent work and sub-dot speed! Hit 100% accuracy for A+.'
+    } else {
+      message = 'Excellent work! Hit 100% accuracy within 1 dot for A+.'
+    }
+  }
+
   const missedCharacters = rows.filter((r) => r.timesIncorrect > 0).map((r) => r.character)
 
   return {
@@ -322,15 +353,18 @@ export function summarizeResults({ prompts, responses, reactionMs, dotMs, calibr
     percentageCorrect,
     totalMs,
     avgMs,
+    stdDevMs,
     avgCorrectMs,
+    correctStdDevMs,
     avgIncorrectMs,
     dotMs,
+    toneHz,
     baselineMs: calibration ? 0 : baselineMs,
     calibration: Boolean(calibration),
     calibratedBaselineMs: calibration ? Math.round(avgMs) : null,
     speedScore,
     grade,
-    message: GRADE_MESSAGES[grade],
+    message,
     rows,
     missedCharacters,
   }
@@ -412,12 +446,14 @@ export class FecrQuiz {
   calibration = false
   charSet = DEFAULTS.characters
   dotMs = wpmToDotMs(DEFAULTS.wpm)
+  toneHz = DEFAULTS.toneHz
   prompts = []
   responses = []
   typed = []
   reactionMs = []
   trialIndex = 0
   currentPrompt = null
+  playingChar = null
   lastFeedback = null
   results = null
   error = null
@@ -489,6 +525,7 @@ export class FecrQuiz {
       this.settings.baselineMs = clampInt(parsed.baselineMs, 0, 2000, DEFAULTS.baselineMs)
       this.charSet = this.settings.characters
       this.dotMs = wpmToDotMs(this.settings.wpm)
+      this.toneHz = this.settings.toneHz
     } catch { /* use defaults */ }
   }
 
@@ -515,6 +552,7 @@ export class FecrQuiz {
       this.dotMs = wpmToDotMs(this.settings.wpm)
     } else if (name === 'toneHz') {
       this.settings.toneHz = clampInt(value, 300, 1200, this.settings.toneHz)
+      this.toneHz = this.settings.toneHz
     } else if (name === 'trials') {
       this.settings.trials = clampInt(value, 1, 200, this.settings.trials)
     } else if (name === 'baselineMs') {
@@ -560,6 +598,7 @@ export class FecrQuiz {
       this.#saveSettings()
     }
     if (this.active) this.stop({ showResults: false })
+    else if (this.playingChar != null) this.stopPreview()
 
     const run = ++this.#run
     this.error = null
@@ -579,6 +618,7 @@ export class FecrQuiz {
     this.calibration = Boolean(calibration)
     this.charSet = charSet
     this.dotMs = wpmToDotMs(this.settings.wpm)
+    this.toneHz = this.settings.toneHz
     this.prompts = buildPrompts(charSet, this.settings.trials, this.settings.randomize, this.#rng)
     this.responses = []
     this.typed = []
@@ -720,18 +760,87 @@ export class FecrQuiz {
     return this.lastFeedback
   }
 
+  stopPreview() {
+    if (this.active) return false
+    const hadPreview = this.playingChar != null
+    this.#run++
+    this.#audio.stop()
+    this.#setAudioActive(false)
+    this.playingChar = null
+    if (hadPreview) this.onchange()
+    return hadPreview
+  }
+
+  async playCharacter(inputChar) {
+    if (this.active) return false
+    const ch = String(inputChar ?? '').toUpperCase()
+    if (ch.length !== 1 || !Object.prototype.hasOwnProperty.call(MORSE_MAP, ch)) return false
+    if (this.playingChar === ch) {
+      this.stopPreview()
+      return false
+    }
+
+    const run = ++this.#run
+    const hadPreview = this.playingChar != null
+    this.#audio.stop()
+    this.#setAudioActive(false)
+    this.playingChar = null
+    this.error = null
+    if (hadPreview) this.onchange()
+
+    const out = await this.#prepareOutput(() => this.playCharacter(ch))
+    if (!out || run !== this.#run || this.active) return false
+
+    try {
+      await this.#audio.prepare(out.sink ?? '')
+    } catch (e) {
+      if (run !== this.#run) return false
+      this.error = `Could not play character audio: ${e?.message ?? e}`
+      this.onchange()
+      return false
+    }
+    if (run !== this.#run || this.active) return false
+
+    this.playingChar = ch
+    this.#setAudioActive(true)
+    this.onchange()
+
+    const pcm = synthesizeMorsePcm(ch, {
+      dotMs: this.results?.dotMs ?? this.dotMs,
+      toneHz: this.results?.toneHz ?? this.settings.toneHz,
+      sampleRate: this.#audio.sampleRate,
+    })
+    try {
+      await this.#audio.play(pcm)
+    } catch (e) {
+      if (run !== this.#run) return false
+      this.playingChar = null
+      this.#setAudioActive(false)
+      this.error = `Character audio playback failed: ${e?.message ?? e}`
+      this.onchange()
+      return false
+    }
+    if (run !== this.#run) return false
+    this.playingChar = null
+    this.#setAudioActive(false)
+    this.onchange()
+    return true
+  }
+
   #finish(run) {
     if (run !== this.#run) return
     this.#clearPendingTimer()
     this.#audio.stop()
     this.#setAudioActive(false)
     this.currentPrompt = null
+    this.playingChar = null
     this.prompts = this.prompts.slice(0, this.responses.length)
     this.results = summarizeResults({
       prompts: this.prompts,
       responses: this.responses,
       reactionMs: this.reactionMs,
       dotMs: this.dotMs,
+      toneHz: this.toneHz,
       calibration: this.calibration,
       baselineMs: this.settings.baselineMs,
     })
@@ -740,12 +849,17 @@ export class FecrQuiz {
   }
 
   stop({ showResults = true } = {}) {
+    const hadPreview = this.playingChar != null
     this.#run++
     this.#clearPendingTimer()
     this.#audio.stop()
     this.#setAudioActive(false)
     this.currentPrompt = null
-    if (!this.active) return
+    this.playingChar = null
+    if (!this.active) {
+      if (hadPreview) this.onchange()
+      return
+    }
     if (showResults && this.responses.length > 0) {
       this.prompts = this.prompts.slice(0, this.responses.length)
       this.results = summarizeResults({
@@ -753,6 +867,7 @@ export class FecrQuiz {
         responses: this.responses,
         reactionMs: this.reactionMs,
         dotMs: this.dotMs,
+        toneHz: this.toneHz,
         calibration: this.calibration,
         baselineMs: this.settings.baselineMs,
       })

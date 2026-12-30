@@ -1196,11 +1196,46 @@ function drawQuiz() {
       const metricItems = [
         ['Score', `${results.correct} / ${results.total} (${results.percentageCorrect.toFixed(0)}%)`],
         ['Avg reaction', formatMs(results.avgMs)],
+        ['Std dev', formatMs(results.stdDevMs)],
         ['Avg correct', results.correct > 0 ? formatMs(results.avgCorrectMs) : '—'],
         ['Avg incorrect', results.incorrect > 0 ? formatMs(results.avgIncorrectMs) : '—'],
         cal ? ['Dot length', `${results.dotMs} ms`] : ['Baseline', `${results.baselineMs} ms`],
       ]
       $('quiz-metrics').replaceChildren(...metricItems.map(([k, v]) => el('div', {}, el('dt', { textContent: k }), el('dd', { textContent: v }))))
+
+      const scaleEl = $('quiz-scale')
+      scaleEl.hidden = cal
+      if (!cal) {
+        const dot = results.dotMs
+        const item = (badge, desc, cls = '') => el('span', { className: 'quiz-scale-item' },
+          el('strong', { className: cls, textContent: badge }),
+          ` ${desc}`,
+        )
+        scaleEl.replaceChildren(
+          el('div', { className: 'quiz-scale-row' },
+            el('span', { className: 'quiz-scale-label', textContent: 'Grading scale' }),
+            el('div', { className: 'quiz-scale-items' },
+              item('A+', '100% + Excellent speed', 'grade'),
+              item('A', '90–100%', 'grade'),
+              item('B', '80–89%', 'grade'),
+              item('C', '70–79%', 'grade'),
+              item('D', '60–69%', 'grade'),
+              item('F', '< 60%', 'grade low'),
+            ),
+          ),
+          el('div', { className: 'quiz-scale-row' },
+            el('span', { className: 'quiz-scale-label' },
+              'Speed ratings ',
+              el('em', { className: 'dim', textContent: '(avg correct reaction minus baseline)' }),
+            ),
+            el('div', { className: 'quiz-scale-items' },
+              item('Excellent', `≤ 1 dot (≤ ${dot} ms)`, 'speed'),
+              item('Good', `≤ 2 dots (≤ ${dot * 2} ms)`, 'speed'),
+              item('Needs Improvement', `> 2 dots (> ${dot * 2} ms)`, 'speed'),
+            ),
+          ),
+        )
+      }
 
       $('quiz-use-baseline').hidden = !cal
       $('quiz-save-baseline').hidden = !cal
@@ -1215,16 +1250,29 @@ function drawQuiz() {
       $('quiz-again').className = cal ? 'pill' : 'main'
       $('quiz-again').textContent = cal ? 'Calibrate again' : 'Run again'
 
-      $('quiz-tbody').replaceChildren(...results.rows.map((r) => el('tr', { className: r.timesIncorrect > 0 ? 'missed' : '' },
-        el('td', { className: 'mono', textContent: r.character }),
-        el('td', { className: 'morse', textContent: r.morse }),
-        el('td', { className: 'mono', textContent: String(r.count) }),
-        el('td', { className: 'mono', textContent: String(r.timesCorrect) }),
-        el('td', { className: 'mono miss-count', textContent: String(r.timesIncorrect) }),
-        el('td', { className: 'mono', textContent: formatMs(r.avgCorrectMs) }),
-        el('td', { className: 'mono', textContent: formatMs(r.avgIncorrectMs) }),
-      )))
+      $('quiz-tbody').replaceChildren(...results.rows.map((r) => {
+        const charBtn = el('button', {
+          type: 'button',
+          className: 'quiz-char-btn',
+          label: `Play ${r.character}`,
+          onclick: () => quiz.playCharacter(r.character),
+        }, icon('speaker'), el('span', { className: 'mono', textContent: r.character }))
+        charBtn.dataset.char = r.character
+        return el('tr', { className: r.timesIncorrect > 0 ? 'missed' : '' },
+          el('td', { className: 'char-cell' }, charBtn),
+          el('td', { className: 'mono', textContent: String(r.count) }),
+          el('td', { className: 'mono', textContent: String(r.timesCorrect) }),
+          el('td', { className: 'mono miss-count', textContent: String(r.timesIncorrect) }),
+          el('td', { className: 'mono', textContent: formatMs(r.avgCorrectMs) }),
+          el('td', { className: 'mono', textContent: formatMs(r.avgIncorrectMs) }),
+        )
+      }))
     })
+    for (const btn of $('quiz-tbody').querySelectorAll('.quiz-char-btn')) {
+      const playing = quiz.playingChar === btn.dataset.char
+      btn.classList.toggle('playing', playing)
+      btn.setAttribute('aria-pressed', String(playing))
+    }
   }
 }
 

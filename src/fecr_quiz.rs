@@ -265,6 +265,74 @@ struct SummaryRow {
     times_incorrect: u32,
 }
 
+fn reaction_time_std_dev(times: &[Duration]) -> Duration {
+    if times.len() <= 1 {
+        return Duration::default();
+    }
+    let n = times.len() as f64;
+    let mean_secs = times.iter().map(Duration::as_secs_f64).sum::<f64>() / n;
+    let variance = times
+        .iter()
+        .map(|t| {
+            let diff = t.as_secs_f64() - mean_secs;
+            diff * diff
+        })
+        .sum::<f64>()
+        / n;
+    Duration::from_secs_f64(variance.max(0.0).sqrt())
+}
+
+fn grade_and_speed(
+    correct: usize,
+    total: usize,
+    average_correct_time: Duration,
+    dot_duration: Duration,
+) -> (&'static str, &'static str, &'static str) {
+    let percentage_correct = if total > 0 {
+        (correct as f64 / total as f64) * 100.0
+    } else {
+        0.0
+    };
+    let speed_score = if correct > 0 && average_correct_time <= dot_duration {
+        "Excellent"
+    } else if correct > 0 && average_correct_time <= dot_duration * 2 {
+        "Good"
+    } else {
+        "Needs Improvement"
+    };
+
+    let grade = if total > 0 && correct == total && speed_score == "Excellent" {
+        "A+"
+    } else if percentage_correct >= 90.0 {
+        "A"
+    } else if percentage_correct >= 80.0 {
+        "B"
+    } else if percentage_correct >= 70.0 {
+        "C"
+    } else if percentage_correct >= 60.0 {
+        "D"
+    } else {
+        "F"
+    };
+
+    let message = match grade {
+        "A+" => "Phenomenal! You nailed both speed and accuracy.",
+        "A" if total > 0 && correct == total => {
+            "Excellent work — 100% accuracy! Bring average correct reaction within 1 dot for A+."
+        }
+        "A" if speed_score == "Excellent" => {
+            "Excellent work and sub-dot speed! Hit 100% accuracy for A+."
+        }
+        "A" => "Excellent work! Hit 100% accuracy within 1 dot for A+.",
+        "B" => "Great job! Keep honing your skills.",
+        "C" => "Good effort! Practice to improve both speed and accuracy.",
+        "D" => "Keep at it! You can do better with more focus.",
+        _ => "Don't give up! Consistency and practice will help.",
+    };
+
+    (grade, speed_score, message)
+}
+
 fn print_results(results: &QuizResult, dot_duration: Duration, calibration: bool, baseline: u32) {
     println!("\nTest complete!\n");
     let total = results.prompts.len();
@@ -276,16 +344,18 @@ fn print_results(results: &QuizResult, dot_duration: Duration, calibration: bool
         .count();
     let incorrect = total - correct;
 
-    let total_time: Duration = results
+    let completed_times: Vec<Duration> = results
         .reaction_times
         .iter()
-        .filter_map(|&time| time) // Filter out None values and keep Some(Duration)
-        .sum();
+        .filter_map(|&time| time)
+        .collect();
+    let total_time: Duration = completed_times.iter().copied().sum();
     let average_time = if total > 0 {
         total_time / total as u32
     } else {
         Duration::default()
     };
+    let std_dev_time = reaction_time_std_dev(&completed_times);
 
     let correct_times: Vec<_> = results
         .reaction_times
@@ -357,22 +427,22 @@ fn print_results(results: &QuizResult, dot_duration: Duration, calibration: bool
         .into_iter()
         .map(
             |(character, (count, correct_time, incorrect_time, times_correct, times_incorrect))| {
-                let avg_correct_time = if count > 0 {
-                    correct_time / count
+                let avg_correct_time = if times_correct > 0 {
+                    format!("{}ms", (correct_time / times_correct).as_millis())
                 } else {
-                    Duration::default()
+                    "-".to_string()
                 };
-                let avg_incorrect_time = if count > 0 {
-                    incorrect_time / count
+                let avg_incorrect_time = if times_incorrect > 0 {
+                    format!("{}ms", (incorrect_time / times_incorrect).as_millis())
                 } else {
-                    Duration::default()
+                    "-".to_string()
                 };
 
                 SummaryRow {
                     character,
                     count,
-                    avg_correct_time: format!("{:.0?}ms", avg_correct_time.as_millis()),
-                    avg_incorrect_time: format!("{:.0?}ms", avg_incorrect_time.as_millis()),
+                    avg_correct_time,
+                    avg_incorrect_time,
                     times_correct,
                     times_incorrect,
                 }
@@ -385,12 +455,12 @@ fn print_results(results: &QuizResult, dot_duration: Duration, calibration: bool
             .avg_correct_time
             .replace("ms", "")
             .parse::<f64>()
-            .unwrap_or_default();
+            .unwrap_or(f64::INFINITY);
         let avg_b = b
             .avg_correct_time
             .replace("ms", "")
             .parse::<f64>()
-            .unwrap_or_default();
+            .unwrap_or(f64::INFINITY);
 
         // Sort primarily by times_incorrect, then by avg_correct_time
         (a.times_incorrect, avg_a)
@@ -408,28 +478,14 @@ fn print_results(results: &QuizResult, dot_duration: Duration, calibration: bool
     println!("{}", table);
 
     // Overall results
-    let percentage_correct = (correct as f64 / total as f64) * 100.0;
-    let speed_score = if average_correct_time <= dot_duration {
-        "Excellent"
-    } else if average_correct_time <= dot_duration * 2 {
-        "Good"
-    } else {
-        "Needs Improvement"
-    };
-
-    let grade = match (percentage_correct, speed_score) {
-        (90.0..=100.0, "Excellent") => "A+",
-        (90.0..=100.0, _) => "A",
-        (80.0..=89.9, _) => "B",
-        (70.0..=79.9, _) => "C",
-        (60.0..=69.9, _) => "D",
-        _ => "F",
-    };
+    let (grade, speed_score, message) =
+        grade_and_speed(correct, total, average_correct_time, dot_duration);
 
     println!("\nResults:");
     println!("You got {}/{} correct!", correct, total);
     println!("Number incorrect: {}", incorrect);
     println!("Average reaction time: {:.2?}", average_time);
+    println!("Reaction time std dev: {:.2?}", std_dev_time);
     println!(
         "Average correct reaction time: {:.2?}",
         average_correct_time
@@ -452,15 +508,92 @@ fn print_results(results: &QuizResult, dot_duration: Duration, calibration: bool
 Speed rating: {}",
             grade, speed_score
         );
+        println!("{}", message);
+    }
+}
 
-        match grade {
-            "A+" => println!("Phenomenal! You nailed both speed and accuracy."),
-            "A" => println!("Excellent work! A little faster and you'll be perfect."),
-            "B" => println!("Great job! Keep honing your skills."),
-            "C" => println!("Good effort! Practice to improve both speed and accuracy."),
-            "D" => println!("Keep at it! You can do better with more focus."),
-            "F" => println!("Don't give up! Consistency and practice will help."),
-            _ => (),
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grade_and_speed_requires_perfect_accuracy_and_excellent_speed_for_a_plus() {
+        let dot = Duration::from_millis(60);
+
+        let (grade, speed, msg) = grade_and_speed(26, 26, Duration::from_millis(60), dot);
+        assert_eq!(grade, "A+");
+        assert_eq!(speed, "Excellent");
+        assert!(msg.contains("Phenomenal"));
+
+        // 96% with <= 1 dot speed is A (not A+)
+        let (grade, speed, msg) = grade_and_speed(25, 26, Duration::from_millis(50), dot);
+        assert_eq!(grade, "A");
+        assert_eq!(speed, "Excellent");
+        assert!(msg.contains("Hit 100% accuracy for A+"));
+
+        // 100% with Good speed (<= 2 dots) is A (not A+)
+        let (grade, speed, msg) = grade_and_speed(26, 26, Duration::from_millis(90), dot);
+        assert_eq!(grade, "A");
+        assert_eq!(speed, "Good");
+        assert!(msg.contains("100% accuracy"));
+        assert!(msg.contains("within 1 dot for A+"));
+
+        // 92% with Needs Improvement speed (> 2 dots) is A
+        let (grade, speed, msg) = grade_and_speed(24, 26, Duration::from_millis(130), dot);
+        assert_eq!(grade, "A");
+        assert_eq!(speed, "Needs Improvement");
+        assert!(msg.contains("100% accuracy within 1 dot for A+"));
+
+        // 89.95% must be B (not F due to 89.9 gap)
+        let (grade, speed, _) = grade_and_speed(1799, 2000, Duration::from_millis(40), dot);
+        assert_eq!(grade, "B");
+        assert_eq!(speed, "Excellent");
+
+        // C, D, F bands
+        assert_eq!(
+            grade_and_speed(70, 100, Duration::from_millis(40), dot).0,
+            "C"
+        );
+        assert_eq!(
+            grade_and_speed(60, 100, Duration::from_millis(40), dot).0,
+            "D"
+        );
+        assert_eq!(
+            grade_and_speed(59, 100, Duration::from_millis(40), dot).0,
+            "F"
+        );
+
+        // 0/0 and 0/5 -> F & Needs Improvement
+        let (grade, speed, _) = grade_and_speed(0, 0, Duration::ZERO, dot);
+        assert_eq!(grade, "F");
+        assert_eq!(speed, "Needs Improvement");
+        let (grade, speed, _) = grade_and_speed(0, 5, Duration::ZERO, dot);
+        assert_eq!(grade, "F");
+        assert_eq!(speed, "Needs Improvement");
+    }
+
+    #[test]
+    fn reaction_time_std_dev_computes_population_std_dev() {
+        assert_eq!(reaction_time_std_dev(&[]), Duration::ZERO);
+        assert_eq!(
+            reaction_time_std_dev(&[Duration::from_millis(120)]),
+            Duration::ZERO
+        );
+        assert_eq!(
+            reaction_time_std_dev(&[Duration::from_millis(100), Duration::from_millis(100)]),
+            Duration::ZERO
+        );
+
+        let sd = reaction_time_std_dev(&[Duration::from_millis(100), Duration::from_millis(200)]);
+        assert!((sd.as_secs_f64() - 0.05).abs() < 1e-9);
+
+        // [10, 20, 30, 40]: mean = 25, variance = (225+25+25+225)/4 = 125, sqrt(125) ~= 11.180339887 ms
+        let sd_multi = reaction_time_std_dev(&[
+            Duration::from_millis(10),
+            Duration::from_millis(20),
+            Duration::from_millis(30),
+            Duration::from_millis(40),
+        ]);
+        assert!((sd_multi.as_secs_f64() * 1000.0 - 125.0_f64.sqrt()).abs() < 1e-6);
     }
 }
