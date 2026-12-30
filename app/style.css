@@ -295,10 +295,6 @@ dialog .main { align-self: end; }
 #quiz-stage { min-height: 185px; padding: 22px 16px; border: 1px solid var(--line); border-radius: 16px; background: var(--panel); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; text-align: center; }
 .quiz-prompt { font: 700 64px/1.1 var(--mono); color: var(--copy); min-height: 70px; display: flex; align-items: center; justify-content: center; }
 .quiz-prompt.status { font: 600 22px/1.35 system-ui, Roboto, sans-serif; color: var(--call); }
-.quiz-prompt.listening { color: var(--call); letter-spacing: .15em; }
-.quiz-feedback { font: 600 15px var(--mono); padding: 5px 12px; border-radius: 999px; border: 1px solid var(--line); }
-.quiz-feedback.ok { color: var(--copy); background: var(--chosen); border-color: color-mix(in srgb, var(--copy) 45%, transparent); }
-.quiz-feedback.miss { color: var(--red); background: color-mix(in srgb, var(--red) 14%, var(--back)); border-color: color-mix(in srgb, var(--red) 45%, transparent); }
 
 .quiz-keypad { display: grid; grid-template-columns: repeat(auto-fill, minmax(46px, 1fr)); gap: 8px; }
 .quiz-key { min-width: 44px; min-height: 44px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); font: 600 18px var(--mono); display: grid; place-items: center; touch-action: manipulation; }

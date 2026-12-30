@@ -1145,33 +1145,24 @@ function drawQuiz() {
     $('quiz-bar-fill').style.width = `${total > 0 ? (quiz.trialIndex / total) * 100 : 0}%`
 
     const promptEl = $('quiz-prompt')
-    const showGlyph = (calibration || settings.showText) && quiz.currentPrompt && (phase === 'playing' || phase === 'awaiting')
     if (phase === 'warmup') {
+      promptEl.hidden = false
       promptEl.className = 'quiz-prompt status'
-      say('quiz-prompt', 'Initializing audio (VVV)…')
+      say('quiz-prompt', 'Initializing audio (VVV)')
       say('quiz-stage-hint', 'Listening check before the first trial.')
-    } else if (phase === 'gap') {
-      promptEl.className = 'quiz-prompt listening'
-      say('quiz-prompt', '…')
-      say('quiz-stage-hint', 'Get ready for the next character.')
-    } else if (showGlyph) {
+    } else if (calibration || settings.showText) {
+      const showGlyph = (phase === 'playing' || phase === 'awaiting') && quiz.currentPrompt
+      promptEl.hidden = false
       promptEl.className = 'quiz-prompt'
-      say('quiz-prompt', quiz.currentPrompt)
-      say('quiz-stage-hint', calibration ? 'Press or tap the displayed character as fast as you can.' : 'Type or tap the character you hear.')
+      say('quiz-prompt', showGlyph ? quiz.currentPrompt : '')
+      say('quiz-stage-hint', calibration
+        ? 'Type the displayed character with your physical keyboard as fast as you can for the best reaction time (or tap below).'
+        : 'Type the character you hear with your physical keyboard for the best reaction time (or tap below).')
     } else {
-      promptEl.className = 'quiz-prompt listening'
-      say('quiz-prompt', '• —')
-      say('quiz-stage-hint', 'Listen and press or tap the character you hear.')
-    }
-
-    const fb = quiz.lastFeedback
-    const fbEl = $('quiz-feedback')
-    fbEl.hidden = !fb
-    if (fb) {
-      fbEl.className = `quiz-feedback ${fb.correct ? 'ok' : 'miss'}`
-      say('quiz-feedback', fb.correct
-        ? `✓ ${fb.expected} · ${fb.reactionMs} ms`
-        : `✗ Heard ${fb.expected} (typed ${fb.actual})`)
+      promptEl.hidden = true
+      promptEl.className = 'quiz-prompt'
+      say('quiz-prompt', '')
+      say('quiz-stage-hint', 'Listen, then type with your physical keyboard for the best reaction time (or tap below).')
     }
 
     const keys = [...quiz.charSet]
@@ -1237,16 +1228,59 @@ function drawQuiz() {
   }
 }
 
-let tab = 'receive'
-function setTab(next) {
+function tabFromLocation(loc) {
+  const hash = String(loc?.hash ?? '').replace(/^#/, '').trim().toLowerCase()
+  if (hash === 'quiz' || hash === 'fecr-quiz') return 'quiz'
+  if (hash === 'history') return 'history'
+  const params = new URLSearchParams(loc?.search ?? '')
+  let queryTab = ''
+  for (const [rawKey, rawVal] of params.entries()) {
+    const key = rawKey.toLowerCase()
+    const val = rawVal.trim().toLowerCase()
+    if (key === 'quiz' || key === 'fecr-quiz') {
+      if (val !== '0' && val !== 'false') return 'quiz'
+    }
+    if (key === 'tab') queryTab = val
+  }
+  if (queryTab === 'quiz' || queryTab === 'fecr-quiz') return 'quiz'
+  if (queryTab === 'history') return 'history'
+  return 'receive'
+}
+
+function urlForTab(loc, next) {
+  const pathname = loc?.pathname ?? ''
+  const params = new URLSearchParams(loc?.search ?? '')
+  for (const key of [...params.keys()]) {
+    const lower = key.toLowerCase()
+    if (lower === 'quiz' || lower === 'fecr-quiz' || lower === 'tab') params.delete(key)
+  }
+  const qs = params.toString()
+  const search = qs ? `?${qs}` : ''
+  const hash = next === 'quiz' ? '#quiz' : next === 'history' ? '#history' : ''
+  return `${pathname}${search}${hash}`
+}
+
+let tab = tabFromLocation(globalThis.location)
+function setTab(next, { updateUrl = true } = {}) {
   if (tab === 'quiz' && next !== 'quiz') quiz.stop({ showResults: false })
   if (next !== tab) hideSelectionBar()
   tab = next
+  if (updateUrl && globalThis.location && globalThis.history?.pushState) {
+    const loc = globalThis.location
+    const current = `${loc?.pathname ?? ''}${loc?.search ?? ''}${loc?.hash ?? ''}`
+    const targetUrl = urlForTab(loc, next)
+    if (targetUrl !== current) {
+      try { globalThis.history.pushState(null, '', targetUrl) } catch { /* restricted origin */ }
+    }
+  }
   draw()
 }
 for (const e of document.querySelectorAll('nav button')) e.onclick = () => setTab(e.dataset.tab)
 $('open-quiz').onclick = () => setTab('quiz')
 $('close-quiz').onclick = () => setTab('receive')
+const syncTabFromLocation = () => setTab(tabFromLocation(globalThis.location), { updateUrl: false })
+addEventListener('popstate', syncTabFromLocation)
+addEventListener('hashchange', syncTabFromLocation)
 
 function drawFrame() {
   document.body.dataset.tab = tab
