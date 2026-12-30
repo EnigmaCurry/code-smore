@@ -318,12 +318,12 @@ fn grade_and_speed(
     let message = match grade {
         "A+" => "Phenomenal! You nailed both speed and accuracy.",
         "A" if total > 0 && correct == total => {
-            "Excellent work — 100% accuracy! Bring average correct reaction within 1 dot for A+."
+            "Excellent work — 100% accuracy! Bring average correct reaction within 1 dit for A+."
         }
         "A" if speed_score == "Excellent" => {
-            "Excellent work and sub-dot speed! Hit 100% accuracy for A+."
+            "Excellent work and sub-dit speed! Hit 100% accuracy for A+."
         }
-        "A" => "Excellent work! Hit 100% accuracy within 1 dot for A+.",
+        "A" => "Excellent work! Hit 100% accuracy within 1 dit for A+.",
         "B" => "Great job! Keep honing your skills.",
         "C" => "Good effort! Practice to improve both speed and accuracy.",
         "D" => "Keep at it! You can do better with more focus.",
@@ -525,24 +525,25 @@ mod tests {
         assert_eq!(speed, "Excellent");
         assert!(msg.contains("Phenomenal"));
 
-        // 96% with <= 1 dot speed is A (not A+)
+        // 96% with <= 1 dit speed is A (not A+)
         let (grade, speed, msg) = grade_and_speed(25, 26, Duration::from_millis(50), dot);
         assert_eq!(grade, "A");
         assert_eq!(speed, "Excellent");
+        assert!(msg.contains("sub-dit speed"));
         assert!(msg.contains("Hit 100% accuracy for A+"));
 
-        // 100% with Good speed (<= 2 dots) is A (not A+)
+        // 100% with Good speed (<= 2 dits) is A (not A+)
         let (grade, speed, msg) = grade_and_speed(26, 26, Duration::from_millis(90), dot);
         assert_eq!(grade, "A");
         assert_eq!(speed, "Good");
         assert!(msg.contains("100% accuracy"));
-        assert!(msg.contains("within 1 dot for A+"));
+        assert!(msg.contains("within 1 dit for A+"));
 
-        // 92% with Needs Improvement speed (> 2 dots) is A
+        // 92% with Needs Improvement speed (> 2 dits) is A
         let (grade, speed, msg) = grade_and_speed(24, 26, Duration::from_millis(130), dot);
         assert_eq!(grade, "A");
         assert_eq!(speed, "Needs Improvement");
-        assert!(msg.contains("100% accuracy within 1 dot for A+"));
+        assert!(msg.contains("100% accuracy within 1 dit for A+"));
 
         // 89.95% must be B (not F due to 89.9 gap)
         let (grade, speed, _) = grade_and_speed(1799, 2000, Duration::from_millis(40), dot);

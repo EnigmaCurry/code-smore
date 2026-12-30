@@ -251,9 +251,15 @@ test('CwSender compose playback: play/pause/resume/stop, token highlight, WPM/Fa
   sender.set('wpm', 20)
   assert.equal(sender.settings.farnsworthWpm, 20)
 
-  // Empty text produces friendly error
+  // Empty text produces friendly error (and Morse mode uses dit/dah vernacular)
   assert.equal(await sender.play(), false)
   assert.ok(sender.error)
+  sender.set('morseInput', true)
+  assert.equal(await sender.play(), false)
+  assert.equal(sender.error, 'Enter Morse code using dits (.) and dahs (-).')
+  assert.equal(sender.buildWav(), null)
+  assert.equal(sender.error, 'Enter Morse code using dits (.) and dahs (-).')
+  sender.set('morseInput', false)
 
   // Play "A B" at 20 WPM (A: 0..300 ms, gap: 300..720 ms, B: 720..1260 ms)
   sender.set('text', 'A B')
@@ -818,8 +824,9 @@ test('app.js Send tab integration: #send/?send/?tab=send deep links, showText of
     await import('../site/app.js?send-integration-test')
     flushFrames()
 
-    // 1. Initial #send deep link opens Send tab directly
+    // 1. Initial #send deep link opens Send tab directly and uses dit vernacular
     assert.equal(document.body.dataset.tab, 'send')
+    assert.equal(getEl('send-dot-ms').textContent, '(60 ms dit)')
     assert.equal(getEl('send-show-text').checked, false)
     assert.equal(getEl('send-translation').hidden, true)
     assert.equal(getEl('send-output').textContent, '')

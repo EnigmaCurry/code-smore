@@ -31,6 +31,7 @@ const LINES = {
   minimize: 'M5,18h14',
   send: 'M21,3L10,14M21,3l-7,18l-4,-7l-7,-4z',
   quiz: 'M13,2L4,14h7l-1,8l9,-12h-7z',
+  info: 'M12,3a9,9 0,1 1,-0.01 0zM12,11v5M12,7.5h.01',
   back: 'M15,6l-6,6l6,6',
   settings: 'M12,8.8a3.2,3.2 0,1 1,-0.01 0zM10.3,2.8h3.4l0.6,2.6l1.9,1.1l2.6,-0.8l1.7,3l-2,1.8v2.2l2,1.8l-1.7,3l-2.6,-0.8l-1.9,1.1l-0.6,2.6h-3.4l-0.6,-2.6l-1.9,-1.1l-2.6,0.8l-1.7,-3l2,-1.8v-2.2l-2,-1.8l1.7,-3l2.6,0.8l1.9,-1.1z',
 }
@@ -1072,6 +1073,14 @@ bindQuizNumber('quiz-baseline', 'baselineMs', 0, 2000)
 $('quiz-randomize').onchange = () => quiz.set('randomize', $('quiz-randomize').checked)
 $('quiz-show-text').onchange = () => quiz.set('showText', $('quiz-show-text').checked)
 
+const openQuizInfo = () => {
+  const dlg = $('quiz-info')
+  dlg.showModal()
+  dlg.scrollTop = 0
+}
+$('open-quiz-info').onclick = openQuizInfo
+$('quiz-help').onclick = openQuizInfo
+
 $('quiz-start').onclick = () => {
   document.activeElement?.blur?.()
   quiz.start({ calibration: false })
@@ -1134,7 +1143,9 @@ function drawQuiz() {
   if (document.activeElement !== $('quiz-chars')) $('quiz-chars').value = settings.characters
   say('quiz-char-count', `${settings.characters.length} character${settings.characters.length === 1 ? '' : 's'}`)
   if (document.activeElement !== $('quiz-wpm')) $('quiz-wpm').value = String(settings.wpm)
-  say('quiz-dot-ms', `(${wpmToDotMs(settings.wpm)} ms dot)`)
+  const ditMs = wpmToDotMs(settings.wpm)
+  say('quiz-dot-ms', `(${ditMs} ms dit)`)
+  say('quiz-info-live-dit', `At your current ${settings.wpm} WPM setting, 1 dit is ${ditMs} ms (Excellent ≤ ${ditMs} ms, Good ≤ ${ditMs * 2} ms). At 30 WPM, 1 dit tightens to 40 ms; at 15 WPM, it relaxes to 80 ms.`)
   if (document.activeElement !== $('quiz-tone')) $('quiz-tone').value = String(settings.toneHz)
   if (document.activeElement !== $('quiz-trials')) $('quiz-trials').value = String(settings.trials)
   if (document.activeElement !== $('quiz-baseline')) $('quiz-baseline').value = String(settings.baselineMs)
@@ -1206,21 +1217,24 @@ function drawQuiz() {
         ['Std dev', formatMs(results.stdDevMs)],
         ['Avg correct', results.correct > 0 ? formatMs(results.avgCorrectMs) : '—'],
         ['Avg incorrect', results.incorrect > 0 ? formatMs(results.avgIncorrectMs) : '—'],
-        cal ? ['Dot length', `${results.dotMs} ms`] : ['Baseline', `${results.baselineMs} ms`],
+        cal ? ['Dit length', `${results.dotMs} ms`] : ['Baseline', `${results.baselineMs} ms`],
       ]
       $('quiz-metrics').replaceChildren(...metricItems.map(([k, v]) => el('div', {}, el('dt', { textContent: k }), el('dd', { textContent: v }))))
 
       const scaleEl = $('quiz-scale')
       scaleEl.hidden = cal
       if (!cal) {
-        const dot = results.dotMs
+        const dit = results.dotMs
         const item = (badge, desc, cls = '') => el('span', { className: 'quiz-scale-item' },
           el('strong', { className: cls, textContent: badge }),
           ` ${desc}`,
         )
         scaleEl.replaceChildren(
           el('div', { className: 'quiz-scale-row' },
-            el('span', { className: 'quiz-scale-label', textContent: 'Grading scale' }),
+            el('div', { className: 'quiz-scale-head' },
+              el('span', { className: 'quiz-scale-label', textContent: 'Grading scale' }),
+              el('button', { type: 'button', id: 'quiz-scale-info', className: 'text quiz-info-link', textContent: 'How scoring works', onclick: openQuizInfo }),
+            ),
             el('div', { className: 'quiz-scale-items' },
               item('A+', '100% + Excellent speed', 'grade'),
               item('A', '90–100%', 'grade'),
@@ -1236,9 +1250,9 @@ function drawQuiz() {
               el('em', { className: 'dim', textContent: '(avg correct reaction minus baseline)' }),
             ),
             el('div', { className: 'quiz-scale-items' },
-              item('Excellent', `≤ 1 dot (≤ ${dot} ms)`, 'speed'),
-              item('Good', `≤ 2 dots (≤ ${dot * 2} ms)`, 'speed'),
-              item('Needs Improvement', `> 2 dots (> ${dot * 2} ms)`, 'speed'),
+              item('Excellent', `≤ 1 dit (≤ ${dit} ms)`, 'speed'),
+              item('Good', `≤ 2 dits (≤ ${dit * 2} ms)`, 'speed'),
+              item('Needs Improvement', `> 2 dits (> ${dit * 2} ms)`, 'speed'),
             ),
           ),
         )
@@ -1462,7 +1476,7 @@ function drawSend() {
   $('send-clear').disabled = !settings.text && !sender.liveTokens.length
 
   if (document.activeElement !== $('send-wpm')) $('send-wpm').value = String(settings.wpm)
-  say('send-dot-ms', `(${wpmToDotMs(settings.wpm)} ms dot)`)
+  say('send-dot-ms', `(${wpmToDotMs(settings.wpm)} ms dit)`)
   if (document.activeElement !== $('send-farnsworth')) $('send-farnsworth').value = String(settings.farnsworthWpm)
   $('send-farnsworth').max = String(settings.wpm)
   say('send-spacing-mode', settings.farnsworthWpm < settings.wpm ? '(Farnsworth)' : '(standard)')

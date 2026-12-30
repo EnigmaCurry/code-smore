@@ -215,23 +215,23 @@ test('summarizeResults computes per-character averages, sorting, speed ratings, 
   assert.equal(perfectFast.message, GRADE_MESSAGES['A+'])
   assert.equal(perfectFast.toneHz, 750)
 
-  // 92% (24/26) with <= 1 dot speed gets A (NOT A+)
+  // 92% (24/26) with <= 1 dit speed gets A (NOT A+)
   const almostFast = mk(24, 26, 50)
   assert.equal(almostFast.speedScore, 'Excellent')
   assert.equal(almostFast.grade, 'A')
-  assert.equal(almostFast.message, 'Excellent work and sub-dot speed! Hit 100% accuracy for A+.')
+  assert.equal(almostFast.message, 'Excellent work and sub-dit speed! Hit 100% accuracy for A+.')
 
-  // 100% (26/26) with > 1 dot speed gets A (NOT A+)
+  // 100% (26/26) with > 1 dit speed gets A (NOT A+)
   const perfectGood = mk(26, 26, 90)
   assert.equal(perfectGood.speedScore, 'Good')
   assert.equal(perfectGood.grade, 'A')
-  assert.equal(perfectGood.message, 'Excellent work — 100% accuracy! Bring average correct reaction within 1 dot for A+.')
+  assert.equal(perfectGood.message, 'Excellent work — 100% accuracy! Bring average correct reaction within 1 dit for A+.')
 
-  // 92% (24/26) with > 1 dot speed gets A with combined message
+  // 92% (24/26) with > 1 dit speed gets A with combined message
   const almostGood = mk(24, 26, 120)
   assert.equal(almostGood.speedScore, 'Good')
   assert.equal(almostGood.grade, 'A')
-  assert.equal(almostGood.message, 'Excellent work! Hit 100% accuracy within 1 dot for A+.')
+  assert.equal(almostGood.message, 'Excellent work! Hit 100% accuracy within 1 dit for A+.')
 
   assert.equal(mk(9, 10, 121).speedScore, 'Needs Improvement')
   assert.equal(mk(9, 10, 121).grade, 'A')
@@ -1091,8 +1091,8 @@ test('app.js quiz stage is blind and never displays Morse symbols or per-trial f
   const indexHtml = readFileSync(new URL('../site/index.html', import.meta.url), 'utf8')
   assert.equal(indexHtml.includes('quiz-feedback'), false, 'index.html must not contain #quiz-feedback')
   assert.ok(
-    indexHtml.includes('Type with your physical keyboard to measure the best reaction time'),
-    'index.html .quiz-intro must advise using a physical keyboard for best reaction time',
+    indexHtml.includes('class="quiz-overview"') && indexHtml.includes('physical keyboard'),
+    'index.html .quiz-overview must advise using a physical keyboard for most accurate timing',
   )
 
   class FakeClassList {
@@ -2067,14 +2067,16 @@ test('app.js results screen: no visual Morse column, clickable audio replay, Std
     assert.ok(metricLabels.includes('Std dev'), `expected Std dev in metrics, got ${metricLabels}`)
     assert.equal(metricLabels[metricLabels.indexOf('Avg reaction') + 1], 'Std dev')
 
-    // 2. #quiz-scale displays grading scale and dynamic 12 WPM dot thresholds (100 ms / 200 ms)
+    // 2. #quiz-scale displays grading scale, How scoring works link, and dynamic 12 WPM dit thresholds (100 ms / 200 ms)
     assert.equal(getEl('quiz-scale').hidden, false)
     const scaleText = collectText(getEl('quiz-scale'))
     assert.ok(scaleText.includes('Grading scale'))
+    assert.ok(scaleText.includes('How scoring works'))
     assert.ok(scaleText.includes('A+ 100% + Excellent speed'))
-    assert.ok(scaleText.includes('≤ 100 ms'))
-    assert.ok(scaleText.includes('≤ 200 ms'))
-    assert.ok(scaleText.includes('> 200 ms'))
+    assert.ok(scaleText.includes('≤ 1 dit (≤ 100 ms)'))
+    assert.ok(scaleText.includes('≤ 2 dits (≤ 200 ms)'))
+    assert.ok(scaleText.includes('> 2 dits (> 200 ms)'))
+    assert.doesNotMatch(scaleText, /\bdots?\b/i)
 
     // 3. #quiz-tbody has 6 cells per row, NO Morse strings anywhere in #quiz-results
     const rows = getEl('quiz-tbody').querySelectorAll('tr')
@@ -2146,6 +2148,8 @@ test('app.js results screen: no visual Morse column, clickable audio replay, Std
     assert.equal(getEl('quiz-scale').hidden, true, 'grading scale must be hidden on calibration results')
     const calMetricLabels = getEl('quiz-metrics').querySelectorAll('dt').map((e) => e.textContent)
     assert.ok(calMetricLabels.includes('Std dev'), 'Std dev must appear on calibration results too')
+    assert.ok(calMetricLabels.includes('Dit length'), 'calibration results must label Dit length (not Dot length)')
+    assert.equal(calMetricLabels.includes('Dot length'), false)
   } finally {
     for (const [k, desc] of Object.entries(saved)) {
       if (desc) Object.defineProperty(globalThis, k, desc)
@@ -2370,6 +2374,284 @@ test('app.js character replay obeys Digirig safety gate on results screen', asyn
     await new Promise((r) => setTimeout(r, 10))
     flushFrames()
     assert.equal(btn.classList.contains('playing'), false)
+  } finally {
+    for (const [k, desc] of Object.entries(saved)) {
+      if (desc) Object.defineProperty(globalThis, k, desc)
+      else delete globalThis[k]
+    }
+  }
+})
+
+test('FECR Quiz aural vernacular (dit/dits), main setup 3-step overview, and live #quiz-info explainer dialog', async () => {
+  const indexHtml = readFileSync(new URL('../site/index.html', import.meta.url), 'utf8')
+  const quizSectionMatch = indexHtml.match(/<section id="quiz"[\s\S]*?<\/section>/)
+  const quizInfoMatch = indexHtml.match(/<dialog id="quiz-info"[\s\S]*?<\/dialog>/)
+  assert.ok(quizSectionMatch, 'index.html must contain <section id="quiz">')
+  assert.ok(quizInfoMatch, 'index.html must contain <dialog id="quiz-info">')
+
+  const stripTags = (html) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
+  const quizVisibleText = stripTags(quizSectionMatch[0])
+  const infoVisibleText = stripTags(quizInfoMatch[0])
+
+  // Zero user-visible "dot" / "dots" / "dash" / "dashes" in #quiz or #quiz-info
+  assert.doesNotMatch(quizVisibleText, /\bdots?\b/i, '#quiz visible copy must use dit/dits, never dot/dots')
+  assert.doesNotMatch(quizVisibleText, /\bdash(?:es)?\b/i, '#quiz visible copy must use dah/dahs, never dash/dashes')
+  assert.doesNotMatch(infoVisibleText, /\bdots?\b/i, '#quiz-info visible copy must use dit/dits, never dot/dots')
+  assert.doesNotMatch(infoVisibleText, /\bdash(?:es)?\b/i, '#quiz-info visible copy must use dah/dahs, never dash/dashes')
+  assert.match(quizVisibleText, /\bdit\b/i)
+  assert.match(quizVisibleText, /\bdits\b/i)
+  assert.match(infoVisibleText, /\bdit\b/i)
+  assert.match(infoVisibleText, /\bdits\b/i)
+
+  // Main #quiz-setup contains the 3-step overview, physical keyboard guidance, and info button
+  const setupMatch = quizSectionMatch[0].match(/<div id="quiz-setup">[\s\S]*?<div id="quiz-active"/)
+  assert.ok(setupMatch, '#quiz-setup section not found')
+  const stepsMatch = setupMatch[0].match(/<ol class="quiz-steps">[\s\S]*?<\/ol>/)
+  assert.ok(stepsMatch, '#quiz-setup must include <ol class="quiz-steps">')
+  const liCount = (stepsMatch[0].match(/<li>/g) ?? []).length
+  assert.equal(liCount, 3, 'main #quiz-setup overview must have 3 steps')
+  assert.ok(stepsMatch[0].includes('Calibrate baseline first'))
+  assert.ok(stepsMatch[0].includes('physical keyboard'))
+  assert.ok(stepsMatch[0].includes('Listen &amp; answer blind'))
+  assert.ok(stepsMatch[0].includes('Aim within 1 dit'))
+  assert.ok(setupMatch[0].includes('id="open-quiz-info"'))
+  assert.ok(quizSectionMatch[0].includes('id="quiz-help"'))
+  assert.ok(quizInfoMatch[0].includes('id="quiz-info-live-dit"'))
+  assert.ok(quizInfoMatch[0].includes('data-close'))
+  const closeInfoBtnMatch = quizInfoMatch[0].match(/<button[^>]*id="close-quiz-info"[^>]*>/)
+  assert.ok(closeInfoBtnMatch, '#quiz-info must include top close button #close-quiz-info')
+  assert.ok(closeInfoBtnMatch[0].includes('autofocus'), '#close-quiz-info must have autofocus so showModal() starts at top')
+  assert.ok(closeInfoBtnMatch[0].includes('data-close'), '#close-quiz-info must have data-close')
+
+  // Also verify GRADE_MESSAGES has zero dot/dots
+  for (const msg of Object.values(GRADE_MESSAGES)) {
+    assert.doesNotMatch(msg, /\bdots?\b/i)
+  }
+
+  // Runtime wiring: #open-quiz-info, #quiz-help, and #quiz-scale-info open #quiz-info;
+  // #quiz-info-live-dit and #quiz-dot-ms update dynamically with WPM
+  class FakeClassList {
+    #set = new Set()
+    add(...names) { for (const n of names) this.#set.add(n) }
+    remove(...names) { for (const n of names) this.#set.delete(n) }
+    toggle(name, force) {
+      if (force === undefined) { if (this.#set.has(name)) this.#set.delete(name); else this.#set.add(name) }
+      else if (force) this.#set.add(name)
+      else this.#set.delete(name)
+    }
+    contains(name) { return this.#set.has(name) }
+    set value(v) { this.#set = new Set(String(v).split(/\s+/).filter(Boolean)) }
+  }
+  class FakeElement {
+    constructor(tag = 'div') {
+      this.tagName = tag.toUpperCase()
+      this.childNodes = []
+      this.parentElement = null
+      this.classList = new FakeClassList()
+      this.dataset = {}
+      this.style = { setProperty() {} }
+      this.attributes = new Map()
+      this.hidden = false
+      this.disabled = false
+      this.value = ''
+      this.checked = false
+      this.textContent = ''
+      this.title = ''
+      this.id = ''
+      this.modalOpens = 0
+    }
+    get children() { return this.childNodes.filter((c) => c instanceof FakeElement) }
+    get firstElementChild() { return this.children[0] ?? null }
+    get lastElementChild() { return this.children.at(-1) ?? null }
+    set className(v) { this.classList.value = v }
+    setAttribute(k, v) { this.attributes.set(k, String(v)) }
+    getAttribute(k) { return this.attributes.get(k) ?? null }
+    removeAttribute(k) { this.attributes.delete(k) }
+    toggleAttribute(k, force) { if (force) this.attributes.set(k, ''); else this.attributes.delete(k) }
+    replaceChildren(...nodes) {
+      for (const c of this.childNodes) if (c instanceof FakeElement) c.parentElement = null
+      this.childNodes = []
+      this.append(...nodes)
+    }
+    append(...nodes) {
+      for (const n of nodes) {
+        if (n instanceof FakeElement) { n.remove(); n.parentElement = this }
+        this.childNodes.push(n)
+      }
+    }
+    remove() {
+      if (!this.parentElement) return
+      const i = this.parentElement.childNodes.indexOf(this)
+      if (i >= 0) this.parentElement.childNodes.splice(i, 1)
+      this.parentElement = null
+    }
+    querySelectorAll(sel) {
+      const out = []
+      const walk = (el) => {
+        for (const c of el.children) {
+          if (sel.startsWith('#') ? c.id === sel.slice(1) : sel.startsWith('.') ? c.classList.contains(sel.slice(1)) : c.tagName === sel.toUpperCase()) out.push(c)
+          walk(c)
+        }
+      }
+      walk(this)
+      return out
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] ?? null }
+    closest() { return null }
+    contains() { return false }
+    addEventListener() {}
+    focus() {}
+    blur() {}
+    showModal() { this.modalOpens++ }
+    close() {}
+    getBoundingClientRect() { return { left: 0, top: 0, width: 100, height: 100 } }
+    getContext() {
+      return {
+        createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+        putImageData() {}, setTransform() {}, clearRect() {},
+        measureText: () => ({ width: 8 }), fillRect() {}, strokeText() {}, fillText() {},
+        save() {}, translate() {}, scale() {}, drawImage() {}, restore() {},
+        beginPath() {}, roundRect() {}, fill() {},
+      }
+    }
+  }
+
+  const byId = new Map()
+  const getEl = (id) => {
+    if (!byId.has(id)) { const e = new FakeElement('div'); e.id = id; byId.set(id, e) }
+    return byId.get(id)
+  }
+  const colorPicker = getEl('color-picker')
+  const shades = new FakeElement('div'); shades.className = 'shades'; shades.append(new FakeElement('i'))
+  const hues = new FakeElement('div'); hues.className = 'hues'; hues.append(new FakeElement('i'))
+  colorPicker.append(shades, hues, new FakeElement('input'))
+  getEl('problem').append(new FakeElement('span'))
+  const corner = new FakeElement('div'); corner.className = 'corner'
+  const themeMeta = { content: '' }
+  const listeners = new Map()
+  const frames = []
+  const flushFrames = () => { while (frames.length) frames.shift()() }
+  const idbReq = (result) => { const r = { result }; queueMicrotask(() => r.onsuccess?.()); return r }
+  const fakeDb = { transaction: () => ({ objectStore: () => ({ getAll: () => idbReq([]) }) }) }
+
+  const sources = []
+  const fakeContext = {
+    currentTime: 0,
+    state: 'running',
+    sinkId: '',
+    destination: {},
+    sampleRate: 1000,
+    createGain: () => ({
+      gain: { value: 1, cancelScheduledValues() {}, setValueAtTime(v) { this.value = v }, linearRampToValueAtTime(v) { this.value = v } },
+      connect() { return this },
+    }),
+    createBuffer: (_ch, len) => ({ getChannelData: () => new Float32Array(len) }),
+    createBufferSource: () => {
+      const node = { onended: null, connect() { return this }, start() { sources.push(node) }, stop() {} }
+      return node
+    },
+    resume: async () => {},
+    setSinkId: async () => {},
+  }
+  class FakeAudioContext { constructor() { return fakeContext } }
+
+  const saved = {}
+  const setG = (k, v) => {
+    saved[k] = Object.getOwnPropertyDescriptor(globalThis, k)
+    Object.defineProperty(globalThis, k, { value: v, configurable: true, writable: true })
+  }
+
+  setG('Worker', class { postMessage() {} })
+  setG('localStorage', { getItem: () => null, setItem() {} })
+  setG('navigator', {
+    mediaDevices: {
+      enumerateDevices: async () => [{ kind: 'audiooutput', deviceId: 'default', label: 'Headphones', groupId: 'g1' }],
+      addEventListener() {},
+    },
+  })
+  setG('AudioContext', FakeAudioContext)
+  setG('indexedDB', { open: () => idbReq(fakeDb) })
+  setG('addEventListener', (type, fn) => {
+    if (!listeners.has(type)) listeners.set(type, [])
+    listeners.get(type).push(fn)
+  })
+  setG('getComputedStyle', () => ({ getPropertyValue: (n) => (n === '--base' ? '176' : n === '--mono' ? 'monospace' : '#ffffff') }))
+  setG('matchMedia', () => ({ matches: false }))
+  setG('devicePixelRatio', 1)
+  setG('requestAnimationFrame', (fn) => { frames.push(fn); return frames.length })
+  setG('setInterval', () => 0)
+  setG('document', {
+    documentElement: new FakeElement('html'),
+    body: new FakeElement('body'),
+    visibilityState: 'hidden',
+    activeElement: null,
+    getElementById: getEl,
+    createElement: (tag) => new FakeElement(tag),
+    createElementNS: (_ns, tag) => new FakeElement(tag),
+    addEventListener() {},
+    querySelector: (sel) => (sel === 'meta[name=theme-color]' ? themeMeta : sel === '.corner' ? corner : null),
+    querySelectorAll: () => [],
+  })
+
+  try {
+    await import('../site/app.js?quiz-info-explainer-test')
+    flushFrames()
+
+    // Default 20 WPM -> 60 ms dit
+    assert.equal(getEl('quiz-dot-ms').textContent, '(60 ms dit)')
+    assert.equal(
+      getEl('quiz-info-live-dit').textContent,
+      'At your current 20 WPM setting, 1 dit is 60 ms (Excellent ≤ 60 ms, Good ≤ 120 ms). At 30 WPM, 1 dit tightens to 40 ms; at 15 WPM, it relaxes to 80 ms.',
+    )
+
+    // Changing WPM to 30 dynamically updates #quiz-dot-ms and #quiz-info-live-dit
+    getEl('quiz-wpm').value = '30'
+    getEl('quiz-wpm').onchange()
+    flushFrames()
+    assert.equal(getEl('quiz-dot-ms').textContent, '(40 ms dit)')
+    assert.equal(
+      getEl('quiz-info-live-dit').textContent,
+      'At your current 30 WPM setting, 1 dit is 40 ms (Excellent ≤ 40 ms, Good ≤ 80 ms). At 30 WPM, 1 dit tightens to 40 ms; at 15 WPM, it relaxes to 80 ms.',
+    )
+
+    // #open-quiz-info and #quiz-help open <dialog id="quiz-info"> and reset scrollTop to 0
+    const dialog = getEl('quiz-info')
+    assert.equal(dialog.modalOpens, 0)
+    dialog.scrollTop = 420
+    getEl('open-quiz-info').onclick()
+    assert.equal(dialog.modalOpens, 1)
+    assert.equal(dialog.scrollTop, 0)
+    dialog.scrollTop = 923
+    getEl('quiz-help').onclick()
+    assert.equal(dialog.modalOpens, 2)
+    assert.equal(dialog.scrollTop, 0)
+
+    // Results screen #quiz-scale-info also opens <dialog id="quiz-info">
+    getEl('open-quiz').onclick()
+    getEl('quiz-chars').value = 'E'
+    getEl('quiz-chars').onchange()
+    getEl('quiz-trials').value = '1'
+    getEl('quiz-trials').onchange()
+    flushFrames()
+    getEl('quiz-start').onclick()
+    await new Promise((r) => setTimeout(r, 10))
+    flushFrames()
+    sources.at(-1).onended() // end VVV
+    await new Promise((r) => setTimeout(r, 540))
+    flushFrames()
+    sources.at(-1).onended() // end trial 1
+    await new Promise((r) => setTimeout(r, 10))
+    for (const fn of listeners.get('keydown') ?? []) {
+      fn({ key: 'e', repeat: false, ctrlKey: false, metaKey: false, altKey: false, preventDefault() {} })
+    }
+    flushFrames()
+    assert.equal(getEl('quiz-results').hidden, false)
+    const scaleInfoBtn = getEl('quiz-scale').querySelector('#quiz-scale-info')
+    assert.ok(scaleInfoBtn, '#quiz-scale must include #quiz-scale-info button')
+    dialog.scrollTop = 310
+    scaleInfoBtn.onclick()
+    assert.equal(dialog.modalOpens, 3)
+    assert.equal(dialog.scrollTop, 0)
   } finally {
     for (const [k, desc] of Object.entries(saved)) {
       if (desc) Object.defineProperty(globalThis, k, desc)
