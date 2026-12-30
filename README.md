@@ -278,9 +278,10 @@ FLAC manifests. See [ml/README.md](ml/README.md) to train and export a custom
 Available at [EnigmaCurry.github.io/code-smore/app/](https://EnigmaCurry.github.io/code-smore/app/)
 (details and local build instructions in [web/README.md](web/README.md)):
 
-- **Waterfall**: `300–1200 Hz` at 20 rows/s. Tap a trace (or use arrow keys /
-  Escape) to lock a 321-tap linear-phase FIR bandpass filter onto that pitch,
-  with selectable `80`, `120`, or `200 Hz` width.
+- **Waterfall**: `300–1200 Hz` at 20 rows/s. Click or tap a trace (or the
+  frequency scale) to toggle a 321-tap linear-phase FIR bandpass lock with
+  selectable `80`, `120`, or `200 Hz` width, drag the waterfall or frequency
+  marker to tune the locked pitch continuously, or use the arrow keys and Escape.
 - **Two-lane QSO separation**: stations separated by `> 30 Hz` are placed on
   opposite lanes with pitch tags; callsigns are highlighted in cyan.
 - **Touch-to-replay and history**: keeps the last hour of audio in memory while

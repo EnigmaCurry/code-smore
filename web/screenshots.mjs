@@ -563,8 +563,8 @@ async function main() {
     // Dark theme, Wide waterfall (both 590 Hz + 730 Hz traces), decoded dits/dahs player.
     // -------------------------------------------------------------------------
     await bidi.eval(context, `(() => {
-      if (document.body.dataset.view !== 'wide') {
-        document.querySelector('.view:not(.minimize)').click();
+      for (let i = 0; i < 3 && document.body.dataset.view !== 'wide'; i++) {
+        document.getElementById('waterfall-view').click();
       }
       const dits = document.querySelector('input[data-setting="dits"]');
       if (!dits.checked) {
@@ -582,8 +582,8 @@ async function main() {
     // -------------------------------------------------------------------------
     await bidi.eval(context, `(() => {
       document.querySelector('button[data-mode="light"]').click();
-      if (document.body.dataset.view !== 'tall') {
-        document.querySelector('.view:not(.minimize)').click();
+      for (let i = 0; i < 3 && document.body.dataset.view !== 'tall'; i++) {
+        document.getElementById('waterfall-view').click();
       }
       const dits = document.querySelector('input[data-setting="dits"]');
       if (dits.checked) {
@@ -620,8 +620,8 @@ async function main() {
       window.getSelection()?.removeAllRanges();
       document.dispatchEvent(new Event('selectionchange'));
       document.querySelector('button[data-mode="dark"]').click();
-      if (document.body.dataset.view !== 'wide') {
-        document.querySelector('.view:not(.minimize)').click();
+      for (let i = 0; i < 3 && document.body.dataset.view !== 'wide'; i++) {
+        document.getElementById('waterfall-view').click();
       }
       document.getElementById('open-settings').click();
       const details = document.getElementById('choose-colors');
@@ -654,8 +654,8 @@ async function main() {
       const dialog = document.getElementById('settings');
       dialog.style.scrollbarWidth = '';
       dialog.close();
-      if (document.body.dataset.view !== 'wide') {
-        document.querySelector('.view:not(.minimize)').click();
+      for (let i = 0; i < 3 && document.body.dataset.view !== 'wide'; i++) {
+        document.getElementById('waterfall-view').click();
       }
       const dits = document.querySelector('input[data-setting="dits"]');
       if (dits.checked) {

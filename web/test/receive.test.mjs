@@ -11,7 +11,7 @@ import { joined, RATE, Recording, Resampler, toPcm, wav } from '../site/recordin
 import { Replay } from '../site/replay.js'
 import { adaptTheme, apart, contrast, hex, isTheme, lch, normalizeTheme, random, scheme, USUAL, USUAL_DARK, USUAL_LIGHT } from '../site/theme.js'
 import { add, beganAt, certain, EMPTY, expandTokenSpan, guessGoesOn, isCall, keyed, parseCopy, textOf } from '../site/transcript.js'
-import { column, HEIGHT, KEPT, Waterfall } from '../site/waterfall.js'
+import { column, HEIGHT, KEPT, pitch, Waterfall } from '../site/waterfall.js'
 
 const near = (a, b, by) => assert.ok(Math.abs(a - b) <= by, `${a} is not ${b}`)
 const copy = (tokens, more = {}) => ({
@@ -2228,6 +2228,713 @@ test('Session passes simNoise=false on start and app.js wires #sim-noise next to
     assert.deepEqual(posted.at(-1), { type: 'sim-noise', on: false })
     assert.equal(noiseBtn.getAttribute('aria-pressed'), 'false')
     assert.equal(noiseBtn.classList.contains('muted'), true)
+  } finally {
+    for (const [k, desc] of Object.entries(savedDescriptors)) {
+      if (desc) Object.defineProperty(globalThis, k, desc)
+      else delete globalThis[k]
+    }
+  }
+})
+
+test('wide waterfall and scale pointer gestures: single click toggles lock, locked drag tunes continuously', async () => {
+  const cssText = readFileSync(new URL('../site/style.css', import.meta.url), 'utf8')
+  assert.match(cssText, /#scale\s*\{[^}]*touch-action:\s*pan-y[^}]*user-select:\s*none/)
+  assert.match(cssText, /#waterfall\s*\{[^}]*touch-action:\s*pan-y[^}]*user-select:\s*none/)
+
+  class FakeElement {
+    constructor(tag) {
+      this.tagName = tag.toUpperCase()
+      this.id = ''
+      this.className = ''
+      this.attributes = new Map()
+      this.dataset = {}
+      this.childNodes = []
+      this.parentElement = null
+      this.hidden = false
+      this.disabled = false
+      this.value = ''
+      this.title = ''
+      this.checked = false
+      this.open = false
+      this.selectedIndex = 0
+      this.clientWidth = 0
+      this.clientHeight = 0
+      this.offsetWidth = 176
+      this.width = 0
+      this.height = 0
+      this.scrollHeight = 0
+      this.scrollTop = 0
+      this.focusCount = 0
+      const props = new Map()
+      this.style = {
+        setProperty: (k, v) => props.set(k, String(v)),
+        getPropertyValue: (k) => props.get(k) ?? '',
+      }
+      this.classList = {
+        add: (...names) => {
+          const set = new Set(this.className.split(/\s+/).filter(Boolean))
+          for (const n of names) set.add(n)
+          this.className = [...set].join(' ')
+        },
+        remove: (...names) => {
+          const drop = new Set(names)
+          this.className = this.className.split(/\s+/).filter((n) => n && !drop.has(n)).join(' ')
+        },
+        toggle: (name, force) => {
+          const has = this.classList.contains(name)
+          const want = force === undefined ? !has : Boolean(force)
+          if (want) this.classList.add(name)
+          else this.classList.remove(name)
+          return want
+        },
+        contains: (name) => this.className.split(/\s+/).includes(name),
+      }
+    }
+    get children() { return this.childNodes.filter((n) => n instanceof FakeElement) }
+    get childElementCount() { return this.children.length }
+    get firstElementChild() { return this.children[0] ?? null }
+    get lastElementChild() { return this.children.at(-1) ?? null }
+    get nextElementSibling() {
+      if (!this.parentElement) return null
+      const siblings = this.parentElement.children
+      const i = siblings.indexOf(this)
+      return i >= 0 ? siblings[i + 1] ?? null : null
+    }
+    get textContent() { return this.childNodes.map((n) => typeof n === 'string' ? n : n.textContent).join('') }
+    set textContent(v) {
+      for (const c of this.children) c.parentElement = null
+      this.childNodes = v === '' || v == null ? [] : [String(v)]
+    }
+    setAttribute(k, v) {
+      const s = String(v)
+      this.attributes.set(k, s)
+      if (k === 'id') this.id = s
+      if (k === 'class') this.className = s
+    }
+    getAttribute(k) { return this.attributes.get(k) ?? null }
+    removeAttribute(k) { this.attributes.delete(k) }
+    toggleAttribute(k, force) {
+      const want = force === undefined ? !this.attributes.has(k) : Boolean(force)
+      if (want) this.attributes.set(k, '')
+      else this.attributes.delete(k)
+      return want
+    }
+    append(...nodes) {
+      for (const n of nodes) {
+        if (n instanceof FakeElement) { n.remove(); n.parentElement = this; this.childNodes.push(n) }
+        else if (n != null) this.childNodes.push(String(n))
+      }
+    }
+    replaceChildren(...nodes) {
+      for (const c of this.children) c.parentElement = null
+      this.childNodes = []
+      this.append(...nodes)
+    }
+    insertBefore(node, ref) {
+      if (node instanceof FakeElement) { node.remove(); node.parentElement = this }
+      const idx = ref ? this.childNodes.indexOf(ref) : -1
+      if (idx >= 0) this.childNodes.splice(idx, 0, node)
+      else this.childNodes.push(node)
+      return node
+    }
+    remove() {
+      if (!this.parentElement) return
+      const i = this.parentElement.childNodes.indexOf(this)
+      if (i >= 0) this.parentElement.childNodes.splice(i, 1)
+      this.parentElement = null
+    }
+    replaceWith(node) {
+      if (!this.parentElement) return
+      const parent = this.parentElement
+      const i = parent.childNodes.indexOf(this)
+      if (node instanceof FakeElement) { node.remove(); node.parentElement = parent }
+      if (i >= 0) parent.childNodes.splice(i, 1, node)
+      this.parentElement = null
+    }
+    matches(sel) {
+      if (sel.startsWith('#')) return this.id === sel.slice(1)
+      if (sel.startsWith('.')) return this.classList.contains(sel.slice(1))
+      return this.tagName === sel.toUpperCase()
+    }
+    querySelectorAll(sel) {
+      const out = []
+      const walk = (el) => {
+        for (const c of el.children) {
+          if (c.matches(sel)) out.push(c)
+          walk(c)
+        }
+      }
+      walk(this)
+      return out
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] ?? null }
+    closest(sel) {
+      for (let cur = this; cur; cur = cur.parentElement) if (cur.matches(sel)) return cur
+      return null
+    }
+    contains(node) {
+      for (let cur = node; cur; cur = cur.parentElement) if (cur === this) return true
+      return false
+    }
+    addEventListener() {}
+    focus() { this.focusCount++ }
+    showModal() {}
+    close() {}
+    getBoundingClientRect() { return { left: 100, top: 0, width: 900, height: 150 } }
+    getContext() {
+      return {
+        createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+        putImageData() {}, setTransform() {}, clearRect() {},
+        measureText: () => ({ width: 8 }), fillRect() {}, strokeText() {}, fillText() {},
+        save() {}, translate() {}, scale() {}, drawImage() {}, restore() {},
+        beginPath() {}, roundRect() {}, fill() {},
+      }
+    }
+  }
+
+  const byId = new Map()
+  const getEl = (id) => {
+    if (!byId.has(id)) {
+      const el = new FakeElement('div')
+      el.id = id
+      byId.set(id, el)
+    }
+    return byId.get(id)
+  }
+  const colorPicker = getEl('color-picker')
+  const shades = new FakeElement('div'); shades.className = 'shades'; shades.append(new FakeElement('i'))
+  const hues = new FakeElement('div'); hues.className = 'hues'; hues.append(new FakeElement('i'))
+  colorPicker.append(shades, hues, new FakeElement('input'))
+  getEl('problem').append(new FakeElement('span'))
+  const corner = new FakeElement('div'); corner.className = 'corner'
+  const themeMeta = { content: '' }
+
+  const store = new Map([['settings', JSON.stringify({ view: 'wide', width: 120, source: SIM, simSound: false })]])
+  const storage = { getItem: (k) => store.has(k) ? store.get(k) : null, setItem: (k, v) => store.set(k, String(v)) }
+  const idbReq = (result) => { const r = { result }; queueMicrotask(() => r.onsuccess?.()); return r }
+  const fakeDb = { transaction: () => ({ objectStore: () => ({ getAll: () => idbReq([]) }) }) }
+
+  const posted = []
+  let workerInstance = null
+  const frames = []
+  const flushFrames = () => { while (frames.length) frames.shift()() }
+  const propNames = ['Worker', 'document', 'localStorage', 'navigator', 'AudioContext', 'indexedDB', 'addEventListener', 'getComputedStyle', 'matchMedia', 'devicePixelRatio', 'requestAnimationFrame', 'setInterval']
+  const savedDescriptors = Object.fromEntries(propNames.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]))
+  const setGlobal = (k, value) => Object.defineProperty(globalThis, k, { value, configurable: true, writable: true })
+
+  setGlobal('Worker', class {
+    constructor() { workerInstance = this }
+    postMessage(msg) { posted.push(msg) }
+  })
+  setGlobal('localStorage', storage)
+  setGlobal('navigator', { mediaDevices: undefined })
+  setGlobal('AudioContext', undefined)
+  setGlobal('indexedDB', { open: () => idbReq(fakeDb) })
+  setGlobal('addEventListener', () => {})
+  setGlobal('getComputedStyle', () => ({ getPropertyValue: (name) => name === '--base' ? '176' : name === '--mono' ? 'monospace' : '#ffffff' }))
+  setGlobal('matchMedia', () => ({ matches: false }))
+  setGlobal('devicePixelRatio', 1)
+  setGlobal('requestAnimationFrame', (fn) => { frames.push(fn); return frames.length })
+  setGlobal('setInterval', () => 0)
+  setGlobal('document', {
+    documentElement: new FakeElement('html'),
+    body: new FakeElement('body'),
+    visibilityState: 'hidden',
+    activeElement: null,
+    getElementById: getEl,
+    createElement: (tag) => new FakeElement(tag),
+    createElementNS: (_ns, tag) => new FakeElement(tag),
+    addEventListener() {},
+    querySelector: (sel) => sel === 'meta[name=theme-color]' ? themeMeta : sel === '.corner' ? corner : null,
+    querySelectorAll: () => [],
+  })
+
+  try {
+    await import('../site/app.js?waterfall-lock-drag-test')
+    flushFrames()
+
+    const waterfall = getEl('waterfall')
+    const scale = getEl('scale')
+    const unlock = getEl('unlock')
+    const band = getEl('band')
+    const triangle = scale.querySelector('b')
+    assert.ok(triangle, 'expected pointer triangle <b> inside #scale')
+    assert.equal(waterfall.onclick, undefined, 'waterfall should use pointer handlers instead of onclick')
+
+    // Start SIM and feed waterfall rows with a strong signal peak at ~625 Hz
+    getEl('toggle').onclick()
+    await new Promise((r) => setTimeout(r, 0))
+    const startMsg = posted.find((m) => m.type === 'start')
+    assert.ok(startMsg, 'expected start message')
+
+    const peakCol = column(625)
+    const peakHz = pitch(peakCol)
+    const rows = new Uint8Array(COLUMNS * 20)
+    for (let y = 0; y < 20; y++) rows[y * COLUMNS + peakCol] = 240
+    workerInstance.onmessage({
+      data: {
+        type: 'copy',
+        id: startMsg.id,
+        offset: 0,
+        copy: { tokens: [], guesses: [], marks: [], down: null, end: false, signal: true, level: -10, telemetry: { hz: peakHz } },
+        rows,
+      },
+    })
+    flushFrames()
+
+    // Helper: left=100, width=900 maps 300..1200 Hz cleanly at 1 px/Hz
+    const xOf = (hz) => 100 + (hz - 300)
+    const locks = () => posted.filter((m) => m.type === 'lock')
+    const lastLock = () => locks().at(-1)?.hz
+    const pe = (clientX, more = {}) => ({ button: 0, pointerType: 'mouse', pointerId: 1, clientX, target: waterfall, ...more })
+
+    // 1. Single click on #waterfall when unlocked -> enables lock via seen.nearest(hz)
+    posted.length = 0
+    waterfall.onpointerdown(pe(xOf(610)))
+    waterfall.onpointerup(pe(xOf(610)))
+    flushFrames()
+    assert.equal(lastLock(), peakHz)
+    assert.equal(waterfall.classList.contains('locked'), true)
+    assert.equal(scale.classList.contains('locked'), true)
+    assert.equal(band.hidden, false)
+    assert.equal(unlock.hidden, false)
+    assert.ok(waterfall.focusCount >= 1)
+
+    // 3. Click-and-drag on #waterfall when locked -> continuously updates lock and stays locked on pointerup
+    //    even for a small 15 Hz drag well inside the 120 Hz lock band width (no snapping back to peakHz)
+    posted.length = 0
+    waterfall.onpointerdown(pe(xOf(peakHz)))
+    waterfall.onpointermove(pe(xOf(peakHz + 2))) // below 4 px threshold
+    assert.equal(locks().length, 0)
+    assert.equal(waterfall.classList.contains('dragging'), false)
+    waterfall.onpointermove(pe(xOf(peakHz + 10)))
+    assert.equal(waterfall.classList.contains('dragging'), true)
+    assert.equal(scale.classList.contains('dragging'), true)
+    near(lastLock(), peakHz + 10, 1e-6)
+    waterfall.onpointermove(pe(xOf(peakHz + 15)))
+    near(lastLock(), peakHz + 15, 1e-6)
+    // Ignore unrelated pointerId during drag
+    waterfall.onpointermove(pe(xOf(900), { pointerId: 99 }))
+    near(lastLock(), peakHz + 15, 1e-6)
+    waterfall.onpointerup(pe(xOf(peakHz + 15)))
+    flushFrames()
+    assert.equal(waterfall.classList.contains('dragging'), false)
+    assert.equal(scale.classList.contains('dragging'), false)
+    assert.equal(waterfall.classList.contains('locked'), true)
+    near(lastLock(), peakHz + 15, 1e-6)
+
+    // 4. Click-and-drag on #scale (targeting the amber triangle <b>) when locked -> tunes continuously & clamps
+    posted.length = 0
+    scale.onpointerdown(pe(xOf(peakHz + 15), { target: triangle }))
+    scale.onpointermove(pe(xOf(760), { target: triangle }))
+    assert.equal(scale.classList.contains('dragging'), true)
+    assert.equal(waterfall.classList.contains('dragging'), true)
+    near(lastLock(), 760, 1e-6)
+    // Drag past right and left bounds clamps to [300, 1200]
+    scale.onpointermove(pe(xOf(1400), { target: triangle }))
+    assert.equal(lastLock(), 1200)
+    scale.onpointermove(pe(xOf(100), { target: triangle }))
+    assert.equal(lastLock(), 300)
+    scale.onpointermove(pe(xOf(820), { target: triangle }))
+    near(lastLock(), 820, 1e-6)
+    scale.onpointerup(pe(xOf(820), { target: triangle }))
+    flushFrames()
+    assert.equal(scale.classList.contains('dragging'), false)
+    assert.equal(scale.classList.contains('locked'), true)
+    assert.equal(waterfall.classList.contains('locked'), true)
+    assert.equal(unlock.textContent, '820 Hz  ×')
+    near(lastLock(), 820, 1e-6)
+
+    // 5a. Single click (with < 4 px jitter) on #waterfall when locked -> toggles lock OFF
+    posted.length = 0
+    waterfall.onpointerdown(pe(xOf(820)))
+    waterfall.onpointermove(pe(xOf(823))) // 3 px < DRAG_THRESHOLD_PX (4)
+    waterfall.onpointerup(pe(xOf(823)))
+    flushFrames()
+    assert.equal(lastLock(), null)
+    assert.equal(waterfall.classList.contains('locked'), false)
+    assert.equal(scale.classList.contains('locked'), false)
+    assert.equal(band.hidden, true)
+    assert.equal(unlock.hidden, true)
+
+    // 6. Click-and-drag when unlocked (on #waterfall and #scale) -> does NOT enable lock
+    posted.length = 0
+    waterfall.onpointerdown(pe(xOf(500)))
+    waterfall.onpointermove(pe(xOf(560)))
+    assert.equal(waterfall.classList.contains('dragging'), false)
+    waterfall.onpointerup(pe(xOf(560)))
+    flushFrames()
+    assert.equal(locks().length, 0)
+    assert.equal(waterfall.classList.contains('locked'), false)
+
+    scale.onpointerdown(pe(xOf(500), { target: scale }))
+    scale.onpointermove(pe(xOf(580), { target: scale }))
+    assert.equal(scale.classList.contains('dragging'), false)
+    scale.onpointerup(pe(xOf(580), { target: scale }))
+    flushFrames()
+    assert.equal(locks().length, 0)
+
+    // Non-primary mouse button is ignored
+    waterfall.onpointerdown(pe(xOf(610), { button: 2 }))
+    assert.equal(waterfall.onpointerup, null)
+
+    // 2. Single click on #scale (triangle ruler) when unlocked -> enables lock via seen.nearest(hz)
+    posted.length = 0
+    scale.onpointerdown(pe(xOf(635), { target: triangle }))
+    scale.onpointerup(pe(xOf(635), { target: triangle }))
+    flushFrames()
+    assert.equal(lastLock(), peakHz)
+    assert.equal(scale.classList.contains('locked'), true)
+    assert.equal(waterfall.classList.contains('locked'), true)
+
+    // 5b. Single click on #scale when locked -> toggles lock OFF
+    posted.length = 0
+    scale.onpointerdown(pe(xOf(635), { target: triangle }))
+    scale.onpointerup(pe(xOf(635), { target: triangle }))
+    flushFrames()
+    assert.equal(lastLock(), null)
+    assert.equal(scale.classList.contains('locked'), false)
+
+    // 7a. Clicking #unlock button (even with pointerdown bubbling to #waterfall) unlocks cleanly
+    waterfall.onpointerdown(pe(xOf(610)))
+    waterfall.onpointerup(pe(xOf(610)))
+    flushFrames()
+    assert.equal(lastLock(), peakHz)
+
+    posted.length = 0
+    const unlockChild = new FakeElement('span')
+    unlock.append(unlockChild)
+    waterfall.onpointerdown(pe(xOf(610), { target: unlockChild }))
+    assert.equal(waterfall.onpointerup, null, 'pointerdown on #unlock must not start waterfall gesture')
+    let stopped = false
+    unlock.onclick({ stopPropagation() { stopped = true } })
+    flushFrames()
+    assert.equal(stopped, true)
+    assert.equal(lastLock(), null)
+    assert.equal(waterfall.classList.contains('locked'), false)
+
+    // 7b. pointercancel mid-gesture does NOT toggle lock off and cleans up .dragging
+    waterfall.onpointerdown(pe(xOf(610)))
+    waterfall.onpointerup(pe(xOf(610)))
+    flushFrames()
+    assert.equal(lastLock(), peakHz)
+
+    posted.length = 0
+    waterfall.onpointerdown(pe(xOf(610)))
+    waterfall.onpointercancel(pe(xOf(610)))
+    flushFrames()
+    assert.equal(locks().length, 0)
+    assert.equal(waterfall.classList.contains('locked'), true)
+    assert.equal(waterfall.onpointermove, null)
+
+    // Also pointercancel after drag started cleans up .dragging and preserves dragged lock
+    waterfall.onpointerdown(pe(xOf(610)))
+    waterfall.onpointermove(pe(xOf(700)))
+    assert.equal(waterfall.classList.contains('dragging'), true)
+    waterfall.onpointercancel(pe(xOf(700)))
+    flushFrames()
+    assert.equal(waterfall.classList.contains('dragging'), false)
+    assert.equal(scale.classList.contains('dragging'), false)
+    assert.equal(waterfall.classList.contains('locked'), true)
+    near(lastLock(), 700, 1e-6)
+  } finally {
+    for (const [k, desc] of Object.entries(savedDescriptors)) {
+      if (desc) Object.defineProperty(globalThis, k, desc)
+      else delete globalThis[k]
+    }
+  }
+})
+
+test('tri-state #waterfall-view button stays fixed in #source-row and cycles tall -> wide -> off -> tall', async () => {
+  const html = readFileSync(new URL('../site/index.html', import.meta.url), 'utf8')
+  const sourceRow = html.match(/<div class="row" id="source-row">([\s\S]*?)<\/div>/)?.[1]
+  assert.ok(sourceRow, 'expected #source-row in index.html')
+  const togglePos = sourceRow.indexOf('id="waterfall-view"')
+  const iconPos = sourceRow.indexOf('id="source-icon"')
+  const sourcePos = sourceRow.indexOf('id="source"')
+  assert.ok(togglePos >= 0 && togglePos < iconPos && iconPos < sourcePos, 'expected #waterfall-view first in #source-row before #source-icon and #source')
+  assert.ok(sourceRow.includes('id="waterfall-icon"') && sourceRow.includes('id="waterfall-label"'))
+  assert.equal(html.includes('id="show-waterfall"'), false, '#show-waterfall should be removed')
+  assert.equal(html.includes('class="corner"'), false, '.corner should be removed')
+  const tallBar = html.match(/<aside id="tall"[^>]*>[\s\S]*?<div class="bar">([\s\S]*?)<\/div>/)?.[1]
+  assert.ok(tallBar, 'expected #tall .bar in index.html')
+  assert.ok(tallBar.includes('id="pitch"'), 'expected #pitch in #tall .bar')
+  assert.equal(tallBar.includes('class="view'), false, '#tall .bar should not contain .view buttons')
+
+  class FakeElement {
+    constructor(tag) {
+      this.tagName = tag.toUpperCase()
+      this.id = ''
+      this.className = ''
+      this.attributes = new Map()
+      this.dataset = {}
+      this.childNodes = []
+      this.parentElement = null
+      this.hidden = false
+      this.disabled = false
+      this.value = ''
+      this.title = ''
+      this.checked = false
+      this.open = false
+      this.selectedIndex = 0
+      this.clientWidth = 0
+      this.clientHeight = 0
+      this.offsetWidth = 176
+      this.width = 0
+      this.height = 0
+      this.scrollHeight = 0
+      this.scrollTop = 0
+      const props = new Map()
+      this.style = {
+        setProperty: (k, v) => props.set(k, String(v)),
+        getPropertyValue: (k) => props.get(k) ?? '',
+      }
+      this.classList = {
+        add: (...names) => {
+          const set = new Set(this.className.split(/\s+/).filter(Boolean))
+          for (const n of names) set.add(n)
+          this.className = [...set].join(' ')
+        },
+        remove: (...names) => {
+          const drop = new Set(names)
+          this.className = this.className.split(/\s+/).filter((n) => n && !drop.has(n)).join(' ')
+        },
+        toggle: (name, force) => {
+          const has = this.classList.contains(name)
+          const want = force === undefined ? !has : Boolean(force)
+          if (want) this.classList.add(name)
+          else this.classList.remove(name)
+          return want
+        },
+        contains: (name) => this.className.split(/\s+/).includes(name),
+      }
+    }
+    get children() { return this.childNodes.filter((n) => n instanceof FakeElement) }
+    get childElementCount() { return this.children.length }
+    get firstElementChild() { return this.children[0] ?? null }
+    get lastElementChild() { return this.children.at(-1) ?? null }
+    get nextElementSibling() {
+      if (!this.parentElement) return null
+      const siblings = this.parentElement.children
+      const i = siblings.indexOf(this)
+      return i >= 0 ? siblings[i + 1] ?? null : null
+    }
+    get textContent() { return this.childNodes.map((n) => typeof n === 'string' ? n : n.textContent).join('') }
+    set textContent(v) {
+      for (const c of this.children) c.parentElement = null
+      this.childNodes = v === '' || v == null ? [] : [String(v)]
+    }
+    setAttribute(k, v) {
+      const s = String(v)
+      this.attributes.set(k, s)
+      if (k === 'id') this.id = s
+      if (k === 'class') this.className = s
+    }
+    getAttribute(k) { return this.attributes.get(k) ?? null }
+    removeAttribute(k) { this.attributes.delete(k) }
+    toggleAttribute(k, force) {
+      const want = force === undefined ? !this.attributes.has(k) : Boolean(force)
+      if (want) this.attributes.set(k, '')
+      else this.attributes.delete(k)
+      return want
+    }
+    append(...nodes) {
+      for (const n of nodes) {
+        if (n instanceof FakeElement) { n.remove(); n.parentElement = this; this.childNodes.push(n) }
+        else if (n != null) this.childNodes.push(String(n))
+      }
+    }
+    replaceChildren(...nodes) {
+      for (const c of this.children) c.parentElement = null
+      this.childNodes = []
+      this.append(...nodes)
+    }
+    insertBefore(node, ref) {
+      if (node instanceof FakeElement) { node.remove(); node.parentElement = this }
+      const idx = ref ? this.childNodes.indexOf(ref) : -1
+      if (idx >= 0) this.childNodes.splice(idx, 0, node)
+      else this.childNodes.push(node)
+      return node
+    }
+    remove() {
+      if (!this.parentElement) return
+      const i = this.parentElement.childNodes.indexOf(this)
+      if (i >= 0) this.parentElement.childNodes.splice(i, 1)
+      this.parentElement = null
+    }
+    replaceWith(node) {
+      if (!this.parentElement) return
+      const parent = this.parentElement
+      const i = parent.childNodes.indexOf(this)
+      if (node instanceof FakeElement) { node.remove(); node.parentElement = parent }
+      if (i >= 0) parent.childNodes.splice(i, 1, node)
+      this.parentElement = null
+    }
+    matches(sel) {
+      if (sel.startsWith('#')) return this.id === sel.slice(1)
+      if (sel.startsWith('.')) return this.classList.contains(sel.slice(1))
+      return this.tagName === sel.toUpperCase()
+    }
+    querySelectorAll(sel) {
+      const out = []
+      const walk = (el) => {
+        for (const c of el.children) {
+          if (c.matches(sel)) out.push(c)
+          walk(c)
+        }
+      }
+      walk(this)
+      return out
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] ?? null }
+    closest() { return null }
+    contains() { return false }
+    addEventListener() {}
+    focus() { doc.activeElement = this }
+    showModal() {}
+    close() {}
+    getBoundingClientRect() { return { left: 0, top: 0, width: 100, height: 100 } }
+    getContext() {
+      return {
+        createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+        putImageData() {}, setTransform() {}, clearRect() {},
+        measureText: () => ({ width: 8 }), fillRect() {}, strokeText() {}, fillText() {},
+        save() {}, translate() {}, scale() {}, drawImage() {}, restore() {},
+        beginPath() {}, roundRect() {}, fill() {},
+      }
+    }
+  }
+
+  const byId = new Map()
+  const getEl = (id) => {
+    if (!byId.has(id)) {
+      const el = new FakeElement('div')
+      el.id = id
+      byId.set(id, el)
+    }
+    return byId.get(id)
+  }
+  const colorPicker = getEl('color-picker')
+  const shades = new FakeElement('div'); shades.className = 'shades'; shades.append(new FakeElement('i'))
+  const hues = new FakeElement('div'); hues.className = 'hues'; hues.append(new FakeElement('i'))
+  colorPicker.append(shades, hues, new FakeElement('input'))
+  getEl('problem').append(new FakeElement('span'))
+  const themeMeta = { content: '' }
+
+  const store = new Map()
+  const storage = { getItem: (k) => store.has(k) ? store.get(k) : null, setItem: (k, v) => store.set(k, String(v)) }
+  const idbReq = (result) => { const r = { result }; queueMicrotask(() => r.onsuccess?.()); return r }
+  const fakeDb = { transaction: () => ({ objectStore: () => ({ getAll: () => idbReq([]) }) }) }
+
+  const frames = []
+  const flushFrames = () => { while (frames.length) frames.shift()() }
+  const propNames = ['Worker', 'document', 'localStorage', 'navigator', 'AudioContext', 'indexedDB', 'addEventListener', 'getComputedStyle', 'matchMedia', 'devicePixelRatio', 'requestAnimationFrame', 'setInterval']
+  const savedDescriptors = Object.fromEntries(propNames.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]))
+  const setGlobal = (k, value) => Object.defineProperty(globalThis, k, { value, configurable: true, writable: true })
+
+  const doc = {
+    documentElement: new FakeElement('html'),
+    body: new FakeElement('body'),
+    visibilityState: 'hidden',
+    activeElement: null,
+    getElementById: getEl,
+    createElement: (tag) => new FakeElement(tag),
+    createElementNS: (_ns, tag) => new FakeElement(tag),
+    addEventListener() {},
+    querySelector: (sel) => sel === 'meta[name=theme-color]' ? themeMeta : null,
+    querySelectorAll: () => [],
+  }
+
+  setGlobal('Worker', class { postMessage() {} })
+  setGlobal('localStorage', storage)
+  setGlobal('navigator', { mediaDevices: undefined })
+  setGlobal('AudioContext', undefined)
+  setGlobal('indexedDB', { open: () => idbReq(fakeDb) })
+  setGlobal('addEventListener', () => {})
+  setGlobal('getComputedStyle', () => ({ getPropertyValue: (name) => name === '--base' ? '176' : name === '--mono' ? 'monospace' : '#ffffff' }))
+  setGlobal('matchMedia', () => ({ matches: false }))
+  setGlobal('devicePixelRatio', 1)
+  setGlobal('requestAnimationFrame', (fn) => { frames.push(fn); return frames.length })
+  setGlobal('setInterval', () => 0)
+  setGlobal('document', doc)
+
+  try {
+    await import('../site/app.js?waterfall-view-toggle-test')
+    flushFrames()
+
+    const btn = getEl('waterfall-view')
+    const iconEl = getEl('waterfall-icon')
+    const labelEl = getEl('waterfall-label')
+    const iconPath = () => iconEl.querySelector('path')?.getAttribute('d') ?? ''
+    const saved = () => JSON.parse(store.get('settings'))
+
+    // Default state: tall
+    assert.equal(doc.body.dataset.view, 'tall')
+    assert.equal(btn.hidden, false)
+    assert.equal(btn.classList.contains('off'), false)
+    assert.equal(labelEl.textContent, 'Tall')
+    assert.equal(btn.getAttribute('aria-label'), 'Waterfall: vertical — switch to horizontal')
+    assert.equal(btn.title, 'Waterfall: vertical — switch to horizontal')
+    assert.equal(iconPath(), 'M7.5,3h9v18h-9zM7.5,9h9')
+    assert.equal(getEl('tall').hidden, false)
+    assert.equal(getEl('scale').hidden, true)
+    assert.equal(getEl('waterfall').hidden, true)
+
+    // Focus stays on #waterfall-view across clicks
+    btn.focus()
+    assert.equal(doc.activeElement, btn)
+
+    // Click 1: tall -> wide
+    btn.onclick()
+    flushFrames()
+    assert.equal(doc.body.dataset.view, 'wide')
+    assert.equal(btn.hidden, false)
+    assert.equal(btn.classList.contains('off'), false)
+    assert.equal(labelEl.textContent, 'Wide')
+    assert.equal(btn.getAttribute('aria-label'), 'Waterfall: horizontal — hide waterfall')
+    assert.equal(btn.title, 'Waterfall: horizontal — hide waterfall')
+    assert.equal(iconPath(), 'M3,7.5h18v9H3zM9,7.5v9')
+    assert.equal(getEl('tall').hidden, true)
+    assert.equal(getEl('scale').hidden, false)
+    assert.equal(getEl('waterfall').hidden, false)
+    assert.equal(saved().view, 'wide')
+    assert.equal(saved().minimized, false)
+    assert.equal(doc.activeElement, btn)
+
+    // Click 2: wide -> off
+    btn.onclick()
+    flushFrames()
+    assert.equal(doc.body.dataset.view, 'off')
+    assert.equal(btn.hidden, false)
+    assert.equal(btn.classList.contains('off'), true)
+    assert.equal(labelEl.textContent, 'Off')
+    assert.equal(btn.getAttribute('aria-label'), 'Waterfall: hidden — show vertical waterfall')
+    assert.equal(btn.title, 'Waterfall: hidden — show vertical waterfall')
+    assert.equal(iconPath(), 'M5,18h14')
+    assert.equal(getEl('tall').hidden, true)
+    assert.equal(getEl('scale').hidden, true)
+    assert.equal(getEl('waterfall').hidden, true)
+    assert.equal(saved().minimized, true)
+    assert.equal(doc.activeElement, btn)
+
+    // Click 3: off -> tall
+    btn.onclick()
+    flushFrames()
+    assert.equal(doc.body.dataset.view, 'tall')
+    assert.equal(btn.hidden, false)
+    assert.equal(btn.classList.contains('off'), false)
+    assert.equal(labelEl.textContent, 'Tall')
+    assert.equal(btn.getAttribute('aria-label'), 'Waterfall: vertical — switch to horizontal')
+    assert.equal(btn.title, 'Waterfall: vertical — switch to horizontal')
+    assert.equal(iconPath(), 'M7.5,3h9v18h-9zM7.5,9h9')
+    assert.equal(getEl('tall').hidden, false)
+    assert.equal(getEl('scale').hidden, true)
+    assert.equal(getEl('waterfall').hidden, true)
+    assert.equal(saved().view, 'tall')
+    assert.equal(saved().minimized, false)
+    assert.equal(doc.activeElement, btn)
+    await new Promise((r) => setTimeout(r, 0))
+    flushFrames()
   } finally {
     for (const [k, desc] of Object.entries(savedDescriptors)) {
       if (desc) Object.defineProperty(globalThis, k, desc)

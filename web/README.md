@@ -17,12 +17,14 @@ allowed to send anything anywhere. Once opened, it also works without a network.
 
 It does what the [Android app](../android/README.md) does:
 
-- **Waterfall**: 300 to 1200 Hz. In the wide one, tap a signal to lock the
-  decoder on to it, tap it again to let go; or use the arrow keys and Escape.
+- **Waterfall**: 300 to 1200 Hz. In the wide one, tap or click a signal (or the
+  frequency scale) to lock the decoder on to it, drag the waterfall or frequency
+  marker to tune the locked pitch, and tap or click again to let go; or use the
+  arrow keys and Escape.
 - **Letters on the waterfall**: each character is written beside its signal, with a line
   along its keying. The waterfall is darker behind them. A setting hides them, and it is as bright as it can be.
-- **Tall or wide**: at first the waterfall is a tall one beside the copy, with only the signal that is copied and more of
-  its past. One button in its corner changes it for the wide one and back, the other minimizes it; a button beside the sound source brings it back. The tall one has each
+- **Tall, wide, or off**: at first the waterfall is a tall one beside the copy, with only the signal that is copied and more of
+  its past. One button on the left of the source bar cycles it between tall, wide, and off without moving. The tall one has each
   dit and dah as long as it was keyed: gray when just heard, and in color when it is of a letter. Those that stay gray
   were not copied. Tap a letter to hear its word. Drag its side to zoom in, up to twice as wide and as fast;
   double-click there for the usual size.

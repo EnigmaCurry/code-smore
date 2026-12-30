@@ -232,12 +232,69 @@ for (let hz = LOW; hz <= HIGH; hz += 100) {
 }
 $('scale').append(pointer)
 
-$('waterfall').onclick = (e) => {
-  const box = $('waterfall').getBoundingClientRect()
-  const at = LOW + (e.clientX - box.left) / box.width * (HIGH - LOW)
-  const off = session.lock != null && Math.abs(session.lock - at) < Math.max(session.settings.width / 2, 40)
-  session.setLock(off ? null : seen.nearest(at))
+const DRAG_THRESHOLD_PX = 4
+const hzAt = (surface, clientX) => {
+  const box = surface.getBoundingClientRect()
+  if (!(box.width > 0)) return 600
+  return Math.max(LOW, Math.min(HIGH, LOW + (clientX - box.left) / box.width * (HIGH - LOW)))
 }
+
+function bindWaterfallLock(surface) {
+  let active = false
+  surface.onpointerdown = (e) => {
+    if (active || e.button) return
+    if (e.target === $('unlock') || e.target?.closest?.('#unlock')) return
+    active = true
+    const pointerId = e.pointerId
+    const startX = e.clientX
+    const wasLocked = session.lock != null
+    let dragged = false
+    let cancelled = false
+
+    const finish = () => {
+      if (!active) return
+      active = false
+      surface.onpointermove = surface.onpointerup = surface.onpointercancel = surface.onlostpointercapture = null
+      $('waterfall').classList.remove('dragging')
+      $('scale').classList.remove('dragging')
+      if (surface.hasPointerCapture?.(pointerId)) {
+        try { surface.releasePointerCapture?.(pointerId) } catch { /* already released */ }
+      }
+    }
+
+    try { surface.setPointerCapture?.(pointerId) } catch { /* synthetic or ended */ }
+    surface.onpointermove = (p) => {
+      if (p.pointerId !== pointerId) return
+      if (!dragged && Math.abs(p.clientX - startX) >= DRAG_THRESHOLD_PX) {
+        dragged = true
+        if (wasLocked) {
+          $('waterfall').classList.add('dragging')
+          $('scale').classList.add('dragging')
+        }
+      }
+      if (dragged && wasLocked) session.setLock(hzAt(surface, p.clientX))
+    }
+    surface.onpointerup = (p) => {
+      if (p.pointerId !== pointerId) return
+      finish()
+      if (!cancelled && !dragged) {
+        session.setLock(wasLocked ? null : seen.nearest(hzAt(surface, p.clientX)))
+      }
+      if (!cancelled) $('waterfall').focus?.({ preventScroll: true })
+    }
+    surface.onpointercancel = (p) => {
+      if (p.pointerId !== pointerId) return
+      cancelled = true
+      finish()
+    }
+    surface.onlostpointercapture = (p) => {
+      if (p.pointerId !== pointerId) return
+      finish()
+    }
+  }
+}
+bindWaterfallLock($('waterfall'))
+bindWaterfallLock($('scale'))
 $('unlock').onclick = (e) => { e.stopPropagation(); session.setLock(null) }
 $('waterfall').onkeydown = (e) => {
   const step = { ArrowLeft: -10, ArrowRight: 10 }[e.key]
@@ -247,33 +304,42 @@ $('waterfall').onkeydown = (e) => {
   e.preventDefault()
 }
 
-const OTHER = { wide: ['tall', 'Show the waterfall tall, with only the signal that is copied'], tall: ['wide', 'Show the waterfall wide, to choose a signal'] }
-const turns = document.querySelectorAll('.view:not(.minimize)')
-for (const e of turns) e.onclick = () => session.set('view', OTHER[session.settings.view][0])
-for (const e of document.querySelectorAll('.minimize')) e.onclick = () => {
-  session.set('minimized', true)
-  drawView()
-  if (!$('show-waterfall').closest('[hidden]')) $('show-waterfall').focus()
+const VIEWS = {
+  tall: { icon: 'tall', text: 'Tall', label: 'Waterfall: vertical — switch to horizontal' },
+  wide: { icon: 'wide', text: 'Wide', label: 'Waterfall: horizontal — hide waterfall' },
+  off: { icon: 'minimize', text: 'Off', label: 'Waterfall: hidden — show vertical waterfall' },
 }
-$('show-waterfall').onclick = () => {
-  session.set('minimized', false)
+$('waterfall-view').onclick = () => {
+  const { settings } = session
+  const cur = settings.minimized ? 'off' : settings.view === 'wide' ? 'wide' : 'tall'
+  if (cur === 'tall') {
+    session.set('minimized', false)
+    session.set('view', 'wide')
+  } else if (cur === 'wide') {
+    session.set('minimized', true)
+  } else {
+    session.set('view', 'tall')
+    session.set('minimized', false)
+  }
   drawView()
-  const target = document.querySelector(session.settings.view === 'tall' ? '#tall .minimize' : '.corner .minimize')
-  if (target && !target.closest('[hidden]')) target.focus()
 }
 
 function drawView() {
   const { settings } = session
-  if (!OTHER[settings.view]) settings.view = 'tall'
+  if (settings.view !== 'wide' && settings.view !== 'tall') settings.view = 'tall'
   const view = settings.minimized ? 'off' : settings.view
-  $('scale').hidden = $('waterfall').hidden = document.querySelector('.corner').hidden = view !== 'wide'
+  const meta = VIEWS[view]
+  $('scale').hidden = $('waterfall').hidden = view !== 'wide'
   $('tall').hidden = view !== 'tall'
   document.body.dataset.view = view
   document.body.classList.toggle('rising', settings.rising)
-  $('show-waterfall').hidden = view !== 'off'
-  setIcon($('waterfall-icon'), settings.view)
-  const [other, label] = OTHER[settings.view]
-  for (const e of turns) { setIcon(e, other); e.title = label; e.setAttribute('aria-label', label) }
+  const btn = $('waterfall-view')
+  btn.hidden = false
+  btn.classList.toggle('off', view === 'off')
+  btn.setAttribute('aria-label', meta.label)
+  btn.title = meta.label
+  setIcon($('waterfall-icon'), meta.icon)
+  say('waterfall-label', meta.text)
   if (view === 'wide') drawWaterfall()
   if (view === 'tall') drawTall()
 }
@@ -287,6 +353,8 @@ function drawWaterfall() {
   const hz = lock ?? (session.isReplayed ? seen.marks.findLast((m) => m.from <= seen.rows && m.to > seen.rows - 1 / ROW)?.hz : session.signal ? session.telemetry.hz : null)
   pointer.hidden = hz == null
   if (hz != null) pointer.style.left = place(hz)
+  $('scale').classList.toggle('locked', lock != null)
+  $('waterfall').classList.toggle('locked', lock != null)
   $('hint').hidden = lock != null || !session.live
   $('band').hidden = $('unlock').hidden = lock == null
   $('waterfall').setAttribute('aria-valuenow', Math.round(hz ?? 600))
