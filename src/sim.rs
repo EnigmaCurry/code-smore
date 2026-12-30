@@ -41,7 +41,8 @@ pub enum SimPreset {
     /// +20..+26 dB SNR, gentle QSB (default).
     #[default]
     Quiet = 0,
-    /// Three well-spaced simultaneous QSOs across 430–1030 Hz, 14–26 WPM.
+    /// Two persistent long ragchew QSOs (four stations across lower 440–560 Hz
+    /// and upper 840–960 Hz subbands) on steady pinned frequencies, 14–24 WPM.
     Normal = 1,
     /// Four active QSOs across 400–1080 Hz mixing ragchew, POTA, and contest.
     Busy = 2,
@@ -408,6 +409,111 @@ const POTA_PARKS: &[&str] = &[
 
 const GREETINGS: &[&str] = &["GM", "GA", "GE", "GD"];
 
+const WX_CONDS: &[&str] = &[
+    "SUNNY",
+    "CLEAR",
+    "CLOUDY",
+    "OVERCAST",
+    "BREEZY",
+    "WINDY",
+    "RAIN",
+    "LIGHT RAIN",
+    "COOL",
+    "MILD",
+    "WARM",
+    "FAIR",
+];
+
+const US_TEMPS: &[&str] = &[
+    "38F", "44F", "51F", "58F", "64F", "68F", "72F", "76F", "81F",
+];
+
+const METRIC_TEMPS: &[&str] = &[
+    "4C", "8C", "12C", "16C", "19C", "22C", "25C",
+];
+
+const US_ANT_HEIGHTS: &[&str] = &["25FT", "30FT", "35FT", "40FT", "45FT", "50FT", "60FT"];
+
+const METRIC_ANT_HEIGHTS: &[&str] = &["8M", "10M", "12M", "15M", "18M"];
+
+const PADDLE_KEYS: &[&str] = &[
+    "BENCHER PADDLE",
+    "BEGALI PADDLE",
+    "IAMBIC PADDLE",
+    "KENT PADDLE",
+    "N3ZN PADDLE",
+];
+
+const BUG_KEYS: &[&str] = &[
+    "VIBROPLEX BUG",
+    "SPEEDX BUG",
+    "ORIG BUG",
+    "BLUE RACER BUG",
+];
+
+const STRAIGHT_KEYS: &[&str] = &[
+    "J38 KEY",
+    "NYE VIKING KEY",
+    "KENT STRAIGHT KEY",
+    "HOMEBREW KEY",
+    "ARMY KEY",
+];
+
+const SIDESWIPER_KEYS: &[&str] = &[
+    "COOTIE KEY",
+    "SIDESWIPER",
+    "HOMEBREW COOTIE",
+    "DUAL LEVER COOTIE",
+];
+
+const BAND_CONDS: &[&str] = &[
+    "BAND VY QUIET",
+    "FB CONDX HR",
+    "LIGHT QSB HR",
+    "GOOD PROP TDA",
+    "LOW NOISE HR",
+    "BAND WIDE OPEN",
+    "SIGS STRONG TDA",
+    "ZERO QRM HR",
+];
+
+const RX_NOTES: &[&str] = &[
+    "CPY U 100 PCT",
+    "ARMCHAIR CPY",
+    "LOUD ES CLEAR",
+    "CLEAN SIG HR",
+    "SOLID CPY HR",
+    "FB SIG IN CANS",
+    "EASY CPY HR",
+    "PRINTING SOLID",
+];
+
+const HOBBY_NOTES: &[&str] = &[
+    "BUILT QRP TX LAST WINTER",
+    "ENJOY POTA ON WEEKENDS",
+    "LOVE HOMEBREW CW RIGS",
+    "WORKING ON WAS CW",
+    "PRACTICING HEAD CPY",
+    "TESTING NEW WIRE ANT",
+    "RETIRED EE TINKERING",
+    "COFFEE ES CW IS BEST",
+    "COLLECTING VINTAGE KEYS",
+    "RUNNING OFF SOLAR BATT",
+    "SHACK IN BACKYARD",
+    "PLANNING FIELD DAY",
+];
+
+const CLOSING_NOTES: &[&str] = &[
+    "TIME FOR MORE COFFEE",
+    "NEED TO WALK THE DOG",
+    "DINNER BELL RINGING",
+    "GOTTA QRT FOR CHORES",
+    "NICE WX FOR A WALK",
+    "BACK TO THE BENCH SOON",
+    "MUST QRT SHORTLY",
+    "TIME TO FEED THE CAT",
+];
+
 // --------------------------------------------------------------------------- //
 // Operator fist personalities & streaming keyer
 // --------------------------------------------------------------------------- //
@@ -530,7 +636,7 @@ struct Keyer {
 impl Keyer {
     fn new() -> Self {
         Self {
-            text: String::with_capacity(128),
+            text: String::with_capacity(160),
             text_pos: 0,
             current_code: "",
             elem_pos: 0,
@@ -747,11 +853,64 @@ enum QsoStage {
     ExchangeA,
     PauseBeforeExchangeB,
     ExchangeB,
+    PauseBeforeChat,
+    Chat,
     PauseBeforeSignOffA,
     SignOffA,
     PauseBeforeSignOffB,
     SignOffB,
     Cooldown,
+}
+
+#[derive(Copy, Clone, Debug)]
+struct RagchewMeta {
+    wx: &'static str,
+    temp: &'static str,
+    ant_height: &'static str,
+    key: &'static str,
+    years: u8,
+    band_cond: &'static str,
+    rx_note: &'static str,
+    hobby_note: &'static str,
+    closing_note: &'static str,
+}
+
+impl RagchewMeta {
+    const DEFAULT: Self = Self {
+        wx: "CLEAR",
+        temp: "68F",
+        ant_height: "35FT",
+        key: "IAMBIC PADDLE",
+        years: 15,
+        band_cond: "FB CONDX HR",
+        rx_note: "SOLID CPY HR",
+        hobby_note: "LOVE HOMEBREW CW RIGS",
+        closing_note: "TIME FOR MORE COFFEE",
+    };
+
+    fn random(rng: &mut Rng, region: Region, fist: Fist) -> Self {
+        let (temp, ant_height) = match region {
+            Region::Us => (*rng.pick(US_TEMPS), *rng.pick(US_ANT_HEIGHTS)),
+            Region::Ca | Region::Dx => (*rng.pick(METRIC_TEMPS), *rng.pick(METRIC_ANT_HEIGHTS)),
+        };
+        let key = match fist {
+            Fist::Paddle => *rng.pick(PADDLE_KEYS),
+            Fist::Bug => *rng.pick(BUG_KEYS),
+            Fist::Straight => *rng.pick(STRAIGHT_KEYS),
+            Fist::Sideswiper => *rng.pick(SIDESWIPER_KEYS),
+        };
+        Self {
+            wx: rng.pick(WX_CONDS),
+            temp,
+            ant_height,
+            key,
+            years: (rng.range_usize(42) + 3) as u8,
+            band_cond: rng.pick(BAND_CONDS),
+            rx_note: rng.pick(RX_NOTES),
+            hobby_note: rng.pick(HOBBY_NOTES),
+            closing_note: rng.pick(CLOSING_NOTES),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -763,6 +922,7 @@ struct Station {
     ant: &'static str,
     pwr: &'static str,
     rst: &'static str,
+    ragchew: RagchewMeta,
     wpm: f32,
     fist: Fist,
     base_hz: f32,
@@ -818,6 +978,8 @@ struct QsoSlot {
     park: &'static str,
     serial: u16,
     cq_retries: u8,
+    chat_turn: u8,
+    chat_turns: u8,
     op_a: Station,
     op_b: Station,
     /// `false` = Op A transmitting, `true` = Op B transmitting.
@@ -910,6 +1072,129 @@ impl QsoSlot {
                     );
                 }
             },
+            QsoStage::Chat => {
+                let template_idx = if self.chat_turn + 2 == self.chat_turns {
+                    14
+                } else if self.chat_turn + 1 == self.chat_turns {
+                    15
+                } else {
+                    self.chat_turn % 14
+                };
+                match template_idx {
+                    0 => {
+                        let _ = write!(
+                            self.keyer.text,
+                            "R {} DE {} FB {} <BT> RIG {} {} ANT {} UP {} <BK>",
+                            b.call, a.call, b.name, a.rig, a.pwr, a.ant, a.ragchew.ant_height
+                        );
+                    }
+                    1 => {
+                        let _ = write!(
+                            self.keyer.text,
+                            "R {} DE {} {} <BT> WX {} {} HW WX? <BK>",
+                            a.call, b.call, b.ragchew.rx_note, b.ragchew.wx, b.ragchew.temp
+                        );
+                    }
+                    2 => {
+                        let _ = write!(
+                            self.keyer.text,
+                            "R {} DE {} WX HR {} {} <BT> {} <KN>",
+                            b.call, a.call, a.ragchew.wx, a.ragchew.temp, a.ragchew.band_cond
+                        );
+                    }
+                    3 => {
+                        let _ = write!(
+                            self.keyer.text,
+                            "R {} DE {} {} <BT> KEY HR {} HW U? <BK>",
+                            a.call, b.call, b.ragchew.band_cond, b.ragchew.key
+                        );
+                    }
+                    4 => {
+                        let _ = write!(
+                            self.keyer.text,
+                            "R {} DE {} FB FIST <BT> USING {} <BT> HAM {} YRS <BK>",
+                            b.call, a.call, a.ragchew.key, a.ragchew.years
+                        );
+                    }
+                    5 => {
+                        let _ = write!(
+                            self.keyer.text,
+                            "R {} DE {} VY FB {} <BT> HAM {} YRS <BT> {} <KN>",
+                            a.call, b.call, a.name, b.ragchew.years, b.ragchew.hobby_note
+                        );
+                    }
+                    6 => {
+                        let _ = write!(
+                            self.keyer.text,
+                            "R {} DE {} FB {} <BT> {} <BT> LOVE CW <BK>",
+                            b.call, a.call, b.name, a.ragchew.hobby_note
+                        );
+                    }
+                    7 => {
+                        let _ = write!(
+                            self.keyer.text,
+                            "R {} DE {} {} FM {} FB TDA <BT> {} <BK>",
+                            a.call, b.call, b.pwr, b.qth, b.ragchew.rx_note
+                        );
+                    }
+                    8 => {
+                        let _ = write!(
+                            self.keyer.text,
+                            "R {} DE {} GOOD PATH {} TO {} <BT> {} <KN>",
+                            b.call, a.call, b.qth, a.qth, a.ragchew.rx_note
+                        );
+                    }
+                    9 => {
+                        let _ = write!(
+                            self.keyer.text,
+                            "R {} DE {} {} UP {} WRKG FB <BT> U ON 40M MUCH? <BK>",
+                            a.call, b.call, b.ant, b.ragchew.ant_height
+                        );
+                    }
+                    10 => {
+                        let _ = write!(
+                            self.keyer.text,
+                            "R {} DE {} YES 40M ES 20M CW HR <BT> {} FB ON BOTH <BK>",
+                            b.call, a.call, a.ant
+                        );
+                    }
+                    11 => {
+                        let _ = write!(
+                            self.keyer.text,
+                            "R {} DE {} SOLID CPY {} <BT> QSL LOTW <BT> FB CHAT <KN>",
+                            a.call, b.call, a.name
+                        );
+                    }
+                    12 => {
+                        let _ = write!(
+                            self.keyer.text,
+                            "R {} DE {} TNX LOTW <BT> {} AT {} <BT> {} HR <BK>",
+                            b.call, a.call, a.rig, a.pwr, a.ragchew.wx
+                        );
+                    }
+                    13 => {
+                        let _ = write!(
+                            self.keyer.text,
+                            "R {} DE {} FB {} <BT> NICE SIGNAL INTO {} <BK>",
+                            a.call, b.call, a.name, b.qth
+                        );
+                    }
+                    14 => {
+                        let _ = write!(
+                            self.keyer.text,
+                            "R {} DE {} {} <BT> GREAT CHAT {} <KN>",
+                            b.call, a.call, a.ragchew.closing_note, b.name
+                        );
+                    }
+                    _ => {
+                        let _ = write!(
+                            self.keyer.text,
+                            "R {} DE {} {} <BT> TNX RAGCHEW HPE CUAGN <BK>",
+                            a.call, b.call, b.ragchew.closing_note
+                        );
+                    }
+                }
+            }
             QsoStage::SignOffA => match self.style {
                 QsoStyle::Ragchew => {
                     let _ = write!(self.keyer.text, "{} DE {} TNX QSO 73 <SK>", b.call, a.call);
@@ -941,12 +1226,23 @@ impl QsoSlot {
                 let fist = self.op_b.fist;
                 self.keyer.start_message(rate, wpm, fist, rng);
             }
+            QsoStage::Chat => {
+                self.active_b = (self.chat_turn & 1) == 1;
+                self.format_stage_text();
+                let (wpm, fist) = if self.active_b {
+                    (self.op_b.wpm, self.op_b.fist)
+                } else {
+                    (self.op_a.wpm, self.op_a.fist)
+                };
+                self.keyer.start_message(rate, wpm, fist, rng);
+            }
             QsoStage::PauseBeforeAnswer => {
                 let sec = rng.range_f32(0.8, 1.6);
                 self.keyer.start_pause((sec * rate).round() as usize);
             }
             QsoStage::PauseBeforeExchangeA
             | QsoStage::PauseBeforeExchangeB
+            | QsoStage::PauseBeforeChat
             | QsoStage::PauseBeforeSignOffA => {
                 let sec = rng.range_f32(0.7, 1.4);
                 self.keyer.start_pause((sec * rate).round() as usize);
@@ -965,55 +1261,106 @@ impl QsoSlot {
 }
 
 // --------------------------------------------------------------------------- //
-// Warm passband-shaped receiver noise & soft QRN
+// Elliptic DSP CW IF bandpass receiver noise & soft QRN
 // --------------------------------------------------------------------------- //
 
-#[derive(Clone, Debug)]
-struct Biquad {
-    b0: f32,
-    b1: f32,
-    b2: f32,
-    a1: f32,
-    a2: f32,
-    z1: f32,
-    z2: f32,
-}
+/// Normalized analog LP elliptic prototype (`order = 6`, `rp = 0.25 dB`,
+/// `rs = 68.0 dB`): unique upper-half-plane complex poles `(re, im)`.
+const PROTO_POLES: [(f64, f64); 3] = [
+    (-0.3848514547052489, 0.3184824748636947),
+    (-0.2347904408949975, 0.8039877084152295),
+    (-0.0722252116955753, 1.023374078772593),
+];
 
-impl Biquad {
-    fn highpass(rate: f32, cutoff_hz: f32, q: f32) -> Self {
-        let w0 = TAU * (cutoff_hz / rate);
-        let (sin_w0, cos_w0) = w0.sin_cos();
-        let alpha = sin_w0 / (2.0 * q);
-        let a0 = 1.0 + alpha;
-        Self {
-            b0: ((1.0 + cos_w0) * 0.5) / a0,
-            b1: -(1.0 + cos_w0) / a0,
-            b2: ((1.0 + cos_w0) * 0.5) / a0,
-            a1: (-2.0 * cos_w0) / a0,
-            a2: (1.0 - alpha) / a0,
-            z1: 0.0,
-            z2: 0.0,
-        }
-    }
+/// Unique positive imaginary transmission zeros `(0.0, wz)`.
+const PROTO_ZEROS_IM: [f64; 3] = [
+    1.6878042930059212,
+    2.1987293135076145,
+    5.714285646380338,
+];
 
-    fn lowpass(rate: f32, cutoff_hz: f32, q: f32) -> Self {
-        let w0 = TAU * (cutoff_hz / rate);
-        let (sin_w0, cos_w0) = w0.sin_cos();
-        let alpha = sin_w0 / (2.0 * q);
-        let a0 = 1.0 + alpha;
-        Self {
-            b0: ((1.0 - cos_w0) * 0.5) / a0,
-            b1: (1.0 - cos_w0) / a0,
-            b2: ((1.0 - cos_w0) * 0.5) / a0,
-            a1: (-2.0 * cos_w0) / a0,
-            a2: (1.0 - alpha) / a0,
-            z1: 0.0,
-            z2: 0.0,
-        }
+/// Analog LP DC gain `= 10^(-rp / 20)`.
+const PROTO_DC_GAIN: f64 = 0.9716279515771061;
+
+/// Minimal allocation-free complex `f64` helper for prototype synthesis.
+#[derive(Copy, Clone, Debug)]
+struct C64(f64, f64);
+
+impl C64 {
+    #[inline]
+    fn add(self, o: Self) -> Self {
+        Self(self.0 + o.0, self.1 + o.1)
     }
 
     #[inline]
-    fn process(&mut self, x: f32) -> f32 {
+    fn sub(self, o: Self) -> Self {
+        Self(self.0 - o.0, self.1 - o.1)
+    }
+
+    #[inline]
+    fn mul(self, o: Self) -> Self {
+        Self(self.0 * o.0 - self.1 * o.1, self.0 * o.1 + self.1 * o.0)
+    }
+
+    #[inline]
+    fn div(self, o: Self) -> Self {
+        let d = o.0 * o.0 + o.1 * o.1;
+        Self((self.0 * o.0 + self.1 * o.1) / d, (self.1 * o.0 - self.0 * o.1) / d)
+    }
+
+    #[inline]
+    fn scale(self, k: f64) -> Self {
+        Self(self.0 * k, self.1 * k)
+    }
+
+    #[inline]
+    fn conj(self) -> Self {
+        Self(self.0, -self.1)
+    }
+
+    #[inline]
+    fn norm_sq(self) -> f64 {
+        self.0 * self.0 + self.1 * self.1
+    }
+
+    #[inline]
+    fn abs(self) -> f64 {
+        self.0.hypot(self.1)
+    }
+
+    #[inline]
+    fn sqrt(self) -> Self {
+        let r = self.abs();
+        let re = ((r + self.0).max(0.0) * 0.5).sqrt();
+        let im = ((r - self.0).max(0.0) * 0.5).sqrt().copysign(self.1);
+        Self(re, im)
+    }
+}
+
+#[derive(Copy, Clone, Debug)]
+struct Biquad {
+    b0: f64,
+    b1: f64,
+    b2: f64,
+    a1: f64,
+    a2: f64,
+    z1: f64,
+    z2: f64,
+}
+
+impl Biquad {
+    const UNITY: Self = Self {
+        b0: 1.0,
+        b1: 0.0,
+        b2: 0.0,
+        a1: 0.0,
+        a2: 0.0,
+        z1: 0.0,
+        z2: 0.0,
+    };
+
+    #[inline]
+    fn process(&mut self, x: f64) -> f64 {
         let y = self.b0 * x + self.z1;
         self.z1 = self.b1 * x - self.a1 * y + self.z2;
         self.z2 = self.b2 * x - self.a2 * y;
@@ -1021,13 +1368,119 @@ impl Biquad {
     }
 }
 
+/// Synthesize a 6-biquad digital Elliptic bandpass filter (`n = 6`,
+/// `rp = 0.25 dB`, `rs = 68 dB`) via exact pre-warped LP-to-BP mapping and
+/// bilinear transform, using zero heap allocations.
+fn design_ellip_bp6(fl_hz: f64, fh_hz: f64, fs_hz: f64) -> [Biquad; 6] {
+    let fh_cap = (fs_hz * 0.44).max(fl_hz + 100.0);
+    let fh = fh_hz.min(fh_cap).min(fs_hz * 0.49);
+    let fl = fl_hz.min(fh - 50.0).max(20.0);
+
+    let wl = (std::f64::consts::PI * fl / fs_hz).tan();
+    let wh = (std::f64::consts::PI * fh / fs_hz).tan();
+    let bw = wh - wl;
+    let w0_sq = wl * wh;
+
+    let bil = |s: C64| C64(1.0 + s.0, s.1).div(C64(1.0 - s.0, -s.1));
+
+    // Map each complex LP pole pair to two conjugate BP pole pairs.
+    let mut z_poles = [C64(0.0, 0.0); 6];
+    for (i, &(pr, pi)) in PROTO_POLES.iter().enumerate() {
+        let b = C64(pr * bw, pi * bw);
+        let disc = b.mul(b).sub(C64(4.0 * w0_sq, 0.0)).sqrt();
+        let s1 = b.add(disc).scale(0.5);
+        let s2 = b.sub(disc).scale(0.5);
+        let p1 = if s1.1 >= 0.0 { s1 } else { s1.conj() };
+        let p2 = if s2.1 >= 0.0 { s2 } else { s2.conj() };
+        z_poles[2 * i] = bil(p1);
+        z_poles[2 * i + 1] = bil(p2);
+    }
+    // Order lower-Q poles first and highest-Q poles last for dynamic range.
+    z_poles.sort_by(|a, b| a.norm_sq().total_cmp(&b.norm_sq()));
+
+    // Map each imaginary LP transmission zero pair to two BP zero pairs.
+    let mut z_zeros = [C64(0.0, 0.0); 6];
+    for (i, &wz) in PROTO_ZEROS_IM.iter().enumerate() {
+        let t = wz * bw;
+        let rad = (t * t + 4.0 * w0_sq).sqrt();
+        let w_hi = 0.5 * (rad + t);
+        let w_lo = 0.5 * (rad - t);
+        z_zeros[2 * i] = bil(C64(0.0, w_hi));
+        z_zeros[2 * i + 1] = bil(C64(0.0, w_lo));
+    }
+
+    // Pair each pole with its nearest unused transmission zero and normalize
+    // section gain at the pre-warped geometric center frequency.
+    let mut used = [false; 6];
+    let mut stages = [Biquad::UNITY; 6];
+    let w_c = 2.0 * w0_sq.sqrt().atan();
+    let (sin_wc, cos_wc) = w_c.sin_cos();
+    let inv_ejw = C64(cos_wc, -sin_wc);
+    let inv_ej2w = inv_ejw.mul(inv_ejw);
+    let target_sec = PROTO_DC_GAIN.powf(1.0 / 6.0);
+
+    for (stage_idx, &zp) in z_poles.iter().enumerate() {
+        let mut best_i = 0usize;
+        let mut best_d = f64::INFINITY;
+        for (i, &zz) in z_zeros.iter().enumerate() {
+            if !used[i] {
+                let d = zz.sub(zp).norm_sq();
+                if d < best_d {
+                    best_d = d;
+                    best_i = i;
+                }
+            }
+        }
+        used[best_i] = true;
+        let zz = z_zeros[best_i];
+
+        let a1 = -2.0 * zp.0;
+        let a2 = zp.norm_sq();
+        let b0 = 1.0;
+        let b1 = -2.0 * zz.0;
+        let b2 = zz.norm_sq();
+
+        let num = C64(b0, 0.0)
+            .add(inv_ejw.scale(b1))
+            .add(inv_ej2w.scale(b2));
+        let den = C64(1.0, 0.0)
+            .add(inv_ejw.scale(a1))
+            .add(inv_ej2w.scale(a2));
+        let scale = target_sec / num.div(den).abs();
+
+        stages[stage_idx] = Biquad {
+            b0: b0 * scale,
+            b1: b1 * scale,
+            b2: b2 * scale,
+            a1,
+            a2,
+            z1: 0.0,
+            z2: 0.0,
+        };
+    }
+
+    stages
+}
+
+/// Returns `(fl_hz, fh_hz)` for the preset-matched Elliptic DSP CW IF filter.
+fn preset_noise_band_hz(preset: SimPreset) -> (f64, f64) {
+    match preset {
+        // Matches measured Icom IC-705 500 Hz SHARP DSP CW IF filter while
+        // bracketing Quiet's 495–755 Hz QSO.
+        SimPreset::Quiet => (350.0, 848.0),
+        // Wide CW DSP IF roofing filter covering all multi-station frequencies
+        // (390–1085 Hz) with brick-wall stopband rejection.
+        SimPreset::Normal | SimPreset::Busy | SimPreset::Dx => (315.0, 1140.0),
+    }
+}
+
 #[derive(Clone, Debug)]
 struct BandNoise {
-    hp: Biquad,
-    lp: Biquad,
-    /// Compensates white noise PSD so biquad output has ~unit RMS at any rate.
-    norm_gain: f32,
-    /// In-band noise RMS target.
+    stages: [Biquad; 6],
+    /// Constant in-band PSD calibration `sqrt(fs / 2000)` so one-sided passband
+    /// PSD is `N0 = noise_rms^2 / 1000 Hz^-1` across all sample rates and widths.
+    norm_gain: f64,
+    /// In-band noise RMS target (1000 Hz reference bandwidth).
     noise_rms: f32,
     /// Mean QRN burst arrivals per second (0.0 disables QRN).
     qrn_rate_hz: f32,
@@ -1040,23 +1493,18 @@ struct BandNoise {
 
 impl BandNoise {
     fn new(rate: u32, preset: SimPreset) -> Self {
-        let fs = rate as f32;
-        let hi_hz = 1300.0_f32.min(fs * 0.42);
-        let lo_hz = 280.0_f32.min(hi_hz * 0.4);
-        let q = std::f32::consts::FRAC_1_SQRT_2;
-        // 2-pole Butterworth HP + LP equivalent noise bandwidth is ~1.11 * (hi - lo).
-        let bw = (hi_hz - lo_hz).max(100.0) * 1.11;
-        let norm_gain = ((fs * 0.5) / bw).sqrt();
+        let fs = rate as f64;
+        let (fl_hz, fh_hz) = preset_noise_band_hz(preset);
+        let norm_gain = (fs * 0.0005).sqrt();
         let mut bn = Self {
-            hp: Biquad::highpass(fs, lo_hz, q),
-            lp: Biquad::lowpass(fs, hi_hz, q),
+            stages: design_ellip_bp6(fl_hz, fh_hz, fs),
             norm_gain,
             noise_rms: 0.03,
             qrn_rate_hz: 0.0,
             qrn_scale: 0.0,
             qrn_env: 0.0,
             qrn_decay: 0.995,
-            inv_rate: 1.0 / fs,
+            inv_rate: 1.0 / (rate as f32),
         };
         bn.apply_preset(preset);
         bn
@@ -1088,9 +1536,11 @@ impl BandNoise {
                 self.qrn_env = 0.0;
             }
         }
-        let shaped = self.lp.process(self.hp.process((w + qrn) * self.norm_gain));
-        // Blend shaped CW passband noise with a subtle broadband floor.
-        rms_override * (0.94 * shaped + 0.06 * w)
+        let mut x = ((w + qrn) as f64) * self.norm_gain;
+        for stage in &mut self.stages {
+            x = stage.process(x);
+        }
+        rms_override * (x as f32)
     }
 }
 
@@ -1223,8 +1673,7 @@ fn build_station(
     let (call, region, is_qrp) = pick_callsign(rng, used_calls, allow_portable);
     let (wpm_lo, wpm_hi) = match (preset, style) {
         (SimPreset::Quiet, _) => (16.0, 22.0),
-        (SimPreset::Normal, QsoStyle::Contest) => (20.0, 26.0),
-        (SimPreset::Normal, _) => (14.0, 25.0),
+        (SimPreset::Normal, _) => (14.0, 24.0),
         (SimPreset::Busy, QsoStyle::Contest) => (22.0, 32.0),
         (SimPreset::Busy, QsoStyle::Pota) => (18.0, 26.0),
         (SimPreset::Busy, QsoStyle::Ragchew) => (18.0, 26.0),
@@ -1262,6 +1711,12 @@ fn build_station(
         Fist::random(rng)
     };
 
+    let ragchew = if preset == SimPreset::Normal {
+        RagchewMeta::random(rng, region, fist)
+    } else {
+        RagchewMeta::DEFAULT
+    };
+
     Station {
         call,
         name: rng.pick(NAMES),
@@ -1270,6 +1725,7 @@ fn build_station(
         ant: rng.pick(ANTENNAS),
         pwr,
         rst: pick_rst(rng, preset),
+        ragchew,
         wpm: rng.range_f32(wpm_lo, wpm_hi),
         fist,
         base_hz: hz.clamp(TONE_MIN_HZ, TONE_MAX_HZ),
@@ -1286,11 +1742,12 @@ fn build_station(
 
 /// Pick `(hz_a, hz_b)` strictly inside the slot's disjoint frequency window
 /// `[win_lo, win_hi]` while maintaining realistic intra-QSO offset (`40..60 Hz`
-/// in `Quiet`, `38..55 Hz` in multi-slot presets).
+/// in `Quiet`, `45..60 Hz` in `Normal`, `38..55 Hz` in `Busy`/`Dx`).
 ///
-/// Because multi-slot windows are disjoint and separated by `>= 135 Hz`, every
-/// pair of stations in distinct slots is mathematically guaranteed `>= 135 Hz`
-/// (> `NEIGHBOR_CLEARANCE_HZ`) apart on initial creation and on every respawn.
+/// Because multi-slot windows are disjoint and separated by `>= 135 Hz`
+/// (`280 Hz` in `Normal`), every pair of stations in distinct slots is
+/// mathematically guaranteed `>= 135 Hz` (> `NEIGHBOR_CLEARANCE_HZ`) apart on
+/// initial creation and on every respawn.
 fn pick_slot_pair_hz(rng: &mut Rng, preset: SimPreset, win_lo: f32, win_hi: f32) -> (f32, f32) {
     if preset == SimPreset::Quiet {
         let hz_a = rng.range_f32(555.0, 695.0);
@@ -1298,6 +1755,19 @@ fn pick_slot_pair_hz(rng: &mut Rng, preset: SimPreset, win_lo: f32, win_hi: f32)
         let sign = if rng.chance(0.5) { 1.0 } else { -1.0 };
         let hz_b = (hz_a + sign * offset).clamp(TONE_MIN_HZ, TONE_MAX_HZ);
         return (hz_a, hz_b);
+    }
+
+    if preset == SimPreset::Normal {
+        let width = (win_hi - win_lo).max(45.0);
+        let max_off = 60.0_f32.min(width).max(45.0);
+        let offset = rng.range_f32(45.05, (max_off - 0.05).max(45.05));
+        let lo_freq = rng.range_f32(win_lo, (win_hi - offset).max(win_lo));
+        let hi_freq = (lo_freq + offset).min(win_hi);
+        return if rng.chance(0.5) {
+            (lo_freq, hi_freq)
+        } else {
+            (hi_freq, lo_freq)
+        };
     }
 
     let width = (win_hi - win_lo).max(40.0);
@@ -1315,12 +1785,7 @@ fn pick_slot_pair_hz(rng: &mut Rng, preset: SimPreset, win_lo: f32, win_hi: f32)
 
 fn pick_style(rng: &mut Rng, preset: SimPreset, slot_idx: usize) -> QsoStyle {
     match preset {
-        SimPreset::Quiet | SimPreset::Dx => QsoStyle::Ragchew,
-        SimPreset::Normal => match rng.range_usize(10) {
-            0..=6 => QsoStyle::Ragchew,
-            7..=8 => QsoStyle::Pota,
-            _ => QsoStyle::Contest,
-        },
+        SimPreset::Quiet | SimPreset::Normal | SimPreset::Dx => QsoStyle::Ragchew,
         SimPreset::Busy => {
             if slot_idx % 2 == 1 {
                 if rng.chance(0.55) {
@@ -1337,17 +1802,26 @@ fn pick_style(rng: &mut Rng, preset: SimPreset, slot_idx: usize) -> QsoStyle {
     }
 }
 
+fn pick_chat_turns(rng: &mut Rng, preset: SimPreset) -> u8 {
+    if preset == SimPreset::Normal {
+        // 12, 14, or 16 additional alternating A/B turns (even so SignOffA
+        // always follows Op B's final chat turn without back-to-back Op A turns).
+        12 + (rng.range_usize(3) as u8) * 2
+    } else {
+        0
+    }
+}
+
 fn slot_subbands(preset: SimPreset) -> &'static [(f32, f32, f32, QsoStage)] {
     // Disjoint `(win_lo_hz, win_hi_hz, initial_delay_s, initial_stage_after_delay)`.
-    // Multi-slot windows are separated by >= 135 Hz (180 Hz in Normal, 135 Hz
-    // in Busy, 170 Hz in Dx) and >= 70 Hz wide so Op A and Op B (38..55 Hz
-    // apart) always stay strictly within their slot's window.
+    // Multi-slot windows are separated by >= 135 Hz (280 Hz in Normal, 135 Hz
+    // in Busy, 170 Hz in Dx) and >= 70 Hz wide so Op A and Op B always stay
+    // strictly within their slot's window.
     match preset {
         SimPreset::Quiet => &[(495.0, 755.0, 0.2, QsoStage::Cq)],
         SimPreset::Normal => &[
-            (410.0, 495.0, 0.2, QsoStage::Cq),
-            (675.0, 760.0, 0.9, QsoStage::ExchangeA),
-            (940.0, 1025.0, 1.8, QsoStage::Cq),
+            (440.0, 560.0, 0.2, QsoStage::Cq),
+            (840.0, 960.0, 0.8, QsoStage::ExchangeA),
         ],
         SimPreset::Busy => &[
             (390.0, 460.0, 0.15, QsoStage::Cq),
@@ -1388,6 +1862,8 @@ fn build_slots(rate: u32, preset: SimPreset, noise_rms: f32, rng: &mut Rng) -> V
             park: rng.pick(POTA_PARKS),
             serial: (rng.range_usize(450) + 1) as u16,
             cq_retries: 0,
+            chat_turn: 0,
+            chat_turns: pick_chat_turns(rng, preset),
             op_a,
             op_b,
             active_b: first_stage == QsoStage::ExchangeB,
@@ -1419,6 +1895,9 @@ pub struct BandSim {
     preset: SimPreset,
     rng: Rng,
     noise: BandNoise,
+    /// Outgoing noise filter faded out smoothly over ~20 ms when `set_preset`
+    /// switches between different CW IF filter widths.
+    fading_noise: Option<BandNoise>,
     slots: Vec<QsoSlot>,
     /// Outgoing slots faded out smoothly over ~20 ms on `set_preset`.
     fading_slots: Vec<QsoSlot>,
@@ -1463,6 +1942,7 @@ impl BandSim {
             preset,
             rng,
             noise,
+            fading_noise: None,
             slots,
             fading_slots: Vec::new(),
             fade_len,
@@ -1540,10 +2020,20 @@ impl BandSim {
             self.fading_slots = std::mem::take(&mut self.slots);
         }
 
+        let old_band = preset_noise_band_hz(self.preset);
+        let new_band = preset_noise_band_hz(preset);
         self.preset = preset;
-        self.noise.apply_preset(preset);
-        self.noise_rms_start = cur_noise_rms;
-        self.noise_rms_target = self.noise.noise_rms;
+        if old_band != new_band || self.fading_noise.is_some() {
+            let mut prev_noise = std::mem::replace(&mut self.noise, BandNoise::new(self.rate, preset));
+            prev_noise.noise_rms = cur_noise_rms;
+            self.fading_noise = Some(prev_noise);
+            self.noise_rms_start = self.noise.noise_rms;
+            self.noise_rms_target = self.noise.noise_rms;
+        } else {
+            self.noise.apply_preset(preset);
+            self.noise_rms_start = cur_noise_rms;
+            self.noise_rms_target = self.noise.noise_rms;
+        }
         self.slots = build_slots(self.rate, preset, self.noise.noise_rms, &mut self.rng);
         self.fade_pos = 0;
     }
@@ -1610,6 +2100,7 @@ impl BandSim {
             if !self.fading_slots.is_empty() {
                 self.fading_slots.clear();
             }
+            self.fading_noise = None;
             (0.0, 1.0, self.noise.noise_rms)
         };
 
@@ -1628,7 +2119,18 @@ impl BandSim {
 
         // Keep BandNoise filter & PRNG state warm across mute/unmute, gating
         // only its additive output so key-up pauses are exact 0.0 when muted.
-        let raw_noise = self.noise.next_sample(&mut self.rng, noise_rms);
+        let raw_noise = if let Some(ref mut old_noise) = self.fading_noise {
+            if old_w > 0.0 {
+                let old_s = old_noise.next_sample(&mut self.rng, old_noise.noise_rms);
+                let new_s = self.noise.next_sample(&mut self.rng, noise_rms);
+                old_w * old_s + new_w * new_s
+            } else {
+                self.fading_noise = None;
+                self.noise.next_sample(&mut self.rng, noise_rms)
+            }
+        } else {
+            self.noise.next_sample(&mut self.rng, noise_rms)
+        };
         let mut sum = if noise_gate > 0.0 {
             noise_gate * raw_noise
         } else {
@@ -1709,7 +2211,22 @@ impl BandSim {
             QsoStage::PauseBeforeExchangeA => QsoStage::ExchangeA,
             QsoStage::ExchangeA => QsoStage::PauseBeforeExchangeB,
             QsoStage::PauseBeforeExchangeB => QsoStage::ExchangeB,
-            QsoStage::ExchangeB => QsoStage::PauseBeforeSignOffA,
+            QsoStage::ExchangeB => {
+                if self.slots[idx].chat_turn < self.slots[idx].chat_turns {
+                    QsoStage::PauseBeforeChat
+                } else {
+                    QsoStage::PauseBeforeSignOffA
+                }
+            }
+            QsoStage::PauseBeforeChat => QsoStage::Chat,
+            QsoStage::Chat => {
+                self.slots[idx].chat_turn += 1;
+                if self.slots[idx].chat_turn < self.slots[idx].chat_turns {
+                    QsoStage::PauseBeforeChat
+                } else {
+                    QsoStage::PauseBeforeSignOffA
+                }
+            }
             QsoStage::PauseBeforeSignOffA => QsoStage::SignOffA,
             QsoStage::SignOffA => QsoStage::PauseBeforeSignOffB,
             QsoStage::PauseBeforeSignOffB => QsoStage::SignOffB,
@@ -1736,12 +2253,19 @@ impl BandSim {
         let lo = self.slots[idx].band_lo_hz;
         let hi = self.slots[idx].band_hi_hz;
         let style = pick_style(&mut self.rng, self.preset, idx);
-        let (hz_a, hz_b) = pick_slot_pair_hz(&mut self.rng, self.preset, lo, hi);
+        let (hz_a, hz_b) = if self.preset == SimPreset::Normal {
+            // Pin all four participant frequencies on Active band across
+            // follow-on QSOs so waterfall pitch-lock stays steady indefinitely.
+            (self.slots[idx].op_a.base_hz, self.slots[idx].op_b.base_hz)
+        } else {
+            pick_slot_pair_hz(&mut self.rng, self.preset, lo, hi)
+        };
         let noise_rms = self.noise.noise_rms;
 
         let op_a = build_station(&mut self.rng, self.preset, style, hz_a, &used_calls, noise_rms);
         used_calls.push(op_a.call.clone());
         let op_b = build_station(&mut self.rng, self.preset, style, hz_b, &used_calls, noise_rms);
+        let chat_turns = pick_chat_turns(&mut self.rng, self.preset);
 
         let slot = &mut self.slots[idx];
         slot.style = style;
@@ -1749,6 +2273,8 @@ impl BandSim {
         slot.park = self.rng.pick(POTA_PARKS);
         slot.serial = (self.rng.range_usize(450) + 1) as u16;
         slot.cq_retries = 0;
+        slot.chat_turn = 0;
+        slot.chat_turns = chat_turns;
         slot.op_a = op_a;
         slot.op_b = op_b;
         slot.active_b = false;
@@ -1849,24 +2375,180 @@ mod tests {
     fn normal_slots_stay_well_separated() {
         for seed in 1..=25u64 {
             let sim = BandSim::new(16_000, SimPreset::Normal, seed);
-            assert_eq!(sim.slots.len(), 3);
-            for i in 0..sim.slots.len() {
-                let (a1, b1) = sim.slots[i].active_frequencies();
-                assert!((TONE_MIN_HZ..=TONE_MAX_HZ).contains(&a1));
-                assert!((TONE_MIN_HZ..=TONE_MAX_HZ).contains(&b1));
-                assert!((a1 - b1).abs() >= 35.0, "seed {seed}: A={a1} B={b1}");
-                for j in (i + 1)..sim.slots.len() {
-                    let (a2, b2) = sim.slots[j].active_frequencies();
-                    assert!((a1 - a2).abs() >= 180.0, "seed {seed}: slots {i},{j} A={a1},{a2}");
-                    for f1 in [a1, b1] {
-                        for f2 in [a2, b2] {
-                            assert!(
-                                (f1 - f2).abs() >= NEIGHBOR_CLEARANCE_HZ,
-                                "seed {seed}: slots {i},{j} freqs {f1} vs {f2}"
-                            );
-                        }
+            assert_eq!(sim.slots.len(), 2);
+            let (a0, b0) = sim.slots[0].active_frequencies();
+            let (a1, b1) = sim.slots[1].active_frequencies();
+            assert!(
+                (440.0..=560.0).contains(&a0) && (440.0..=560.0).contains(&b0),
+                "seed {seed}: slot 0 out of lower subband ({a0}, {b0})"
+            );
+            assert!(
+                (840.0..=960.0).contains(&a1) && (840.0..=960.0).contains(&b1),
+                "seed {seed}: slot 1 out of upper subband ({a1}, {b1})"
+            );
+            for (slot_idx, (a, b)) in [(0, (a0, b0)), (1, (a1, b1))] {
+                let diff = (a - b).abs();
+                assert!(
+                    (45.0..=60.0).contains(&diff),
+                    "seed {seed} slot {slot_idx}: expected 45..=60 Hz offset, got {diff} (A={a}, B={b})"
+                );
+            }
+            for f0 in [a0, b0] {
+                for f1 in [a1, b1] {
+                    let sep = (f0 - f1).abs();
+                    assert!(
+                        sep >= 280.0,
+                        "seed {seed}: inter-slot separation {sep} < 280 Hz ({f0} vs {f1})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn normal_active_band_persists_four_participant_frequencies_across_long_ragchews() {
+        let is_tx_stage = |stage: QsoStage| {
+            matches!(
+                stage,
+                QsoStage::Cq
+                    | QsoStage::Answer
+                    | QsoStage::ExchangeA
+                    | QsoStage::ExchangeB
+                    | QsoStage::Chat
+                    | QsoStage::SignOffA
+                    | QsoStage::SignOffB
+            )
+        };
+
+        for seed in [7u64, 42, 2025] {
+            let mut sim = BandSim::new(3200, SimPreset::Normal, seed);
+            assert_eq!(sim.slots.len(), 2);
+
+            let initial_freqs = [
+                sim.slots[0].active_frequencies(),
+                sim.slots[1].active_frequencies(),
+            ];
+            let initial_bits = [
+                (initial_freqs[0].0.to_bits(), initial_freqs[0].1.to_bits()),
+                (initial_freqs[1].0.to_bits(), initial_freqs[1].1.to_bits()),
+            ];
+
+            // Verify initial placement in disjoint lower/upper subbands and 45..=60 Hz intra-pair offset.
+            assert!(
+                (440.0..=560.0).contains(&initial_freqs[0].0)
+                    && (440.0..=560.0).contains(&initial_freqs[0].1),
+                "seed {seed}: slot 0 outside 440..=560 Hz: {:?}",
+                initial_freqs[0]
+            );
+            assert!(
+                (840.0..=960.0).contains(&initial_freqs[1].0)
+                    && (840.0..=960.0).contains(&initial_freqs[1].1),
+                "seed {seed}: slot 1 outside 840..=960 Hz: {:?}",
+                initial_freqs[1]
+            );
+            for (idx, &(a, b)) in initial_freqs.iter().enumerate() {
+                let diff = (a - b).abs();
+                assert!(
+                    (45.0..=60.0).contains(&diff),
+                    "seed {seed} slot {idx}: expected 45..=60 Hz intra-pair offset, got {diff}"
+                );
+                assert_eq!(sim.slots[idx].style, QsoStyle::Ragchew);
+                assert_eq!(sim.slots[idx].op_a.drift_hz, 0.0);
+                assert_eq!(sim.slots[idx].op_b.drift_hz, 0.0);
+                assert!((12..=16).contains(&sim.slots[idx].chat_turns));
+            }
+
+            let mut turns_before_signoff = [0usize; 2];
+            let mut last_tx_speaker: [Option<bool>; 2] = [None; 2];
+            let mut signed_off = [false; 2];
+            let mut prev_chat_text = [String::new(), String::new()];
+            let mut last_chat_turn = [u8::MAX; 2];
+
+            // Advance across 10 full minutes (600 seconds) in 0.25 s steps.
+            let mut buf = vec![0.0f32; 800];
+            for step in 0..2400usize {
+                sim.fill_f32(&mut buf);
+                for (idx, slot) in sim.slots.iter().enumerate() {
+                    let (a, b) = slot.active_frequencies();
+                    assert_eq!(
+                        (a.to_bits(), b.to_bits()),
+                        initial_bits[idx],
+                        "seed {seed} step {step} slot {idx}: frequency jumped from {:?} to ({a}, {b})",
+                        initial_freqs[idx]
+                    );
+                    assert_eq!(slot.op_a.drift_hz, 0.0);
+                    assert_eq!(slot.op_b.drift_hz, 0.0);
+                    assert_eq!(slot.style, QsoStyle::Ragchew);
+
+                    if matches!(slot.stage, QsoStage::SignOffA | QsoStage::SignOffB | QsoStage::Cooldown) {
+                        signed_off[idx] = true;
+                    }
+                    if !signed_off[idx]
+                        && is_tx_stage(slot.stage)
+                        && last_tx_speaker[idx] != Some(slot.active_b)
+                    {
+                        last_tx_speaker[idx] = Some(slot.active_b);
+                        turns_before_signoff[idx] += 1;
+                    }
+                    if slot.stage == QsoStage::Chat && slot.chat_turn != last_chat_turn[idx] {
+                        assert!(
+                            !slot.keyer.text.is_empty(),
+                            "seed {seed} slot {idx}: empty chat text on turn {}",
+                            slot.chat_turn
+                        );
+                        assert_ne!(
+                            slot.keyer.text, prev_chat_text[idx],
+                            "seed {seed} slot {idx}: duplicate consecutive chat text {:?}",
+                            slot.keyer.text
+                        );
+                        prev_chat_text[idx].clone_from(&slot.keyer.text);
+                        last_chat_turn[idx] = slot.chat_turn;
                     }
                 }
+            }
+
+            for (idx, &turns) in turns_before_signoff.iter().enumerate() {
+                assert!(
+                    turns >= 8,
+                    "seed {seed} slot {idx}: expected >= 8 alternating A/B turns before sign-off over 600s, got {turns}"
+                );
+            }
+
+            // Explicitly advance through Cooldown and follow-on QSO respawn on
+            // both slots (and verify direct respawn_slot_pair too), checking
+            // that all 4 frequencies stay bit-exact pinned.
+            let mut saw_cooldown = [false; 2];
+            let mut saw_respawn_cq = [false; 2];
+            for _ in 0..4800usize {
+                if saw_respawn_cq[0] && saw_respawn_cq[1] {
+                    break;
+                }
+                sim.fill_f32(&mut buf);
+                for (idx, slot) in sim.slots.iter().enumerate() {
+                    let (a, b) = slot.active_frequencies();
+                    assert_eq!((a.to_bits(), b.to_bits()), initial_bits[idx]);
+                    if slot.stage == QsoStage::Cooldown {
+                        saw_cooldown[idx] = true;
+                    } else if saw_cooldown[idx] && slot.stage == QsoStage::Cq {
+                        saw_respawn_cq[idx] = true;
+                    }
+                }
+            }
+            assert!(
+                saw_respawn_cq[0] && saw_respawn_cq[1],
+                "seed {seed}: expected both slots to naturally complete Cooldown and respawn into Cq: cooldown={saw_cooldown:?} respawn={saw_respawn_cq:?}"
+            );
+
+            for (idx, &expected_bits) in initial_bits.iter().enumerate() {
+                sim.respawn_slot_pair(idx);
+                let (a, b) = sim.slots[idx].active_frequencies();
+                assert_eq!(
+                    (a.to_bits(), b.to_bits()),
+                    expected_bits,
+                    "seed {seed} slot {idx}: respawn_slot_pair changed pinned frequencies"
+                );
+                assert_eq!(sim.slots[idx].op_a.drift_hz, 0.0);
+                assert_eq!(sim.slots[idx].op_b.drift_hz, 0.0);
             }
         }
     }
@@ -2190,6 +2872,119 @@ mod tests {
                 worst_noise_delta < 0.09,
                 "rate {rate}: expected click-free noise-gate max |delta| < 0.09 across all presets, got {worst_noise_delta:.4}"
             );
+        }
+    }
+
+    #[test]
+    fn elliptic_band_noise_spectral_rejection_and_passband_flatness() {
+        fn goertzel_power(frame: &[f64], freq_hz: f64, rate_hz: f64) -> f64 {
+            let omega = 2.0 * std::f64::consts::PI * freq_hz / rate_hz;
+            let coeff = 2.0 * omega.cos();
+            let mut s1 = 0.0f64;
+            let mut s2 = 0.0f64;
+            for &x in frame {
+                let s0 = x + coeff * s1 - s2;
+                s2 = s1;
+                s1 = s0;
+            }
+            (s1 * s1 + s2 * s2 - coeff * s1 * s2).max(1.0e-30)
+        }
+
+        // Measure averaged Blackman-Harris-windowed PSD (in dB) at `freqs`.
+        fn measure_psd_db(rate: u32, preset: SimPreset, freqs: &[f64]) -> Vec<f64> {
+            let mut rng = Rng::new(0xC0DE_500E);
+            let mut bn = BandNoise::new(rate, preset);
+            let rms = bn.noise_rms;
+
+            // Warm up the 6-biquad filter for 100 ms.
+            for _ in 0..(rate as usize / 10) {
+                let _ = bn.next_sample(&mut rng, rms);
+            }
+
+            // 100 ms frames (df = 10 Hz) with 4-term Blackman-Harris window
+            // (<= -92 dB sidelobes, 40 Hz mainlobe half-width) averaged across
+            // 128 frames (12.8 s) and 3 adjacent bins (f - 10, f, f + 10 Hz)
+            // for low-variance (< 0.25 dB std) PSD estimation.
+            let frame_len = (rate as usize) / 10;
+            let num_frames = 128usize;
+            let inv_n = 1.0 / (frame_len as f64);
+            let win: Vec<f64> = (0..frame_len)
+                .map(|n| {
+                    let t = 2.0 * std::f64::consts::PI * (n as f64) * inv_n;
+                    0.35875 - 0.48829 * t.cos() + 0.14128 * (2.0 * t).cos()
+                        - 0.01168 * (3.0 * t).cos()
+                })
+                .collect();
+
+            let mut frame = vec![0.0f64; frame_len];
+            let mut accum = vec![0.0f64; freqs.len()];
+            let rate_f = rate as f64;
+            for _ in 0..num_frames {
+                for (dst, &w) in frame.iter_mut().zip(win.iter()) {
+                    *dst = (bn.next_sample(&mut rng, rms) as f64) * w;
+                }
+                for (i, &f) in freqs.iter().enumerate() {
+                    accum[i] += goertzel_power(&frame, f - 10.0, rate_f)
+                        + goertzel_power(&frame, f, rate_f)
+                        + goertzel_power(&frame, f + 10.0, rate_f);
+                }
+            }
+            accum
+                .into_iter()
+                .map(|p| 10.0 * (p / (3.0 * num_frames as f64)).log10())
+                .collect()
+        }
+
+        for rate in [16_000u32, 48_000u32] {
+            // 1. Quiet preset (350..848 Hz IC-705 500 Hz SHARP DSP CW IF filter).
+            let mut quiet_freqs = vec![450.0, 600.0, 750.0, 150.0, 1200.0, 2000.0];
+            if rate >= 48_000 {
+                quiet_freqs.push(6000.0);
+            }
+            let quiet_db = measure_psd_db(rate, SimPreset::Quiet, &quiet_freqs);
+            let quiet_ref = quiet_db[1]; // 600 Hz center
+            for (idx, &f) in quiet_freqs[..3].iter().enumerate() {
+                let delta = (quiet_db[idx] - quiet_ref).abs();
+                assert!(
+                    delta <= 1.5,
+                    "Quiet @ {rate} Hz: passband at {f} Hz deviated {delta:.2} dB from 600 Hz (db={:.2} vs {:.2})",
+                    quiet_db[idx],
+                    quiet_ref
+                );
+            }
+            for (idx, &f) in quiet_freqs[3..].iter().enumerate() {
+                let rej = quiet_ref - quiet_db[3 + idx];
+                assert!(
+                    rej >= 55.0,
+                    "Quiet @ {rate} Hz: stopband at {f} Hz rejected only {rej:.2} dB (expected >= 55 dB)"
+                );
+            }
+
+            // 2. Normal preset (315..1140 Hz wide CW DSP IF roofing filter).
+            let pb_freqs = [450.0, 550.0, 650.0, 750.0, 850.0, 950.0];
+            let mut sb_freqs = vec![150.0, 2000.0];
+            if rate >= 48_000 {
+                sb_freqs.push(6000.0);
+            }
+            let mut normal_freqs = pb_freqs.to_vec();
+            normal_freqs.extend_from_slice(&sb_freqs);
+            let normal_db = measure_psd_db(rate, SimPreset::Normal, &normal_freqs);
+            let pb_vals = &normal_db[..pb_freqs.len()];
+            let pb_min = pb_vals.iter().copied().fold(f64::INFINITY, f64::min);
+            let pb_max = pb_vals.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let pb_mean = pb_vals.iter().sum::<f64>() / (pb_vals.len() as f64);
+            assert!(
+                pb_max - pb_min <= 1.5,
+                "Normal @ {rate} Hz: passband 450..950 Hz ripple {:.2} dB > 1.5 dB (vals={pb_vals:.2?})",
+                pb_max - pb_min
+            );
+            for (idx, &f) in sb_freqs.iter().enumerate() {
+                let rej = pb_mean - normal_db[pb_freqs.len() + idx];
+                assert!(
+                    rej >= 55.0,
+                    "Normal @ {rate} Hz: stopband at {f} Hz rejected only {rej:.2} dB (expected >= 55 dB)"
+                );
+            }
         }
     }
 }

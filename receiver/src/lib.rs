@@ -386,8 +386,8 @@ mod tests {
         sim.fill_f32(&mut pcm);
 
         // Pass 1 (unlocked): verify the waterfall shows strong signal activity
-        // across all three sub-band regions (low ~430–560 Hz, mid ~640–800 Hz,
-        // high ~885–1050 Hz).
+        // in both separated sub-band regions (low 430–570 Hz and high
+        // 830–970 Hz) while the middle gap (640–760 Hz) stays quiet.
         let mut r = Receiver::new(RATE as u32).unwrap();
         let mut wf = Vec::new();
         for piece in pcm.chunks(1600) {
@@ -418,12 +418,16 @@ mod tests {
             (300.0 + best_c as f32 * spectrum::STEP, best_v)
         };
 
-        let (low_hz, low_energy) = region_peak(400.0, 560.0);
-        let (mid_hz, mid_energy) = region_peak(640.0, 800.0);
-        let (high_hz, high_energy) = region_peak(880.0, 1060.0);
+        let (low_hz, low_energy) = region_peak(430.0, 570.0);
+        let (mid_hz, mid_energy) = region_peak(640.0, 760.0);
+        let (high_hz, high_energy) = region_peak(830.0, 970.0);
         assert!(
-            low_energy > 5_000 && mid_energy > 5_000 && high_energy > 5_000,
-            "expected active waterfall peaks in all 3 regions: low=({low_hz} Hz, {low_energy}), mid=({mid_hz} Hz, {mid_energy}), high=({high_hz} Hz, {high_energy})"
+            low_energy > 5_000 && high_energy > 5_000,
+            "expected active waterfall peaks in low and high subbands: low=({low_hz} Hz, {low_energy}), high=({high_hz} Hz, {high_energy})"
+        );
+        assert!(
+            mid_energy * 3 < low_energy.min(high_energy),
+            "expected middle gap (640–760 Hz) to stay quiet vs active subbands: low=({low_hz} Hz, {low_energy}), mid=({mid_hz} Hz, {mid_energy}), high=({high_hz} Hz, {high_energy})"
         );
 
         // Pass 2 (pitch-locked on the low sub-band station): copies clean CW tokens.

@@ -377,9 +377,10 @@ hardware:
 - `--sim-preset <quiet|normal|busy|dx>` (default `quiet`): single clean QSO
   with two-lane pitch offset (`quiet` / **Quiet QSO**, default — copies cleanly
   without pitch-lock), or multi-signal presets that place simultaneous QSOs
-  across the passband for practicing waterfall pitch-lock: three spaced QSOs
-  (`normal` / **Active band**), four crowded QSOs (`busy` / **Busy / QRM**), or
-  weaker drifting DX (`dx` / **Weak DX**).
+  across the passband for practicing waterfall pitch-lock: two persistent long
+  ragchew QSOs with four stations across lower and upper subbands (`normal` /
+  **Active band**), four crowded QSOs (`busy` / **Busy / QRM**), or weaker
+  drifting DX (`dx` / **Weak DX**).
 - `--sim-seed <U64>`: deterministic PRNG seed for reproducible output (omit for
   a time-derived seed).
 - `--sim-duration <SEC>`: finite duration in seconds; runs faster than real
