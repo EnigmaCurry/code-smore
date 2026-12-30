@@ -4,6 +4,7 @@ import { Picker } from './picker.js'
 import { Player, waveformOf } from './player.js'
 import { FecrQuiz, MORSE_MAP, wpmToDotMs } from './quiz.js'
 import { wav } from './recording.js'
+import { CwSender } from './send.js'
 import { DISPLAY, FILE, Session, SIM } from './session.js'
 import { adaptTheme, isTheme, normalizeTheme, random, scheme, USUAL_DARK, USUAL_LIGHT } from './theme.js'
 import { certain, expandTokenSpan, guessGoesOn, isCall, textOf } from './transcript.js'
@@ -28,6 +29,7 @@ const LINES = {
   wide: 'M3,7.5h18v9H3zM9,7.5v9',
   tall: 'M7.5,3h9v18h-9zM7.5,9h9',
   minimize: 'M5,18h14',
+  send: 'M21,3L10,14M21,3l-7,18l-4,-7l-7,-4z',
   quiz: 'M13,2L4,14h7l-1,8l9,-12h-7z',
   back: 'M15,6l-6,6l6,6',
   settings: 'M12,8.8a3.2,3.2 0,1 1,-0.01 0zM10.3,2.8h3.4l0.6,2.6l1.9,1.1l2.6,-0.8l1.7,3l-2,1.8v2.2l2,1.8l-1.7,3l-2.6,-0.8l-1.9,1.1l-0.6,2.6h-3.4l-0.6,-2.6l-1.9,-1.1l-2.6,0.8l-1.7,-3l2,-1.8v-2.2l-2,-1.8l1.7,-3l2.6,0.8l1.9,-1.1z',
@@ -108,7 +110,7 @@ addEventListener('drop', (e) => {
   e.preventDefault()
   document.body.classList.remove('drop')
   if (e.dataTransfer.files[0]) {
-    if (tab === 'quiz') setTab('receive')
+    if (tab === 'quiz' || tab === 'send') setTab('receive')
     session.open(e.dataTransfer.files[0])
   }
 })
@@ -646,7 +648,7 @@ const minutes = (s) => length(s).replace(/^00:/, '')
 
 function drawPlayer() {
   const { clip, player } = session
-  $('player').hidden = !clip || (tab === 'quiz' && quiz.active)
+  $('player').hidden = !clip || (tab === 'quiz' && quiz.active) || (tab === 'send' && sender.active)
   if (!clip) return
   const { at, playing } = player
   const { seconds } = clip.sound
@@ -762,7 +764,10 @@ function drawWaveform(g, wide, high, seconds, at, fresh) {
   }
 }
 $('play').onclick = () => {
-  if (!session.player.playing) quiz.stop({ showResults: true })
+  if (!session.player.playing) {
+    quiz.stop({ showResults: true })
+    sender.stop()
+  }
   session.playClip()
 }
 $('seek').oninput = () => session.scrub(Number($('seek').value))
@@ -1007,11 +1012,13 @@ for (const id of ['transcript', 'past', 'saved']) $(id).addEventListener('scroll
 addEventListener('resize', updateSelectionBar)
 for (const e of document.querySelectorAll('dialog')) e.addEventListener('click', (c) => { if (c.target === e && pressed === e) e.close() })
 $('open-settings').onclick = () => $('settings').showModal()
+$('send-settings').onclick = () => $('settings').showModal()
 $('quiz-settings').onclick = () => $('settings').showModal()
 for (const e of document.querySelectorAll('fieldset[data-setting] .chip')) e.onclick = () => session.set(e.closest('fieldset').dataset.setting, Number(e.value))
 for (const e of document.querySelectorAll('input[data-setting]')) e.onchange = () => session.set(e.dataset.setting, e.checked)
 $('output').onchange = () => {
   quiz.stop({ showResults: false })
+  sender.stop()
   session.set('output', $('output').value)
 }
 
@@ -1278,6 +1285,7 @@ function drawQuiz() {
 
 function tabFromLocation(loc) {
   const hash = String(loc?.hash ?? '').replace(/^#/, '').trim().toLowerCase()
+  if (hash === 'send' || hash === 'cw-send') return 'send'
   if (hash === 'quiz' || hash === 'fecr-quiz') return 'quiz'
   if (hash === 'history') return 'history'
   const params = new URLSearchParams(loc?.search ?? '')
@@ -1285,11 +1293,15 @@ function tabFromLocation(loc) {
   for (const [rawKey, rawVal] of params.entries()) {
     const key = rawKey.toLowerCase()
     const val = rawVal.trim().toLowerCase()
+    if (key === 'send' || key === 'cw-send') {
+      if (val !== '0' && val !== 'false') return 'send'
+    }
     if (key === 'quiz' || key === 'fecr-quiz') {
       if (val !== '0' && val !== 'false') return 'quiz'
     }
     if (key === 'tab') queryTab = val
   }
+  if (queryTab === 'send' || queryTab === 'cw-send') return 'send'
   if (queryTab === 'quiz' || queryTab === 'fecr-quiz') return 'quiz'
   if (queryTab === 'history') return 'history'
   return 'receive'
@@ -1300,17 +1312,233 @@ function urlForTab(loc, next) {
   const params = new URLSearchParams(loc?.search ?? '')
   for (const key of [...params.keys()]) {
     const lower = key.toLowerCase()
-    if (lower === 'quiz' || lower === 'fecr-quiz' || lower === 'tab') params.delete(key)
+    if (lower === 'send' || lower === 'cw-send' || lower === 'quiz' || lower === 'fecr-quiz' || lower === 'tab') params.delete(key)
   }
   const qs = params.toString()
   const search = qs ? `?${qs}` : ''
-  const hash = next === 'quiz' ? '#quiz' : next === 'history' ? '#history' : ''
+  const hash = next === 'send' ? '#send' : next === 'quiz' ? '#quiz' : next === 'history' ? '#history' : ''
   return `${pathname}${search}${hash}`
+}
+
+// -- CW Sender --
+
+const sender = new CwSender({
+  prepareOutput: (retry) => session.prepareOutput(() => { if (tab === 'send') retry?.() }),
+  onAudioActive: (active) => session.setSendAudio(active),
+})
+sender.onchange = () => changed()
+
+$('send-input').oninput = () => sender.set('text', $('send-input').value)
+$('send-input').onkeydown = (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !sender.settings.liveKeyer) {
+    e.preventDefault()
+    if (sender.phase === 'playing') sender.pause()
+    else sender.play()
+  } else if (e.key === 'Escape' && sender.active) {
+    e.preventDefault()
+    sender.stop()
+  }
+}
+
+for (const e of document.querySelectorAll('[data-send-insert]')) {
+  e.onclick = () => {
+    const input = $('send-input')
+    const insert = e.dataset.sendInsert ?? ''
+    const cur = input.value ?? ''
+    const hasSel = typeof input.selectionStart === 'number' && typeof input.selectionEnd === 'number'
+    const start = hasSel ? input.selectionStart : cur.length
+    const end = hasSel ? input.selectionEnd : cur.length
+    const before = cur.slice(0, start)
+    const after = cur.slice(end)
+    const prefix = before.length > 0 && !/\s$/.test(before) ? ' ' : ''
+    const suffix = after.length > 0 && !/^\s/.test(after) && !/\s$/.test(insert) ? ' ' : ''
+    const next = `${before}${prefix}${insert}${suffix}${after}`
+    input.value = next
+    const caret = before.length + prefix.length + insert.length + suffix.length
+    input.setSelectionRange?.(caret, caret)
+    sender.set('text', next)
+    input.focus?.()
+  }
+}
+
+$('send-clear').onclick = () => {
+  sender.clearBuffer()
+  $('send-input').value = ''
+  $('send-input').focus?.()
+}
+
+function bindSendNumber(id, setting, min, maxFn) {
+  const input = $(id)
+  input.oninput = () => {
+    if (!input.value.trim()) return
+    const n = Number(input.value)
+    const max = typeof maxFn === 'function' ? maxFn() : maxFn
+    if (Number.isFinite(n) && n >= min && n <= max) sender.set(setting, n)
+  }
+  input.onchange = () => {
+    sender.set(setting, input.value)
+    input.value = String(sender.settings[setting])
+  }
+}
+bindSendNumber('send-wpm', 'wpm', 5, 60)
+bindSendNumber('send-farnsworth', 'farnsworthWpm', 5, () => sender.settings.wpm)
+bindSendNumber('send-tone', 'toneHz', 300, 1200)
+
+$('send-live').onchange = () => sender.set('liveKeyer', $('send-live').checked)
+$('send-morse-input').onchange = () => sender.set('morseInput', $('send-morse-input').checked)
+$('send-show-text').onchange = () => sender.set('showText', $('send-show-text').checked)
+
+$('send-play').onclick = () => {
+  if (sender.settings.liveKeyer) {
+    if (sender.liveArmed) sender.stopLive()
+    else sender.startLive().then((ok) => { if (ok) $('send-input').focus?.() })
+  } else if (sender.phase === 'playing') {
+    sender.pause()
+  } else {
+    sender.play()
+  }
+}
+$('send-stop').onclick = () => {
+  if (sender.settings.liveKeyer) {
+    sender.clearBuffer()
+    $('send-input').value = ''
+  } else {
+    sender.stop()
+  }
+}
+$('send-copy-output').onclick = () => {
+  const plan = sender.plan ?? sender.currentPlan()
+  const outText = sender.settings.morseInput ? plan.decodedText : plan.morseText
+  if (outText) navigator.clipboard?.writeText?.(outText)?.catch?.(() => {})
+}
+$('send-download').onclick = () => {
+  const built = sender.buildWav()
+  if (!built) return
+  const href = URL.createObjectURL(built.blob)
+  const stamp = new Date().toISOString().slice(0, 19).replaceAll(':', '')
+  el('a', { href, download: `cw-send-${stamp}.wav` }).click()
+  setTimeout(() => URL.revokeObjectURL(href), 60_000)
+}
+$('send-loopback').onclick = () => {
+  const built = sender.buildWav()
+  if (!built) return
+  const filename = `cw-send-${sender.settings.wpm}wpm-${sender.settings.toneHz}hz.wav`
+  const file = typeof File !== 'undefined'
+    ? new File([built.blob], filename, { type: 'audio/wav' })
+    : Object.assign(built.blob, { name: filename })
+  sender.stop()
+  setTab('receive')
+  session.open(file)
+}
+
+addEventListener('keydown', (e) => {
+  if (tab !== 'send' || !sender.active) return
+  if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return
+  if (document.querySelector('dialog[open]')) return
+  if (e.key === 'Escape') {
+    e.preventDefault()
+    sender.stop()
+  }
+})
+
+function drawSend() {
+  const { settings, phase, liveArmed } = sender
+  const plan = sender.plan ?? sender.currentPlan()
+  const err = sender.error
+  $('send-error').hidden = !err
+  say('send-error', err ?? '')
+
+  say('send-input-label', settings.morseInput ? 'Morse input' : liveArmed ? 'Live keyer buffer' : 'Message')
+  $('send-input').placeholder = settings.morseInput
+    ? 'Type Morse code (e.g. -.-. --.- / -.. . / .-- .---- .- .--)'
+    : liveArmed
+      ? 'Type to transmit live CW (prosigns: <AR>, <BT>, <BK>, <KN>, <SK>)…'
+      : 'Type text to send as CW (e.g. CQ CQ DE W1AW K <BK>)…'
+  if (document.activeElement !== $('send-input')) $('send-input').value = settings.text
+
+  const tokCount = plan.tokens.length
+  say('send-stats', tokCount ? `${tokCount} character${tokCount === 1 ? '' : 's'} · ${(plan.totalMs / 1000).toFixed(1)} s` : '0 characters')
+  $('send-chips').hidden = settings.morseInput
+  $('send-clear').disabled = !settings.text && !sender.liveTokens.length
+
+  if (document.activeElement !== $('send-wpm')) $('send-wpm').value = String(settings.wpm)
+  say('send-dot-ms', `(${wpmToDotMs(settings.wpm)} ms dot)`)
+  if (document.activeElement !== $('send-farnsworth')) $('send-farnsworth').value = String(settings.farnsworthWpm)
+  $('send-farnsworth').max = String(settings.wpm)
+  say('send-spacing-mode', settings.farnsworthWpm < settings.wpm ? '(Farnsworth)' : '(standard)')
+  if (document.activeElement !== $('send-tone')) $('send-tone').value = String(settings.toneHz)
+
+  $('send-live').checked = settings.liveKeyer
+  $('send-morse-input').checked = settings.morseInput
+  $('send-show-text').checked = settings.showText
+
+  const showMonitor = phase === 'playing' || phase === 'paused' || liveArmed
+  $('send-monitor').hidden = !showMonitor
+  if (showMonitor) {
+    const badge = $('send-status-badge')
+    if (liveArmed) {
+      const busy = sender.activeTokenIndex >= 0 || sender.queuedCount > 0
+      badge.className = busy ? 'quiz-badge' : 'quiz-badge cal'
+      say('send-status-badge', busy ? 'Keying live' : 'Live ready')
+      const liveTotal = sender.liveTokens.length
+      const pending = sender.queuedCount + (sender.activeTokenIndex >= 0 ? 1 : 0)
+      say('send-progress-text', liveTotal ? `${sender.sentCount} sent · ${pending} queued` : 'Type above to transmit CW')
+      $('send-bar-fill').style.width = `${liveTotal > 0 ? Math.min(100, (sender.sentCount / liveTotal) * 100) : 0}%`
+      const key = `live|${liveTotal}|${sender.sentCount}|${sender.activeTokenIndex}`
+      put($('send-tokens'), key, (e) => {
+        e.replaceChildren(...sender.liveTokens.map((t, i) => {
+          const state = i < sender.sentCount ? 'sent' : i === sender.activeTokenIndex ? 'active' : 'queued'
+          const cls = `send-tok ${state}${t.wordBreakBefore ? ' word-start' : ''}`
+          return el('span', { className: cls, textContent: t.display })
+        }))
+      })
+    } else {
+      badge.className = phase === 'paused' ? 'quiz-badge cal' : 'quiz-badge'
+      say('send-status-badge', phase === 'paused' ? 'Paused' : 'Sending')
+      say('send-progress-text', `${(sender.atMs / 1000).toFixed(1)} / ${(plan.totalMs / 1000).toFixed(1)} s · ${sender.sentCount} / ${tokCount}`)
+      $('send-bar-fill').style.width = `${plan.totalMs > 0 ? Math.min(100, (sender.atMs / plan.totalMs) * 100) : 0}%`
+      const key = `compose|${plan.decodedText}|${sender.sentCount}|${sender.activeTokenIndex}`
+      put($('send-tokens'), key, (e) => {
+        e.replaceChildren(...plan.tokens.map((t, i) => {
+          const state = i < sender.sentCount ? 'sent' : i === sender.activeTokenIndex ? 'active' : 'queued'
+          const cls = `send-tok ${state}${t.wordBreakBefore ? ' word-start' : ''}`
+          return el('span', { className: cls, textContent: t.display })
+        }))
+      })
+    }
+  } else {
+    put($('send-tokens'), '', (e) => e.replaceChildren())
+  }
+
+  $('send-translation').hidden = !settings.showText
+  if (settings.showText) {
+    const outText = settings.morseInput ? plan.decodedText : plan.morseText
+    say('send-translation-label', settings.morseInput ? 'Decoded text' : 'Morse code')
+    say('send-output', outText || '—')
+    $('send-copy-output').disabled = !outText
+  } else {
+    say('send-output', '')
+  }
+
+  if (settings.liveKeyer) {
+    $('send-play').className = liveArmed ? 'pill on' : 'main'
+    say('send-play', liveArmed ? 'Stop live keyer' : 'Start live keyer')
+    say('send-stop', 'Clear buffer')
+    $('send-stop').disabled = !settings.text && !sender.liveTokens.length
+  } else {
+    $('send-play').className = 'main'
+    say('send-play', phase === 'playing' ? 'Pause' : phase === 'paused' ? 'Resume' : 'Send')
+    say('send-stop', 'Stop')
+    $('send-stop').disabled = phase !== 'playing' && phase !== 'paused'
+  }
+  $('send-download').disabled = tokCount === 0
+  $('send-loopback').disabled = tokCount === 0
 }
 
 let tab = tabFromLocation(globalThis.location)
 function setTab(next, { updateUrl = true } = {}) {
   if (tab === 'quiz' && next !== 'quiz') quiz.stop({ showResults: false })
+  if (tab === 'send' && next !== 'send') sender.stop()
   if (next !== tab) hideSelectionBar()
   tab = next
   if (updateUrl && globalThis.location && globalThis.history?.pushState) {
@@ -1324,7 +1552,11 @@ function setTab(next, { updateUrl = true } = {}) {
   draw()
 }
 for (const e of document.querySelectorAll('nav button')) e.onclick = () => setTab(e.dataset.tab)
+$('open-send').onclick = () => setTab('send')
+$('close-send').onclick = () => setTab('receive')
+$('send-open-quiz').onclick = () => setTab('quiz')
 $('open-quiz').onclick = () => setTab('quiz')
+$('quiz-open-send').onclick = () => setTab('send')
 $('close-quiz').onclick = () => setTab('receive')
 const syncTabFromLocation = () => setTab(tabFromLocation(globalThis.location), { updateUrl: false })
 addEventListener('popstate', syncTabFromLocation)
@@ -1344,7 +1576,7 @@ $('dismiss').onclick = () => session.dismiss()
 
 function draw() {
   played = session.played
-  drawTheme(); drawFrame(); drawSource(); drawView(); drawTelemetry(); drawCopy(); drawPlayer(); drawHistory(); drawSettings(); drawQuiz()
+  drawTheme(); drawFrame(); drawSource(); drawView(); drawTelemetry(); drawCopy(); drawPlayer(); drawHistory(); drawSettings(); drawQuiz(); drawSend()
   if (!$('selection-bar').hidden) updateSelectionBar()
 }
 let due = false
@@ -1357,7 +1589,10 @@ function changed() {
 let wasPlayerPlaying = false
 session.onchange = () => {
   const nowPlaying = session.player.playing
-  if (nowPlaying && !wasPlayerPlaying) quiz.stop({ showResults: true })
+  if (nowPlaying && !wasPlayerPlaying) {
+    quiz.stop({ showResults: true })
+    sender.stop()
+  }
   wasPlayerPlaying = nowPlaying
   changed()
 }
@@ -1375,7 +1610,7 @@ serviceWorker?.addEventListener('controllerchange', async () => {
   const page = await fetch('./').then((r) => r.text()).catch(() => '')
   const version = page.match(/data-version="([^"]*)"/)?.[1]
   if (!version || version === document.documentElement.dataset.version) return
-  if (session.untouched && quiz.phase === 'idle' && !document.querySelector('dialog[open]')) location.reload()
+  if (session.untouched && quiz.phase === 'idle' && !sender.active && !document.querySelector('dialog[open]')) location.reload()
   else session.offer('There is a new version of this page. Loading it clears the copy, and only bookmarks and saved transcripts keep their sound.', 'Load it', () => location.reload())
 })
 serviceWorker?.register('sw.js', { updateViaCache: 'none' }).then((registration) => {

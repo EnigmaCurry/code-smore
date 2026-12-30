@@ -49,6 +49,12 @@ It does what the [Android app](../android/README.md) does:
   pauses too, as far as the last hour goes back. Under History it can be read, played from any word, copied and saved
   as a WAV file. Saved again when more has come in, it takes the place of the first one, until the copy is cleared.
   An hour of sound takes 115 MB.
+- **Send CW** ([direct link](https://EnigmaCurry.github.io/code-smore/app/#send), or `#send` on any local server):
+  built-in offline Morse code sender supporting plain text with joined prosigns (`<AR>`, `<BT>`, `<BK>`, `<KN>`, `<SK>`,
+  `<AS>`, `<SOS>`) or raw Morse (`.- / ...`), configurable WPM, ARRL/PARIS Farnsworth spacing, and tone pitch with
+  click-free 5 ms raised-cosine key shaping, real-time send-as-you-type live keyer with type-ahead buffering, opt-in
+  Morse/decoded text view, 16 kHz WAV export, one-click **Open in Receiver** loopback, and the same radio-adapter output
+  safety check as replay.
 - **FECR Quiz** ([direct link](https://EnigmaCurry.github.io/code-smore/app/#quiz), or `#quiz` on any local server):
   built-in offline Fast Enough Character Recognition (WA7PGE) instant character recognition trainer and
   baseline reaction latency calibration, with presets or custom character sets, configurable WPM/tone/trials, an

@@ -185,7 +185,7 @@ export class Session {
   #monitor = null
   #monitorTurn = 0
   #monitorWarned = false
-  #quizAudio = false
+  #externalAudio = new Set()
   #devices = Promise.resolve()
 
   constructor() {
@@ -231,7 +231,7 @@ export class Session {
 
   /** Would nothing be lost with the page? The sound of what is not bookmarked would. */
   get untouched() {
-    return !this.live && !this.starting && !this.clip && !this.file && !this.#quizAudio && !this.transcript.messages.length && !this.library.messages.some((m) => m.run === this.#run)
+    return !this.live && !this.starting && !this.clip && !this.file && this.#externalAudio.size === 0 && !this.transcript.messages.length && !this.library.messages.some((m) => m.run === this.#run)
   }
 
   // -- where the sound comes from --
@@ -524,7 +524,7 @@ export class Session {
   #duckMonitor() {
     const m = this.#monitor
     if (!m) return
-    const want = m.ready && this.settings.simSound && !this.player.playing && !this.#quizAudio ? 1 : 0
+    const want = m.ready && this.settings.simSound && !this.player.playing && this.#externalAudio.size === 0 ? 1 : 0
     if (m.target === want) return
     m.target = want
     const now = m.context.currentTime
@@ -593,20 +593,27 @@ export class Session {
     return { sink }
   }
 
-  /** Marks whether quiz audio is active so live microphone capture deafens and simulated band ducks. */
-  setQuizAudio(active) {
+  /** Marks whether an external audio source (such as quiz or send) is active so live microphone capture deafens and simulated band ducks. */
+  setExternalAudio(source, active) {
     const on = Boolean(active)
-    if (this.#quizAudio === on) return
-    this.#quizAudio = on
+    if (this.#externalAudio.has(source) === on) return
+    if (on) this.#externalAudio.add(source)
+    else this.#externalAudio.delete(source)
     this.#deafen()
     this.#duckMonitor()
     this.onchange()
   }
 
+  /** Marks whether quiz audio is active so live microphone capture deafens and simulated band ducks. */
+  setQuizAudio(active) { this.setExternalAudio('quiz', active) }
+
+  /** Marks whether CW sender audio is active so live microphone capture deafens and simulated band ducks. */
+  setSendAudio(active) { this.setExternalAudio('send', active) }
+
   /** The microphone hears what the page plays: that was received before. */
   #deafen() {
     clearTimeout(this.deafening)
-    const on = (this.player.playing || this.#quizAudio) && this.settings.deaf && !!this.#receiving?.hearsPage
+    const on = (this.player.playing || this.#externalAudio.size > 0) && this.settings.deaf && !!this.#receiving?.hearsPage
     if (on) this.#worker.postMessage({ type: 'deaf', on })
     else this.deafening = setTimeout(() => this.#worker.postMessage({ type: 'deaf', on }), 700)       // until it has died away
   }
