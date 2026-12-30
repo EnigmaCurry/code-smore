@@ -46,7 +46,12 @@ header, .bar, .row { display: flex; align-items: center; gap: 6px; padding: 4px 
 .chip { border: 1px solid var(--line); border-radius: 8px; padding: 5px 14px; }
 .chip[aria-pressed=true] { background: var(--chosen); border-color: var(--chosen); color: var(--copy); }
 
+#source-row { flex-wrap: wrap; }
 #source { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; background: var(--back); border: 0; padding: 8px 4px; cursor: pointer; }
+#sim-preset { flex: 0 1 auto; min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; font-size: 14px; cursor: pointer; }
+#sim-sound { width: 36px; height: 36px; color: var(--copy); }
+#sim-sound svg { width: 20px; height: 20px; }
+#sim-sound.muted { color: var(--dim); }
 #show-waterfall { display: flex; align-items: center; gap: 5px; flex: none; padding: 4px 10px; font-size: 13px; color: var(--dim); white-space: nowrap; }
 #show-waterfall:hover { color: var(--text); }
 #show-waterfall svg { width: 16px; height: 16px; }
@@ -122,6 +127,7 @@ header, .bar, .row { display: flex; align-items: center; gap: 6px; padding: 4px 
   .logo { display: none; }
   #receive :is(h1, h2) { font-size: 17px; white-space: nowrap; }
   #receive :is(.bar, header, .row) { padding-left: 10px; gap: 2px; }
+  #sim-preset { font-size: 13px; padding: 3px 6px; }
 }
 @container (max-width: 300px) {
   #receive dd { font-size: 13px; }

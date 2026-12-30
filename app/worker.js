@@ -1,29 +1,36 @@
 // Decodes and keeps the recording, away from the page: neither waits for the other.
-import { Decoder } from './decoder.js'
+import { BandSim, Decoder, instantiate } from './decoder.js'
 import { RATE, Recording, Resampler } from './recording.js'
 
 const wasm = fetch(new URL('code_smore.wasm', import.meta.url)).then(async (r) => {
   if (!r.ok) throw new Error(`code_smore.wasm: ${r.status}`)
-  return WebAssembly.compile(await r.arrayBuffer())
+  return instantiate(await WebAssembly.compile(await r.arrayBuffer()))
 })
 wasm.catch(() => {})        // told when it is wanted
 
 const recording = new Recording()
 const BEHIND = 30           // seconds of sound not yet decoded: too slow
+const SIM_STEP_MS = 100
+const SIM_MAX_LAG_MS = 500
 let receiving = null
 let lock = { hz: null, width: 120 }
 let deaf = false
+let simSound = false
+let simPreset = 'quiet'
 
 class Receiving {
   pieces = []
   waiting = 0
   scheduled = false
   over = false
+  sim = null
+  timer = null
 
-  constructor(module, id, rate) {
+  constructor(exports, id, rate) {
+    this.exports = exports
     this.id = id
     this.offset = recording.seconds
-    this.decoder = new Decoder(module, RATE)
+    this.decoder = new Decoder(exports, RATE)
     this.resampler = new Resampler(rate)
     this.locked = lock
     if (lock.hz) this.decoder.lock(lock.hz, lock.width)
@@ -59,6 +66,28 @@ class Receiving {
     postMessage({ type: 'copy', id: this.id, offset: this.offset, copy, rows }, [rows.buffer])
   }
 
+  /** Live simulated CW band paced at 100 ms chunks with drift compensation. */
+  simulate({ preset, seedLo = 0, seedHi = 0 }) {
+    this.sim = new BandSim(this.exports, RATE, preset, seedLo, seedHi)
+    const chunk = Math.round(RATE * SIM_STEP_MS / 1000)
+    let nextDue = performance.now()
+    const tick = () => {
+      if (this.over || !this.sim) return
+      const now = performance.now()
+      if (now - nextDue > SIM_MAX_LAG_MS) nextDue = now
+      attempt(this.id, () => {
+        if (this.over || !this.sim) return
+        const samples = this.sim.next(chunk)
+        this.decode(samples, false)
+        if (simSound && !this.over) postMessage({ type: 'sim-audio', id: this.id, samples, rate: RATE }, [samples.buffer])
+      })
+      if (this.over || !this.sim) return
+      nextDue += SIM_STEP_MS
+      this.timer = setTimeout(tick, Math.max(0, nextDue - performance.now()))
+    }
+    tick()
+  }
+
   /** A whole recording, as fast as it goes, with room in between for what the user does. */
   async file(samples) {
     const step = RATE / 2
@@ -70,9 +99,17 @@ class Receiving {
     if (!this.over) this.close(true)
   }
 
+  stopSim() {
+    clearTimeout(this.timer)
+    this.timer = null
+    this.sim?.close()
+    this.sim = null
+  }
+
   close(finished = false) {
     if (this.over) return
     this.over = true
+    this.stopSim()
     if (receiving === this) receiving = null
     const copy = { ...this.decoder.close(), end: true }
     postMessage({ type: 'closed', id: this.id, offset: this.offset, copy, finished })
@@ -80,7 +117,12 @@ class Receiving {
 }
 
 function fail(id, why) {
-  if (receiving?.id === id) { receiving.over = true; receiving = null }
+  if (receiving?.id === id) {
+    receiving.over = true
+    receiving.stopSim()
+    receiving = null
+    simSound = false
+  }
   postMessage({ type: 'failed', id, why })
 }
 
@@ -94,20 +136,39 @@ const on = {
   open({ id, rate, port, samples }) {
     wanted = id
     return attempt(id, async () => {
-      const module = await wasm
+      const exports = await wasm
       if (wanted !== id) return           // stopped while it loaded
-      receiving = new Receiving(module, id, rate)
+      if (receiving) receiving.close()
+      receiving = new Receiving(exports, id, rate)
       const mine = receiving
       if (port) port.onmessage = ({ data }) => mine.take(data)
       else await mine.file(samples)
     })
   },
+  start({ id, rate = RATE, sim }) {
+    wanted = id
+    simPreset = sim?.preset ?? 'quiet'
+    simSound = Boolean(sim?.sound)
+    return attempt(id, async () => {
+      const exports = await wasm
+      if (wanted !== id) return           // stopped while it loaded
+      if (receiving) receiving.close()
+      receiving = new Receiving(exports, id, rate)
+      receiving.simulate({ ...sim, preset: simPreset })
+    })
+  },
   stop({ id }) {
     wanted = 0
+    simSound = false
     if (receiving) attempt(id, () => receiving.close())
   },
   lock({ hz, width }) { lock = { hz, width } },
   deaf({ on }) { deaf = on },
+  'sim-preset'({ preset }) {
+    simPreset = preset
+    receiving?.sim?.setPreset(preset)
+  },
+  'sim-sound'({ on }) { simSound = !!on },
   read({ ask, from, to }) {
     const pcm = recording.read(from, to)
     // the beginning of it may be gone

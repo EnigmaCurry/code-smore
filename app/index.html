@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" data-version="540128ab7cd8939ea63338e937a7a2bd96f1af52">
+<html lang="en" data-version="87fcea8d1a1dfed2b489bf6b3757bb394b59377b">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -25,6 +25,13 @@
     <div class="row" id="source-row">
       <span data-icon="mic" id="source-icon"></span>
       <select id="source" aria-label="Where the sound comes from"></select>
+      <select id="sim-preset" aria-label="Simulated band preset" hidden>
+        <option value="quiet" selected>Quiet QSO</option>
+        <option value="normal">Active band</option>
+        <option value="busy">Busy / QRM</option>
+        <option value="dx">Weak DX</option>
+      </select>
+      <button id="sim-sound" class="icon" aria-label="Mute the simulated band" aria-pressed="true" hidden></button>
       <input type="file" id="file" accept="audio/*,.flac,.wav,.ogg,.mp3,.m4a" hidden>
       <button id="show-waterfall" class="chip" aria-label="Show the waterfall" title="Show the waterfall" hidden><span id="waterfall-icon"></span><span>Waterfall</span></button>
       <span id="live">
@@ -65,9 +72,9 @@
   <section id="history" aria-label="History">
     <div class="bar">
       <h2>History</h2>
-      <button id="all" class="chip" aria-pressed="true">All</button>
-      <button id="bookmarks" class="chip" aria-pressed="false">Bookmarks</button>
+      <button id="bookmarks" class="chip" aria-pressed="true">Bookmarks</button>
       <button id="transcripts" class="chip" aria-pressed="false">Transcripts</button>
+      <button id="all" class="chip" aria-pressed="false">All</button>
       <button id="clear-history" class="icon" data-icon="delete" aria-label="Clear the history" title="Clear the history"></button>
     </div>
     <div id="past"></div>
