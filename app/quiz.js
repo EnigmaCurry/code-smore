@@ -69,7 +69,7 @@ export const DEFAULTS = Object.freeze({
 
 export const GRADE_MESSAGES = Object.freeze({
   'A+': 'Phenomenal! You nailed both speed and accuracy.',
-  A: 'Excellent work! Hit 100% accuracy within 1 dot for A+.',
+  A: 'Excellent work! Hit 100% accuracy within 1 dit for A+.',
   B: 'Great job! Keep honing your skills.',
   C: 'Good effort! Practice to improve both speed and accuracy.',
   D: 'Keep at it! You can do better with more focus.',
@@ -336,11 +336,11 @@ export function summarizeResults({ prompts, responses, reactionMs, dotMs, toneHz
   let message = GRADE_MESSAGES[grade]
   if (grade === 'A') {
     if (total > 0 && correct === total) {
-      message = 'Excellent work — 100% accuracy! Bring average correct reaction within 1 dot for A+.'
+      message = 'Excellent work — 100% accuracy! Bring average correct reaction within 1 dit for A+.'
     } else if (speedScore === 'Excellent') {
-      message = 'Excellent work and sub-dot speed! Hit 100% accuracy for A+.'
+      message = 'Excellent work and sub-dit speed! Hit 100% accuracy for A+.'
     } else {
-      message = 'Excellent work! Hit 100% accuracy within 1 dot for A+.'
+      message = 'Excellent work! Hit 100% accuracy within 1 dit for A+.'
     }
   }
 

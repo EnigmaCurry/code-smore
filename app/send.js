@@ -729,7 +729,7 @@ export class CwSender {
     const freshPlan = this.currentPlan()
     if (!freshPlan.tokens.length) {
       this.error = this.settings.morseInput
-        ? 'Enter Morse code using dots (.) and dashes (-).'
+        ? 'Enter Morse code using dits (.) and dahs (-).'
         : 'Enter at least one valid Morse character to send.'
       this.onchange()
       return false
@@ -1015,7 +1015,7 @@ export class CwSender {
     })
     if (!result) {
       this.error = this.settings.morseInput
-        ? 'Enter Morse code using dots (.) and dashes (-).'
+        ? 'Enter Morse code using dits (.) and dahs (-).'
         : 'Enter at least one valid Morse character to export.'
       this.onchange()
       return null

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" data-version="f3b165250f883f9270b9728bcf5ea1545b8f4061">
+<html lang="en" data-version="1d0d8df17855140a7e4a8bbf0839152e8009d898">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -152,13 +152,24 @@
       <h1>FECR Quiz</h1>
       <button id="quiz-open-send" class="pill"><span data-icon="send"></span><span>Send</span></button>
       <button id="close-quiz" class="pill"><span data-icon="back"></span><span>Back to Receive</span></button>
+      <button type="button" id="quiz-help" class="icon" data-icon="info" aria-label="How FECR Quiz works" title="How FECR Quiz works"></button>
       <button id="quiz-settings" class="icon" data-icon="settings" aria-label="Settings"></button>
     </header>
     <div id="quiz-body">
       <div class="quiz-wrap">
         <p id="quiz-error" class="quiz-error" role="alert" hidden></p>
         <div id="quiz-setup">
-          <p class="quiz-intro dim">Fast Enough Character Recognition (WA7PGE): hear a Morse character and answer as soon as you recognize it. Type with your physical keyboard to measure the best reaction time (or use the keypad below on touch devices), and calibrate your baseline first to subtract your personal input latency.</p>
+          <div class="quiz-overview">
+            <p class="quiz-lead"><strong>Fast Enough Character Recognition (WA7PGE)</strong> trains instant aural Morse reflex — hearing a character's sound and recognizing it immediately without counting dits and dahs or picturing symbols.</p>
+            <ol class="quiz-steps">
+              <li><strong>Calibrate baseline first</strong> (use a <strong>physical keyboard</strong> for the most accurate timing): measures your eye-to-finger key-press latency with a visual character and cue tone so physical typing delay is subtracted from your CW score.</li>
+              <li><strong>Listen &amp; answer blind</strong>: each character plays aurally with no visual Morse and no mid-quiz right/wrong distractions. The clock starts the instant the character finishes sounding (<code>net time = time after sound ends − baseline</code>; answering before the final element ends scores <code>0 ms</code>).</li>
+              <li><strong>Aim within 1 dit</strong>: in Morse, <code>3 dits</code> separate consecutive characters — recognizing a character within <strong>1 dit</strong> at your chosen WPM leaves <code>2 dits</code> of breathing room before the next character arrives (<code>100%</code> accuracy + <code>≤ 1 dit</code> average earns <strong>A+</strong> at any WPM).</li>
+            </ol>
+            <div class="quiz-overview-foot">
+              <button type="button" id="open-quiz-info" class="pill"><span data-icon="info"></span><span>How scoring works</span></button>
+            </div>
+          </div>
           <div class="quiz-field">
             <div class="quiz-label-row">
               <label for="quiz-chars">Characters</label>
@@ -292,6 +303,39 @@
   <label id="clear-marked-row"><span id="clear-marked-text"></span><input type="checkbox" id="clear-marked"></label>
   <label id="clear-transcripts-row"><span id="clear-transcripts-text"></span><input type="checkbox" id="clear-transcripts"></label>
   <div class="ends"><button class="text" data-close>Keep</button><button class="main" id="clear-yes">Delete</button></div>
+</dialog>
+<dialog id="quiz-info" aria-labelledby="quiz-info-title">
+  <div class="quiz-info-head">
+    <h2 id="quiz-info-title">How FECR Quiz works</h2>
+    <button type="button" id="close-quiz-info" class="icon" data-icon="close" data-close autofocus aria-label="Close"></button>
+  </div>
+  <div class="quiz-info-section">
+    <h3>Why “Fast Enough” Character Recognition?</h3>
+    <p>The WA7PGE method builds instant aural reflex: learning each character as a whole sound pattern rather than memorizing visual tables or counting dits and dahs. In standard Morse timing, consecutive characters are separated by <strong>3 dits</strong> of silence — recognizing a character within <strong>1 dit</strong> of net latency leaves <strong>2 dits</strong> of headroom before the next character arrives, enabling effortless head copy at your target speed.</p>
+  </div>
+  <div class="quiz-info-section">
+    <h3>Baseline Calibration &amp; Physical Keyboard</h3>
+    <p>Run <strong>Calibrate baseline</strong> before quizzing (or whenever you switch devices). A character flashes on screen together with a short cue tone so you press its key immediately, isolating your eye-to-finger motor and keyboard delay from CW recognition. Use a <strong>physical keyboard</strong> for the most accurate results — touchscreens add extra tap latency and jitter.</p>
+  </div>
+  <div class="quiz-info-section">
+    <h3>How Each Trial Is Timed</h3>
+    <ul class="quiz-info-list">
+      <li>After a short <strong>VVV</strong> audio warm-up, trials run completely blind with a <strong>500 ms</strong> pause between characters and no right/wrong distractions until the quiz finishes.</li>
+      <li>The timer starts the instant the character's sound ends and records <code>max(0, elapsed − baseline)</code>.</li>
+      <li><strong>Early recognition:</strong> if you recognize the character and answer before its final element finishes sounding, playback stops cleanly and the trial scores <code>0 ms</code>.</li>
+      <li><strong>Std dev</strong> measures how consistent your reaction latency is across trials — a smaller <strong>Std dev</strong> means steadier automatic reflex with fewer hesitation spikes.</li>
+    </ul>
+  </div>
+  <div class="quiz-info-section">
+    <h3>Speed Ratings &amp; Grades</h3>
+    <p id="quiz-info-live-dit" class="quiz-info-callout"></p>
+    <ul class="quiz-info-list">
+      <li><strong>Speed ratings</strong> (average net reaction on correct trials): <strong>Excellent</strong> (<code>≤ 1 dit</code>), <strong>Good</strong> (<code>≤ 2 dits</code>), <strong>Needs Improvement</strong> (<code>&gt; 2 dits</code>).</li>
+      <li><strong>Grades:</strong> <strong>A+</strong> requires <strong>100% accuracy</strong> with <strong>Excellent</strong> (<code>≤ 1 dit</code>) speed — reachable at any WPM once your reflex keeps pace with that speed's dit window. <strong>A</strong> (<code>90–100%</code>), <strong>B</strong> (<code>80–89%</code>), <strong>C</strong> (<code>70–79%</code>), <strong>D</strong> (<code>60–69%</code>), <strong>F</strong> (<code>&lt; 60%</code>).</li>
+      <li><strong>Review &amp; drill:</strong> on the results table, click or tap any character to hear its sound again at that run's speed and pitch, or use <strong>Practice missed</strong> to drill only the characters you missed.</li>
+    </ul>
+  </div>
+  <button type="button" class="main" data-close>Done</button>
 </dialog>
 </body>
 </html>
