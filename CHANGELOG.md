@@ -7,6 +7,63 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-29
+
+### Added
+
+- Simulated band mode across Web, Android, and CLI, powered by a shared
+  pure-Rust streaming CW band simulator (`code_smore::sim` / `BandSim`):
+  - Stateful multi-turn QSO operators (`CQ`, replies, `RST`/name/`QTH`/rig/`73`
+    exchanges, joined prosigns `<BK>`, `<KN>`, `<SK>`, four fist styles,
+    two-lane caller pitch offsets, disjoint multi-slot frequency windows, QSB
+    fading, shaped CW receiver noise floor, QRN static, and click-free 20 ms
+    raised-cosine preset crossfades).
+  - Four live presets: `Quiet QSO` (`quiet`, default single-QSO mode that
+    copies cleanly without pitch-lock), `Active band` (`normal`),
+    `Busy / QRM` (`busy`), and `Weak DX` (`dx`).
+  - Web app (`Simulated band` source): runs offline without
+    `navigator.mediaDevices` or microphone permission, shares the single
+    WebAssembly instance, and includes inline preset selection and a
+    replay-ducked live audio monitor gated by Digirig / radio-adapter safety
+    checks.
+  - Android app (`Simulated band` source): runs offline with zero runtime
+    permissions (`mediaPlayback` foreground service type for `targetSdk = 36`,
+    no network permission), inline preset pills and mute button, and
+    `SafeAudioTrack` non-USB speaker/headphone live monitoring.
+  - CLI (`code-smore receive --sim`): `--sim-preset <quiet|normal|busy|dx>`,
+    `--sim-seed`, `--sim-duration`, and `--sound` (`rodio` live audio monitor
+    paced by sink backpressure, plus clean silent exit on broken pipes).
+- `code-smore serve`: self-contained localhost static HTTP server hosting the
+  embedded WebAssembly web app (stamped with the binary's release version in
+  `index.html` and `sw.js`), binding `127.0.0.1:8080` by default with automatic
+  free-port fallback and auto-opening the default browser (`--port`, `--bind`,
+  `--no-open`). Embedded into GitHub Release binaries,
+  `cargo install code-smore` crates.io packages, and local / `nix develop` WASM
+  builds (falling back cleanly when `wasm32-unknown-unknown` or `lld` is
+  unavailable).
+- Headless README screenshots (`just screenshots`): zero-npm-dependency Firefox
+  WebDriver BiDi screenshot generator (`web/screenshots.mjs`) producing
+  deterministic 2× PNGs in `docs/screenshots/`, embedded in `README.md` and
+  `web/README.md`.
+
+### Changed
+
+- Web app: History sidebar tabs are now ordered `Bookmarks`, `Transcripts`,
+  `All` with `Bookmarks` selected by default.
+- `Cargo.toml` switched to an explicit `include` list so crates.io packages
+  bundle `web/site/` and `code_smore.wasm` for `code-smore serve` while
+  excluding `docs/`, `tests/`, `android/`, `ml/`, `receiver/`, and `sample/`;
+  `flake.nix` `devShell` adds `lld` and `nodejs`.
+
+### Fixed
+
+- Fixed Nix `stdenv.isLinux` / `stdenv.isDarwin` deprecation warnings in
+  `flake.nix` and Cargo's `redundant_homepage` manifest warning in `Cargo.toml`.
+
+### Full Changelog
+
+https://github.com/EnigmaCurry/code-smore/compare/v0.3.1...v0.4.0
+
 ## [0.3.1] - 2026-12-29
 
 ### Added
