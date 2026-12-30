@@ -61,10 +61,11 @@ export class BandSim {
   #handle
 
   /** wasm: exports from instantiate(), a WebAssembly.Instance, or a WebAssembly.Module. */
-  constructor(wasm, rate, preset = SIM_PRESETS.quiet, seedLo = 0, seedHi = 0) {
+  constructor(wasm, rate, preset = SIM_PRESETS.quiet, seedLo = 0, seedHi = 0, noise = true) {
     this.#wasm = instantiate(wasm)
     this.#handle = this.#wasm.sim_open(rate, presetId(preset), seedLo >>> 0, seedHi >>> 0)
     if (!this.#handle) throw new Error('Could not open the simulated band')
+    if (!noise) this.#wasm.sim_set_noise(this.#handle, 0)
   }
 
   /** Generates `count` mono f32 samples in [-0.98, 0.98], copied out of WASM linear memory. */
@@ -78,6 +79,12 @@ export class BandSim {
   setPreset(preset) {
     if (!this.#handle) return
     this.#wasm.sim_set_preset(this.#handle, presetId(preset))
+  }
+
+  /** Enables or disables the simulated receiver noise floor (~20 ms ramp mid-stream). */
+  setNoise(enabled) {
+    if (!this.#handle) return
+    this.#wasm.sim_set_noise(this.#handle, enabled ? 1 : 0)
   }
 
   close() {

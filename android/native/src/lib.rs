@@ -1,7 +1,7 @@
 //! The receiver's JNI face, for the Android app: class Decoder. A decoder
 //! handle is a Box<Receiver> (used from one thread at a time); a simulator
-//! handle is a Box<Mutex<SimState>> so the UI thread can switch presets live
-//! while the capture thread generates chunks.
+//! handle is a Box<Mutex<SimState>> so the UI thread can switch presets and
+//! noise floor live while the capture thread generates chunks.
 
 use std::sync::Mutex;
 
@@ -9,7 +9,7 @@ use code_smore_receiver::Receiver;
 use code_smore_receiver::sim::{BandSim, SimPreset};
 use jni::JNIEnv;
 use jni::objects::{JClass, JShortArray};
-use jni::sys::{jbyteArray, jfloat, jint, jlong, jstring};
+use jni::sys::{JNI_FALSE, jboolean, jbyteArray, jfloat, jint, jlong, jstring};
 
 struct SimState {
     sim: BandSim,
@@ -152,6 +152,20 @@ pub unsafe extern "system" fn Java_com_enigmacurry_code_1smore_Decoder_simSetPre
 }
 
 /// # Safety
+/// `handle` is from `simOpen`, and not yet closed.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_com_enigmacurry_code_1smore_Decoder_simSetNoise(
+    mut env: JNIEnv, _: JClass, handle: jlong, enabled: jboolean,
+) {
+    guarded(&mut env, (), |_| {
+        let mutex = unsafe { sim_state(handle) }?;
+        let mut state = mutex.lock().map_err(|_| "simulator lock poisoned".to_string())?;
+        state.sim.set_noise(enabled != JNI_FALSE);
+        Ok(())
+    })
+}
+
+/// # Safety
 /// `handle` is from `simOpen`, and not used again.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_com_enigmacurry_code_1smore_Decoder_simClose(
@@ -200,5 +214,41 @@ mod tests {
         let SimState { sim, buf } = &mut state;
         sim.fill_i16(&mut buf[..1600]);
         assert!(buf.iter().any(|&s| s != 0));
+    }
+
+    #[test]
+    fn sim_state_noise_toggle_silences_gaps_and_restores_noise() {
+        let rate = 16_000u32;
+        let sim = BandSim::new(rate, SimPreset::Quiet, 42);
+        let mut state = SimState { sim, buf: vec![0i16; 3200] };
+
+        // Disabling noise before sample 0 silences Quiet's initial 0.2 s delay.
+        state.sim.set_noise(false);
+        assert!(!state.sim.noise());
+        {
+            let SimState { sim, buf } = &mut state;
+            sim.fill_i16(&mut buf[..3200]);
+            assert!(buf.iter().all(|&s| s == 0));
+        }
+
+        // CW carrier still renders at full amplitude during key-down.
+        state.buf.resize(rate as usize, 0);
+        {
+            let SimState { sim, buf } = &mut state;
+            sim.fill_i16(buf);
+            let peak = buf.iter().map(|&s| s.unsigned_abs()).max().unwrap_or(0);
+            assert!(peak > 2500, "expected audible CW peak with noise disabled, got {peak}");
+        }
+
+        // Re-enabling noise mid-stream restores non-zero noise floor.
+        state.sim.set_noise(true);
+        assert!(state.sim.noise());
+        {
+            let SimState { sim, buf } = &mut state;
+            sim.fill_i16(&mut buf[..800]); // 50 ms ramp
+            sim.fill_i16(&mut buf[..3200]);
+            let zeros = buf[..3200].iter().filter(|&&s| s == 0).count();
+            assert!(zeros < 50, "expected restored noise floor, got {zeros} zeros");
+        }
     }
 }

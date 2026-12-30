@@ -145,6 +145,16 @@ pub unsafe extern "C" fn sim_set_preset(handle: *mut sim::BandSim, preset: u8) {
     unsafe { band_sim(handle) }.set_preset(preset);
 }
 
+/// Enables or disables the band simulator's receiver noise floor and QRN static
+/// (smooth ~20 ms raised-cosine ramp mid-stream; immediate before sample 0).
+///
+/// # Safety
+/// `handle` is from `sim_open`, and not yet closed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sim_set_noise(handle: *mut sim::BandSim, enabled: u8) {
+    unsafe { band_sim(handle) }.set_noise(enabled != 0);
+}
+
 /// Closes a band simulator handle. Null is a no-op.
 ///
 /// # Safety

@@ -1584,6 +1584,7 @@ test('Session simulated band works without navigator.mediaDevices, switches pres
     const session = new Session()
     assert.equal(session.settings.simPreset, 'quiet')
     assert.equal(session.settings.simSound, true)
+    assert.equal(session.settings.simNoise, true)
 
     // 1. Start SIM with no navigator.mediaDevices (offline / plain HTTP / no mic)
     session.choose(SIM)
@@ -1596,6 +1597,7 @@ test('Session simulated band works without navigator.mediaDevices, switches pres
     assert.ok(startMsg, 'expected start message to worker')
     assert.equal(startMsg.rate, RATE)
     assert.equal(startMsg.sim.preset, 'quiet')
+    assert.equal(startMsg.sim.noise, true)
     assert.equal(typeof startMsg.sim.seedLo, 'number')
     assert.equal(typeof startMsg.sim.seedHi, 'number')
     assert.ok(posted.some((m) => m.type === 'sim-sound' && m.on === true))
@@ -1605,6 +1607,14 @@ test('Session simulated band works without navigator.mediaDevices, switches pres
     session.set('simPreset', 'busy')
     assert.equal(JSON.parse(store.get('settings')).simPreset, 'busy')
     assert.deepEqual(posted.at(-1), { type: 'sim-preset', preset: 'busy' })
+
+    // 2b. Live noise-floor toggling persists and posts sim-noise to worker
+    session.set('simNoise', false)
+    assert.equal(JSON.parse(store.get('settings')).simNoise, false)
+    assert.deepEqual(posted.at(-1), { type: 'sim-noise', on: false })
+    session.set('simNoise', true)
+    assert.equal(JSON.parse(store.get('settings')).simNoise, true)
+    assert.deepEqual(posted.at(-1), { type: 'sim-noise', on: true })
 
     // 3. Incoming sim-audio chunks schedule contiguously and snap forward after tab lag
     const ctx = contexts[0]
@@ -1908,6 +1918,318 @@ test('Session SIM waits for initial enumerateDevices() before opening monitor Au
     session.stop()
   } finally {
     for (const [k, desc] of Object.entries(saved)) {
+      if (desc) Object.defineProperty(globalThis, k, desc)
+      else delete globalThis[k]
+    }
+  }
+})
+
+test('WASM BandSim.setNoise disables and re-enables the noise floor while preserving CW decoding', () => {
+  const wasm = new WebAssembly.Module(readFileSync(new URL('../site/code_smore.wasm', import.meta.url)))
+  const exports = instantiate(wasm)
+
+  // Starting with noise=false produces exact 0.0 during Quiet's initial 0.2 s delay
+  // while keeping full-amplitude CW that decodes cleanly through Decoder.
+  const sim = new BandSim(exports, RATE, 'quiet', 42, 0, false)
+  const dec = new Decoder(exports, RATE)
+  const initDelay = sim.next(3200)
+  assert.ok(initDelay.every((s) => s === 0), 'expected exact 0.0 during initial delay with noise=false')
+
+  let t = EMPTY
+  let exactZeroSamples = 0
+  let peak = 0
+  const take = (copyOut) => { t = add(t, copyOut, { offset: 0, epoch: 0, run: 1 }) }
+  take(dec.push(initDelay))
+  for (let i = 0; i < 218; i++) {
+    const samples = sim.next(1600)
+    for (let j = 0; j < samples.length; j++) {
+      const a = Math.abs(samples[j])
+      if (a === 0) exactZeroSamples++
+      if (a > peak) peak = a
+    }
+    take(dec.push(samples))
+  }
+  take(dec.close())
+
+  assert.ok(peak > 0.08, `expected normal CW amplitude with noise disabled, got peak ${peak}`)
+  assert.ok(exactZeroSamples > RATE * 4, `expected silent 0.0 gaps with noise disabled, got ${exactZeroSamples}`)
+  const decoded = t.messages.map(textOf).join(' ')
+  assert.ok(decoded.includes('CQ') && decoded.includes('DE'), `expected clean CQ/DE decode with noise disabled, got: ${JSON.stringify(decoded)}`)
+
+  // Toggling setNoise(true) mid-stream restores the noise floor; setNoise(false) silences gaps again.
+  sim.setNoise(true)
+  sim.next(800) // finish 20 ms ramp
+  const noisy = sim.next(4800)
+  const noisyZeros = noisy.filter((s) => s === 0).length
+  assert.ok(noisyZeros < 10, `expected continuous noise floor after setNoise(true), got ${noisyZeros} zeros`)
+
+  sim.setNoise(false)
+  sim.next(800) // finish 20 ms ramp
+  const quietAgain = sim.next(RATE * 2)
+  const quietZeros = quietAgain.filter((s) => s === 0).length
+  assert.ok(quietZeros > RATE / 4, `expected silent 0.0 gaps after setNoise(false), got ${quietZeros}`)
+  sim.close()
+})
+
+test('Session passes simNoise=false on start and app.js wires #sim-noise next to #sim-sound', async () => {
+  const html = readFileSync(new URL('../site/index.html', import.meta.url), 'utf8')
+  const sourceRow = html.match(/<div class="row" id="source-row">([\s\S]*?)<\/div>/)?.[1]
+  assert.ok(sourceRow, 'expected #source-row in index.html')
+  const soundPos = sourceRow.indexOf('id="sim-sound"')
+  const noisePos = sourceRow.indexOf('id="sim-noise"')
+  assert.ok(soundPos >= 0 && noisePos > soundPos, 'expected #sim-noise right after #sim-sound in #source-row')
+
+  class FakeElement {
+    constructor(tag) {
+      this.tagName = tag.toUpperCase()
+      this.id = ''
+      this.className = ''
+      this.attributes = new Map()
+      this.dataset = {}
+      this.childNodes = []
+      this.parentElement = null
+      this.hidden = false
+      this.disabled = false
+      this.value = ''
+      this.title = ''
+      this.checked = false
+      this.open = false
+      this.selectedIndex = 0
+      this.clientWidth = 0
+      this.clientHeight = 0
+      this.offsetWidth = 176
+      this.width = 0
+      this.height = 0
+      this.scrollHeight = 0
+      this.scrollTop = 0
+      const props = new Map()
+      this.style = {
+        setProperty: (k, v) => props.set(k, String(v)),
+        getPropertyValue: (k) => props.get(k) ?? '',
+      }
+      this.classList = {
+        add: (...names) => {
+          const set = new Set(this.className.split(/\s+/).filter(Boolean))
+          for (const n of names) set.add(n)
+          this.className = [...set].join(' ')
+        },
+        remove: (...names) => {
+          const drop = new Set(names)
+          this.className = this.className.split(/\s+/).filter((n) => n && !drop.has(n)).join(' ')
+        },
+        toggle: (name, force) => {
+          const has = this.classList.contains(name)
+          const want = force === undefined ? !has : Boolean(force)
+          if (want) this.classList.add(name)
+          else this.classList.remove(name)
+          return want
+        },
+        contains: (name) => this.className.split(/\s+/).includes(name),
+      }
+    }
+    get children() { return this.childNodes.filter((n) => n instanceof FakeElement) }
+    get childElementCount() { return this.children.length }
+    get firstElementChild() { return this.children[0] ?? null }
+    get lastElementChild() { return this.children.at(-1) ?? null }
+    get nextElementSibling() {
+      if (!this.parentElement) return null
+      const siblings = this.parentElement.children
+      const i = siblings.indexOf(this)
+      return i >= 0 ? siblings[i + 1] ?? null : null
+    }
+    get textContent() { return this.childNodes.map((n) => typeof n === 'string' ? n : n.textContent).join('') }
+    set textContent(v) {
+      for (const c of this.children) c.parentElement = null
+      this.childNodes = v === '' || v == null ? [] : [String(v)]
+    }
+    setAttribute(k, v) {
+      const s = String(v)
+      this.attributes.set(k, s)
+      if (k === 'id') this.id = s
+      if (k === 'class') this.className = s
+    }
+    getAttribute(k) { return this.attributes.get(k) ?? null }
+    removeAttribute(k) { this.attributes.delete(k) }
+    toggleAttribute(k, force) {
+      const want = force === undefined ? !this.attributes.has(k) : Boolean(force)
+      if (want) this.attributes.set(k, '')
+      else this.attributes.delete(k)
+      return want
+    }
+    append(...nodes) {
+      for (const n of nodes) {
+        if (n instanceof FakeElement) { n.remove(); n.parentElement = this; this.childNodes.push(n) }
+        else if (n != null) this.childNodes.push(String(n))
+      }
+    }
+    replaceChildren(...nodes) {
+      for (const c of this.children) c.parentElement = null
+      this.childNodes = []
+      this.append(...nodes)
+    }
+    insertBefore(node, ref) {
+      if (node instanceof FakeElement) { node.remove(); node.parentElement = this }
+      const idx = ref ? this.childNodes.indexOf(ref) : -1
+      if (idx >= 0) this.childNodes.splice(idx, 0, node)
+      else this.childNodes.push(node)
+      return node
+    }
+    remove() {
+      if (!this.parentElement) return
+      const i = this.parentElement.childNodes.indexOf(this)
+      if (i >= 0) this.parentElement.childNodes.splice(i, 1)
+      this.parentElement = null
+    }
+    replaceWith(node) {
+      if (!this.parentElement) return
+      const parent = this.parentElement
+      const i = parent.childNodes.indexOf(this)
+      if (node instanceof FakeElement) { node.remove(); node.parentElement = parent }
+      if (i >= 0) parent.childNodes.splice(i, 1, node)
+      this.parentElement = null
+    }
+    matches(sel) {
+      if (sel.startsWith('#')) return this.id === sel.slice(1)
+      if (sel.startsWith('.')) return this.classList.contains(sel.slice(1))
+      return this.tagName === sel.toUpperCase()
+    }
+    querySelectorAll(sel) {
+      const out = []
+      const walk = (el) => {
+        for (const c of el.children) {
+          if (c.matches(sel)) out.push(c)
+          walk(c)
+        }
+      }
+      walk(this)
+      return out
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] ?? null }
+    closest() { return null }
+    contains() { return false }
+    addEventListener() {}
+    focus() {}
+    showModal() {}
+    close() {}
+    getBoundingClientRect() { return { left: 0, top: 0, width: 100, height: 100 } }
+    getContext() {
+      return {
+        createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+        putImageData() {}, setTransform() {}, clearRect() {},
+        measureText: () => ({ width: 8 }), fillRect() {}, strokeText() {}, fillText() {},
+        save() {}, translate() {}, scale() {}, drawImage() {}, restore() {},
+        beginPath() {}, roundRect() {}, fill() {},
+      }
+    }
+  }
+
+  const byId = new Map()
+  const getEl = (id) => {
+    if (!byId.has(id)) {
+      const el = new FakeElement('div')
+      el.id = id
+      byId.set(id, el)
+    }
+    return byId.get(id)
+  }
+  const colorPicker = getEl('color-picker')
+  const shades = new FakeElement('div'); shades.className = 'shades'; shades.append(new FakeElement('i'))
+  const hues = new FakeElement('div'); hues.className = 'hues'; hues.append(new FakeElement('i'))
+  colorPicker.append(shades, hues, new FakeElement('input'))
+  getEl('problem').append(new FakeElement('span'))
+  const corner = new FakeElement('div'); corner.className = 'corner'
+  const themeMeta = { content: '' }
+
+  const store = new Map()
+  const storage = { getItem: (k) => store.has(k) ? store.get(k) : null, setItem: (k, v) => store.set(k, String(v)) }
+  const idbReq = (result) => { const r = { result }; queueMicrotask(() => r.onsuccess?.()); return r }
+  const fakeDb = { transaction: () => ({ objectStore: () => ({ getAll: () => idbReq([]) }) }) }
+
+  const posted = []
+  const frames = []
+  const flushFrames = () => { while (frames.length) frames.shift()() }
+  const propNames = ['Worker', 'document', 'localStorage', 'navigator', 'AudioContext', 'indexedDB', 'addEventListener', 'getComputedStyle', 'matchMedia', 'devicePixelRatio', 'requestAnimationFrame', 'setInterval']
+  const savedDescriptors = Object.fromEntries(propNames.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]))
+  const setGlobal = (k, value) => Object.defineProperty(globalThis, k, { value, configurable: true, writable: true })
+
+  setGlobal('Worker', class { postMessage(msg) { posted.push(msg) } })
+  setGlobal('localStorage', storage)
+  setGlobal('navigator', { mediaDevices: undefined })
+  setGlobal('AudioContext', undefined)
+  setGlobal('indexedDB', { open: () => idbReq(fakeDb) })
+  setGlobal('addEventListener', () => {})
+  setGlobal('getComputedStyle', () => ({ getPropertyValue: (name) => name === '--base' ? '176' : name === '--mono' ? 'monospace' : '#ffffff' }))
+  setGlobal('matchMedia', () => ({ matches: false }))
+  setGlobal('devicePixelRatio', 1)
+  setGlobal('requestAnimationFrame', (fn) => { frames.push(fn); return frames.length })
+  setGlobal('setInterval', () => 0)
+  setGlobal('document', {
+    documentElement: new FakeElement('html'),
+    body: new FakeElement('body'),
+    visibilityState: 'hidden',
+    activeElement: null,
+    getElementById: getEl,
+    createElement: (tag) => new FakeElement(tag),
+    createElementNS: (_ns, tag) => new FakeElement(tag),
+    addEventListener() {},
+    querySelector: (sel) => sel === 'meta[name=theme-color]' ? themeMeta : sel === '.corner' ? corner : null,
+    querySelectorAll: () => [],
+  })
+
+  try {
+    await import('../site/app.js?sim-noise-test')
+
+    // Hidden on default non-SIM source
+    assert.equal(getEl('sim-noise').hidden, true)
+    assert.equal(getEl('sim-sound').hidden, true)
+
+    // Selecting Simulated band shows #sim-noise in its enabled state
+    getEl('source').value = SIM
+    getEl('source').onchange()
+    flushFrames()
+    const noiseBtn = getEl('sim-noise')
+    assert.equal(noiseBtn.hidden, false)
+    assert.equal(noiseBtn.getAttribute('aria-pressed'), 'true')
+    assert.equal(noiseBtn.classList.contains('muted'), false)
+    assert.equal(noiseBtn.getAttribute('aria-label'), 'Disable the noise floor')
+    assert.equal(noiseBtn.title, 'Disable the noise floor')
+    const enabledPath = noiseBtn.querySelector('path')?.getAttribute('d') ?? ''
+    assert.ok(enabledPath.length > 0 && !enabledPath.includes('M4,4L20,20'))
+
+    // Clicking #sim-noise before starting persists simNoise=false and updates button state
+    noiseBtn.onclick()
+    flushFrames()
+    assert.equal(JSON.parse(store.get('settings')).simNoise, false)
+    assert.equal(noiseBtn.getAttribute('aria-pressed'), 'false')
+    assert.equal(noiseBtn.classList.contains('muted'), true)
+    assert.equal(noiseBtn.getAttribute('aria-label'), 'Enable the noise floor')
+    assert.equal(noiseBtn.title, 'Enable the noise floor')
+    const disabledPath = noiseBtn.querySelector('path')?.getAttribute('d') ?? ''
+    assert.ok(disabledPath.includes('M4,4L20,20'))
+
+    // Starting SIM with noise disabled sends sim.noise === false in 'start'
+    posted.length = 0
+    getEl('toggle').onclick()
+    await new Promise((r) => setTimeout(r, 0))
+    flushFrames()
+    const startMsg = posted.find((m) => m.type === 'start')
+    assert.ok(startMsg, 'expected start message')
+    assert.equal(startMsg.sim.noise, false)
+
+    // Toggling #sim-noise while live sends { type: 'sim-noise', on: true } then false
+    noiseBtn.onclick()
+    flushFrames()
+    assert.deepEqual(posted.at(-1), { type: 'sim-noise', on: true })
+    assert.equal(noiseBtn.getAttribute('aria-pressed'), 'true')
+    assert.equal(noiseBtn.classList.contains('muted'), false)
+
+    noiseBtn.onclick()
+    flushFrames()
+    assert.deepEqual(posted.at(-1), { type: 'sim-noise', on: false })
+    assert.equal(noiseBtn.getAttribute('aria-pressed'), 'false')
+    assert.equal(noiseBtn.classList.contains('muted'), true)
+  } finally {
+    for (const [k, desc] of Object.entries(savedDescriptors)) {
       if (desc) Object.defineProperty(globalThis, k, desc)
       else delete globalThis[k]
     }

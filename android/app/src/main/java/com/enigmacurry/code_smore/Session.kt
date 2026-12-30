@@ -171,6 +171,16 @@ class Session(private val app: Application) {
             prefs.edit { putBoolean("simSound", v) }
             receiving?.setSimSound(v)
         }
+    @Volatile private var simNoiseValue = prefs.getBoolean("simNoise", true)
+    private var simNoiseState by mutableStateOf(simNoiseValue)
+    var simNoise: Boolean
+        get() = simNoiseState
+        set(v) {
+            simNoiseValue = v
+            simNoiseState = v
+            prefs.edit { putBoolean("simNoise", v) }
+            receiving?.setSimNoise(v)
+        }
     /** The app is in sight. */
     var visible = false
 
@@ -340,6 +350,12 @@ class Session(private val app: Application) {
             }
         }
 
+        fun setSimNoise(on: Boolean) {
+            synchronized(simLock) {
+                if (simHandle != 0L) try { Decoder.simSetNoise(simHandle, on) } catch (_: IllegalStateException) {}
+            }
+        }
+
         fun setSimSound(on: Boolean) {
             monitor?.setEnabled(on)
         }
@@ -391,6 +407,10 @@ class Session(private val app: Application) {
                 val latestPreset = simPresetValue
                 if (latestPreset != initialPreset) {
                     try { Decoder.simSetPreset(handle, latestPreset.id) } catch (_: IllegalStateException) {}
+                }
+                val initialNoise = simNoiseValue
+                if (!initialNoise) {
+                    try { Decoder.simSetNoise(handle, false) } catch (_: IllegalStateException) {}
                 }
             }
             try {

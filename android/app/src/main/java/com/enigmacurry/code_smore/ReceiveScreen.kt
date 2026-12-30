@@ -174,6 +174,13 @@ private fun SimControls(session: Session) {
                 tint = if (session.simSound) GREEN else DIM,
             )
         }
+        IconButton({ session.simNoise = !session.simNoise }) {
+            Icon(
+                if (session.simNoise) Icons.noise else Icons.noiseOff,
+                if (session.simNoise) "Disable noise floor" else "Enable noise floor",
+                tint = if (session.simNoise) GREEN else DIM,
+            )
+        }
     }
 }
 

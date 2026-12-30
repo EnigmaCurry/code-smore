@@ -18,6 +18,8 @@ object Icons {
     val mic = icon("M12,3a3,3 0,0 1,3 3v5a3,3 0,0 1,-6 0v-5a3,3 0,0 1,3 -3zM5.5,11a6.5,6.5 0,0 0,13 0M12,17.5V21M9,21h6")
     val speaker = icon("M4,9.5v5h3.5l5,4.5V5l-5,4.5zM16,9a4.2,4.2 0,0 1,0 6M18.6,6.4a8,8 0,0 1,0 11.2")
     val speakerOff = icon("M4,9.5v5h3.5l5,4.5V5l-5,4.5zM16,9.5l5,5M21,9.5l-5,5")
+    val noise = icon("M3,12h2l2,-5l2.5,10l2.5,-11.5l2.5,13l2.5,-9.5l2,3h2")
+    val noiseOff = icon("M3,12h2l2,-5l2.5,10l2.5,-11.5l2.5,13l2.5,-9.5l2,3h2M4,4L20,20")
     val down = icon("M7,10l5,5l5,-5")
     val copy = icon("M9,3h10a2,2 0,0 1,2 2v10a2,2 0,0 1,-2 2h-10a2,2 0,0 1,-2 -2v-10a2,2 0,0 1,2 -2zM7,7H5a2,2 0,0 0,-2 2v10a2,2 0,0 0,2 2h10a2,2 0,0 0,2 -2v-2")
     val bookmark = icon("M6,3h12v18l-6,-5l-6,5z")

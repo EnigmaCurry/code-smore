@@ -61,7 +61,8 @@ The sound comes from:
   required. Choose an activity preset beside the source selector — **Quiet QSO** (default, a single clean QSO with two-lane
   pitch offset that copies cleanly without pitch-lock), or multi-signal **Active band**, **Busy / QRM**, and **Weak DX**
   presets that add concurrent QSOs across the passband to lock onto on the waterfall — to switch band conditions live with
-  a smooth crossfade, and toggle the speaker button to hear or mute the live audio. Waterfall pitch locking, two-lane copy,
+  a smooth crossfade, toggle the speaker button to hear or mute the live audio, and toggle the noise-floor button beside it
+  to disable or re-enable receiver static live. Waterfall pitch locking, two-lane copy,
   tap-to-replay, bookmarks, and saved transcripts all work identically to live radio capture.
 
 ## Before you replay with a radio connected

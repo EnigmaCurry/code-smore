@@ -25,7 +25,7 @@ noise — with four live presets: **Quiet QSO** (default, a single clean QSO wit
 two-lane pitch offset that copies cleanly without pitch-lock), plus multi-signal
 **Active band**, **Busy / QRM**, and **Weak DX** presets that add concurrent
 signals across the passband to lock onto on the waterfall, along with a live
-audio monitor toggle. It needs no microphone or network permission, feeds the
+audio monitor toggle and a noise-floor toggle. It needs no microphone or network permission, feeds the
 same waterfall, pitch lock, two-lane copy, 1-hour touch-to-replay, and bookmark
 pipeline as live radio audio, and keeps working in the background or
 Picture-in-Picture.

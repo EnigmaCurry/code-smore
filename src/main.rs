@@ -341,8 +341,9 @@ fn main() {
                     .unwrap_or_default();
                 let seed = sub_matches.get_one::<u64>("sim-seed").copied().unwrap_or_else(time_derived_seed);
                 let duration = sub_matches.get_one::<f32>("sim-duration").copied();
+                let no_noise = sub_matches.get_flag("sim-no-noise");
                 if let Some(model) = &model {
-                    match receive_sim(model, preset, seed, duration, sound, &opts) {
+                    match receive_sim(model, preset, seed, duration, sound, no_noise, &opts) {
                         Ok(SimEnd::Complete) => {}
                         Ok(SimEnd::BrokenPipe) => std::process::exit(0),
                         Err(e) => {
@@ -451,6 +452,7 @@ fn receive_sim(
     seed: u64,
     duration_s: Option<f32>,
     sound: bool,
+    no_noise: bool,
     opts: &receive::ReceiveOptions,
 ) -> anyhow::Result<SimEnd> {
     const SIM_RATE: u32 = 16_000;
@@ -480,6 +482,9 @@ fn receive_sim(
     let has_audio_monitor = false;
 
     let mut sim = BandSim::new(SIM_RATE, preset, seed);
+    if no_noise {
+        sim.set_noise(false);
+    }
     let mut dec = receive::build_decoder(model, SIM_RATE as f32, opts)?;
     let stdout = io::stdout();
     let mut sink = receive::ReceiveSink::new(stdout.lock(), opts);

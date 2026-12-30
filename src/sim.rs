@@ -1426,21 +1426,37 @@ pub struct BandSim {
     fade_pos: usize,
     noise_rms_start: f32,
     noise_rms_target: f32,
+    noise_enabled: bool,
+    noise_gate_start: f32,
+    noise_gate_target: f32,
+    noise_gate_pos: usize,
+    samples_rendered: u64,
 }
 
 impl BandSim {
     /// Create a new band simulator at `rate` Hz (clamped to `>= 3200`), with
-    /// the chosen [`SimPreset`] and deterministic `seed`.
+    /// the chosen [`SimPreset`] and deterministic `seed`, with the receiver
+    /// noise floor enabled by default.
     ///
     /// Passing `seed == 0` mixes a fixed non-zero default seed so `0` is valid
     /// and deterministic.
     pub fn new(rate: u32, preset: SimPreset, seed: u64) -> Self {
+        Self::with_noise(rate, preset, seed, true)
+    }
+
+    /// Create a new band simulator with explicit initial `noise_enabled` state.
+    ///
+    /// When `noise_enabled` is `false`, the additive receiver noise floor and
+    /// QRN static start at exact `0.0` from sample 0 while CW station
+    /// amplitudes remain at their normal reference levels.
+    pub fn with_noise(rate: u32, preset: SimPreset, seed: u64, noise_enabled: bool) -> Self {
         let rate = rate.max(MIN_RATE);
         let mut rng = Rng::new(seed);
         let noise = BandNoise::new(rate, preset);
         let noise_rms = noise.noise_rms;
         let slots = build_slots(rate, preset, noise_rms, &mut rng);
         let fade_len = ((0.020 * rate as f32).round() as usize).max(1);
+        let gate = if noise_enabled { 1.0 } else { 0.0 };
         Self {
             rate,
             inv_rate: 1.0 / rate as f64,
@@ -1453,7 +1469,41 @@ impl BandSim {
             fade_pos: fade_len,
             noise_rms_start: noise_rms,
             noise_rms_target: noise_rms,
+            noise_enabled,
+            noise_gate_start: gate,
+            noise_gate_target: gate,
+            noise_gate_pos: fade_len,
+            samples_rendered: 0,
         }
+    }
+
+    /// Enable or disable the additive receiver noise floor and QRN static.
+    ///
+    /// Station carrier amplitudes are preserved using the preset's reference
+    /// noise floor. When called before any samples are rendered, the gate
+    /// snaps immediately so sample 0 begins cleanly; once audio is streaming,
+    /// toggling smoothly ramps over ~20 ms (raised cosine) so transitions are
+    /// click-free even if toggled mid-ramp.
+    pub fn set_noise(&mut self, enabled: bool) {
+        if enabled == self.noise_enabled {
+            return;
+        }
+        self.noise_enabled = enabled;
+        let target = if enabled { 1.0 } else { 0.0 };
+        if self.samples_rendered == 0 {
+            self.noise_gate_start = target;
+            self.noise_gate_target = target;
+            self.noise_gate_pos = self.fade_len;
+        } else {
+            self.noise_gate_start = self.noise_gate_weight();
+            self.noise_gate_target = target;
+            self.noise_gate_pos = 0;
+        }
+    }
+
+    /// Whether the simulated receiver noise floor is enabled.
+    pub const fn noise(&self) -> bool {
+        self.noise_enabled
     }
 
     /// Switch the band activity preset live with a smooth ~20 ms crossfade.
@@ -1535,7 +1585,20 @@ impl BandSim {
     }
 
     #[inline]
+    fn noise_gate_weight(&self) -> f32 {
+        if self.noise_gate_pos < self.fade_len {
+            let t = self.noise_gate_pos as f32 / self.fade_len as f32;
+            let w = 0.5 - 0.5 * (PI * t).cos();
+            self.noise_gate_start + (self.noise_gate_target - self.noise_gate_start) * w
+        } else {
+            self.noise_gate_target
+        }
+    }
+
+    #[inline]
     fn next_sample(&mut self) -> f32 {
+        self.samples_rendered = self.samples_rendered.saturating_add(1);
+
         let (old_w, new_w, noise_rms) = if self.fade_pos < self.fade_len {
             let t = (self.fade_pos + 1) as f32 / self.fade_len as f32;
             let new_w = 0.5 - 0.5 * (PI * t).cos();
@@ -1550,7 +1613,27 @@ impl BandSim {
             (0.0, 1.0, self.noise.noise_rms)
         };
 
-        let mut sum = self.noise.next_sample(&mut self.rng, noise_rms);
+        let noise_gate = if self.noise_gate_pos < self.fade_len {
+            let t = (self.noise_gate_pos + 1) as f32 / self.fade_len as f32;
+            let w = 0.5 - 0.5 * (PI * t).cos();
+            self.noise_gate_pos += 1;
+            if self.noise_gate_pos == self.fade_len {
+                self.noise_gate_target
+            } else {
+                self.noise_gate_start + (self.noise_gate_target - self.noise_gate_start) * w
+            }
+        } else {
+            self.noise_gate_target
+        };
+
+        // Keep BandNoise filter & PRNG state warm across mute/unmute, gating
+        // only its additive output so key-up pauses are exact 0.0 when muted.
+        let raw_noise = self.noise.next_sample(&mut self.rng, noise_rms);
+        let mut sum = if noise_gate > 0.0 {
+            noise_gate * raw_noise
+        } else {
+            0.0
+        };
         let rate_f = self.rate as f32;
         let inv_rate = self.inv_rate;
 
@@ -1926,6 +2009,187 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn noise_disabled_before_sample_zero_is_silent_in_gaps_and_preserves_cw_amplitude() {
+        let rate = 16_000u32;
+        let mut with_noise = BandSim::new(rate, SimPreset::Quiet, 42);
+        assert!(with_noise.noise());
+
+        let mut no_noise = BandSim::new(rate, SimPreset::Quiet, 42);
+        no_noise.set_noise(false);
+        assert!(!no_noise.noise());
+
+        let mut via_ctor = BandSim::with_noise(rate, SimPreset::Quiet, 42, false);
+        assert!(!via_ctor.noise());
+
+        // Quiet has a 0.2 s (3200 sample) initial pre-key-down delay.
+        let delay_len = (0.2 * rate as f32).round() as usize;
+        let mut init_noisy = vec![0.0f32; delay_len];
+        let mut init_clean = vec![0.0f32; delay_len];
+        let mut init_ctor = vec![0.0f32; delay_len];
+        with_noise.fill_f32(&mut init_noisy);
+        no_noise.fill_f32(&mut init_clean);
+        via_ctor.fill_f32(&mut init_ctor);
+
+        assert!(
+            init_clean.iter().all(|&s| s == 0.0),
+            "expected exact 0.0 during initial delay when noise disabled before sample 0"
+        );
+        assert_eq!(init_clean, init_ctor);
+        assert!(
+            init_noisy.iter().any(|&s| s.abs() > 0.01),
+            "expected audible noise floor when noise is enabled"
+        );
+
+        // Next 2 seconds cover active CW keying and inter-element gaps.
+        let mut body_clean = vec![0.0f32; (rate as usize) * 2];
+        let mut body_ctor = vec![0.0f32; (rate as usize) * 2];
+        no_noise.fill_f32(&mut body_clean);
+        via_ctor.fill_f32(&mut body_ctor);
+        assert_eq!(body_clean, body_ctor);
+
+        let expected_amp = no_noise.slots[0].op_a.amp;
+        let peak = body_clean.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
+        assert!(
+            peak > expected_amp * 0.8 && peak > 0.08,
+            "expected full CW carrier amplitude (~{expected_amp:.3}), got peak {peak:.4}"
+        );
+        // Pure inter-element / inter-character gaps must be exact 0.0.
+        let exact_zeros = body_clean.iter().filter(|&&s| s == 0.0).count();
+        assert!(
+            exact_zeros > (rate as usize) / 4,
+            "expected exact 0.0 samples during CW key-up gaps, got only {exact_zeros}"
+        );
+
+        // Switching presets while noise is disabled must keep noise off and
+        // preserve full-amplitude CW signals for the new preset's slots.
+        for preset in [SimPreset::Normal, SimPreset::Busy, SimPreset::Dx, SimPreset::Quiet] {
+            no_noise.set_preset(preset);
+            assert!(!no_noise.noise());
+            assert!(
+                no_noise.noise.noise_rms > 0.01,
+                "reference noise_rms must remain non-zero for {preset:?}"
+            );
+            let mut buf = vec![0.0f32; (rate as usize) * 2];
+            no_noise.fill_f32(&mut buf);
+            let p = buf.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
+            let ref_amp = no_noise.slots[0].op_a.amp;
+            assert!(
+                ref_amp > 0.05 && p > 0.04,
+                "{preset:?} with noise disabled: expected full-amplitude CW (ref_amp={ref_amp:.3}, peak={p:.4})"
+            );
+        }
+
+        // In Quiet preset with noise still disabled, key-up gaps after fade must be exact 0.0.
+        let mut quiet_buf = vec![0.0f32; (rate as usize) * 2];
+        no_noise.fill_f32(&mut quiet_buf);
+        assert!(
+            quiet_buf.iter().filter(|&&s| s == 0.0).count() > (rate as usize) / 4,
+            "expected exact 0.0 gaps after preset switch while noise disabled"
+        );
+    }
+
+    #[test]
+    fn set_noise_mid_stream_is_click_free() {
+        for rate in [16_000u32, 48_000u32] {
+            let mut worst_wave_delta = 0.0f32;
+            let mut worst_noise_delta = 0.0f32;
+            let pre_len = (rate as usize) / 2;
+            let span_len = (rate as usize) / 25; // 40 ms spanning the 20 ms ramp
+            let half_ramp = ((0.010 * rate as f32).round() as usize).max(1);
+            let mut pre = vec![0.0f32; pre_len];
+            let mut post_off = vec![0.0f32; span_len];
+            let mut post_on = vec![0.0f32; span_len];
+            let mut mid_ramp = vec![0.0f32; half_ramp];
+            let mut post_reversal = vec![0.0f32; span_len];
+
+            // 1. Full waveform continuity on Quiet across 50 seeds: off, on, and mid-ramp reversal.
+            for seed in 1..=50u64 {
+                let mut sim = BandSim::new(rate, SimPreset::Quiet, seed);
+                sim.fill_f32(&mut pre);
+                let last_pre = pre[pre.len() - 1];
+
+                sim.set_noise(false);
+                sim.fill_f32(&mut post_off);
+                worst_wave_delta = worst_wave_delta.max((post_off[0] - last_pre).abs());
+                for w in post_off.windows(2) {
+                    worst_wave_delta = worst_wave_delta.max((w[1] - w[0]).abs());
+                }
+
+                let last_off = post_off[post_off.len() - 1];
+                sim.set_noise(true);
+                sim.fill_f32(&mut post_on);
+                worst_wave_delta = worst_wave_delta.max((post_on[0] - last_off).abs());
+                for w in post_on.windows(2) {
+                    worst_wave_delta = worst_wave_delta.max((w[1] - w[0]).abs());
+                }
+
+                let last_on = post_on[post_on.len() - 1];
+                sim.set_noise(false);
+                sim.fill_f32(&mut mid_ramp);
+                worst_wave_delta = worst_wave_delta.max((mid_ramp[0] - last_on).abs());
+                for w in mid_ramp.windows(2) {
+                    worst_wave_delta = worst_wave_delta.max((w[1] - w[0]).abs());
+                }
+                let last_mid = mid_ramp[mid_ramp.len() - 1];
+                sim.set_noise(true);
+                sim.fill_f32(&mut post_reversal);
+                worst_wave_delta = worst_wave_delta.max((post_reversal[0] - last_mid).abs());
+                for w in post_reversal.windows(2) {
+                    worst_wave_delta = worst_wave_delta.max((w[1] - w[0]).abs());
+                }
+            }
+
+            // 2. Across all 4 presets (including multi-carrier Busy/Dx with QRN),
+            // isolate the gated noise contribution via a bit-locked noise-off twin
+            // so normal multi-carrier slew does not mask any noise-gate step.
+            let mut clean_pre = vec![0.0f32; pre_len];
+            let mut clean_off = vec![0.0f32; span_len];
+            let mut clean_on = vec![0.0f32; span_len];
+            for (idx, preset) in [SimPreset::Quiet, SimPreset::Normal, SimPreset::Busy, SimPreset::Dx]
+                .into_iter()
+                .enumerate()
+            {
+                for seed in 1..=20u64 {
+                    let s = seed + (idx as u64) * 1000;
+                    let mut sim = BandSim::new(rate, preset, s);
+                    let mut clean = BandSim::with_noise(rate, preset, s, false);
+                    sim.fill_f32(&mut pre);
+                    clean.fill_f32(&mut clean_pre);
+                    let last_n = pre[pre.len() - 1] - clean_pre[clean_pre.len() - 1];
+
+                    sim.set_noise(false);
+                    sim.fill_f32(&mut post_off);
+                    clean.fill_f32(&mut clean_off);
+                    let mut prev = last_n;
+                    for (&a, &b) in post_off.iter().zip(clean_off.iter()) {
+                        let cur = a - b;
+                        worst_noise_delta = worst_noise_delta.max((cur - prev).abs());
+                        prev = cur;
+                    }
+
+                    sim.set_noise(true);
+                    sim.fill_f32(&mut post_on);
+                    clean.fill_f32(&mut clean_on);
+                    for (&a, &b) in post_on.iter().zip(clean_on.iter()) {
+                        let cur = a - b;
+                        worst_noise_delta = worst_noise_delta.max((cur - prev).abs());
+                        prev = cur;
+                    }
+                }
+            }
+
+            assert!(
+                worst_wave_delta < 0.09,
+                "rate {rate}: expected click-free set_noise max |delta| < 0.09, got {worst_wave_delta:.4}"
+            );
+            assert!(
+                worst_noise_delta < 0.09,
+                "rate {rate}: expected click-free noise-gate max |delta| < 0.09 across all presets, got {worst_noise_delta:.4}"
+            );
         }
     }
 }

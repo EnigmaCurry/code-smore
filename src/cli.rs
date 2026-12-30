@@ -290,6 +290,12 @@ pub fn app() -> Command {
                         .help("Duration in seconds for --sim (runs faster than real-time unless --sound is set)"),
                 )
                 .arg(
+                    Arg::new("sim-no-noise")
+                        .long("sim-no-noise")
+                        .action(clap::ArgAction::SetTrue)
+                        .help("Disable the simulated receiver noise floor and QRN static"),
+                )
+                .arg(
                     Arg::new("stdin-format")
                         .long("stdin-format")
                         .value_name("FORMAT")

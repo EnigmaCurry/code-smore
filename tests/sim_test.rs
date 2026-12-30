@@ -310,3 +310,35 @@ fn cli_receive_sim_json_exits_zero_silently_on_broken_pipe() {
         "expected empty stderr on BrokenPipe, got {stderr_str:?}"
     );
 }
+
+#[test]
+fn cli_receive_sim_no_noise_decodes_cleanly() {
+    let bin = env!("CARGO_BIN_EXE_code-smore");
+
+    let out = Command::new(bin)
+        .args([
+            "receive",
+            "--sim",
+            "--sim-preset",
+            "quiet",
+            "--sim-seed",
+            "42",
+            "--sim-duration",
+            "18",
+            "--sim-no-noise",
+            "--no-preview",
+        ])
+        .output()
+        .expect("run code-smore receive --sim --sim-no-noise");
+    assert!(
+        out.status.success(),
+        "--sim-no-noise failed: status={:?} stderr={}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).expect("valid utf8 stdout");
+    assert!(
+        stdout.contains("CQ") && stdout.contains("DE"),
+        "expected clean CW copy with --sim-no-noise, got: {stdout:?}"
+    );
+}

@@ -18,7 +18,7 @@ export const FILE = 'file'
 export const SIM = 'sim'
 const END = { tokens: [], guess: '', pitch: null, end: true, signal: false, level: -100, telemetry: {} }
 
-const DEFAULTS = { width: 120, size: 22, guess: false, letters: true, dits: false, view: 'tall', minimized: false, rising: true, zoom: 1, screenOn: true, deaf: true, source: '', output: '', theme: null, mode: 'dark', simPreset: 'quiet', simSound: true }
+const DEFAULTS = { width: 120, size: 22, guess: false, letters: true, dits: false, view: 'tall', minimized: false, rising: true, zoom: 1, screenOn: true, deaf: true, source: '', output: '', theme: null, mode: 'dark', simPreset: 'quiet', simSound: true, simNoise: true }
 
 /** Tightens [from, to] to the selected character slice of a boundary word using keyingOf, with proportional fallback. */
 function trimWordBounds(pcm, pcmFrom, word, { startCol, endCol }, { hz, wpm }, trimStart, trimEnd) {
@@ -218,6 +218,7 @@ export class Session {
     if (name === 'screenOn') this.#stayAwake()
     if (name === 'deaf') this.#deafen()
     if (name === 'simPreset' && this.live && this.#receiving?.sim) this.#worker.postMessage({ type: 'sim-preset', preset: value })
+    if (name === 'simNoise' && this.live && this.#receiving?.sim) this.#worker.postMessage({ type: 'sim-noise', on: Boolean(value) })
     if ((name === 'simSound' || name === 'output') && this.live && this.#receiving?.sim) this.#syncSimMonitor()
     this.onchange()
   }
@@ -435,7 +436,7 @@ export class Session {
     this.dismiss()
     const receiving = this.#begin({ sim: true, hearsPage: false })
     const { seedLo, seedHi } = this.#simSeed()
-    this.#worker.postMessage({ type: 'start', id: receiving.id, rate: RATE, sim: { preset: this.settings.simPreset, seedLo, seedHi } })
+    this.#worker.postMessage({ type: 'start', id: receiving.id, rate: RATE, sim: { preset: this.settings.simPreset, noise: Boolean(this.settings.simNoise), seedLo, seedHi } })
     await this.#syncSimMonitor()
   }
 

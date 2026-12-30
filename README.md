@@ -292,8 +292,8 @@ Available at [EnigmaCurry.github.io/code-smore/app/](https://EnigmaCurry.github.
   (decoded faster than real time), or **Simulated band** (built-in offline CW
   band simulator with live-switchable activity presets — **Quiet QSO** by
   default for clean single-QSO copy, plus multi-signal **Active band**, **Busy /
-  QRM**, and **Weak DX** presets for practicing waterfall pitch-lock — and a
-  radio-safe live audio monitor).
+  QRM**, and **Weak DX** presets for practicing waterfall pitch-lock — a live
+  noise-floor toggle, and a radio-safe live audio monitor).
 - **Offline and radio-safe**: strict CSP plus offline service worker. Before
   replaying audio or unmuting the simulated band when a radio sound adapter
   (such as a Digirig) may be connected, the app prompts so playback does not
@@ -323,8 +323,8 @@ build instructions are in [android/README.md](android/README.md):
   over other apps.
 - **Audio sources**: phone microphone, USB audio adapter, **System audio** from
   other apps (Android 10+), or **Simulated band** (built-in offline CW band
-  simulator with activity presets and safe live audio monitoring, requiring no
-  microphone permission).
+  simulator with activity presets, a live noise-floor toggle, and safe live audio
+  monitoring, requiring no microphone permission).
 - **Safe replay routing**: replay audio is routed to headphones or the phone
   speaker and never to a USB audio device, preventing accidental VOX/Digirig
   keying.
@@ -368,6 +368,8 @@ hardware:
   a time-derived seed).
 - `--sim-duration <SEC>`: finite duration in seconds; runs faster than real
   time unless `--sound` is set (omit for a continuous real-time stream).
+- `--sim-no-noise`: disable the simulated receiver noise floor and QRN static
+  while keeping CW stations at normal amplitude.
 - `--sound`: play the live simulated band through your default speaker or
   headphones while decoding (requires the `audio` feature, enabled by default).
 

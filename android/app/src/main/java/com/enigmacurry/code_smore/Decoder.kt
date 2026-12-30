@@ -20,10 +20,11 @@ object Decoder {
     /** Returns the last of the copy. */
     @JvmStatic external fun close(handle: Long): String
 
-    /** Built-in CW band simulator. Handles are thread-safe between [simNext] and [simSetPreset]. */
+    /** Built-in CW band simulator. Handles are thread-safe between [simNext], [simSetPreset], and [simSetNoise]. */
     @JvmStatic external fun simOpen(rate: Int, preset: Int, seed: Long): Long
     @JvmStatic external fun simNext(handle: Long, out: ShortArray, count: Int)
     @JvmStatic external fun simSetPreset(handle: Long, preset: Int)
+    @JvmStatic external fun simSetNoise(handle: Long, enabled: Boolean)
     @JvmStatic external fun simClose(handle: Long)
 }
 

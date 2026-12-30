@@ -17,6 +17,7 @@ let lock = { hz: null, width: 120 }
 let deaf = false
 let simSound = false
 let simPreset = 'quiet'
+let simNoise = true
 
 class Receiving {
   pieces = []
@@ -67,8 +68,8 @@ class Receiving {
   }
 
   /** Live simulated CW band paced at 100 ms chunks with drift compensation. */
-  simulate({ preset, seedLo = 0, seedHi = 0 }) {
-    this.sim = new BandSim(this.exports, RATE, preset, seedLo, seedHi)
+  simulate({ preset, seedLo = 0, seedHi = 0, noise = true }) {
+    this.sim = new BandSim(this.exports, RATE, preset, seedLo, seedHi, noise)
     const chunk = Math.round(RATE * SIM_STEP_MS / 1000)
     let nextDue = performance.now()
     const tick = () => {
@@ -149,12 +150,13 @@ const on = {
     wanted = id
     simPreset = sim?.preset ?? 'quiet'
     simSound = Boolean(sim?.sound)
+    simNoise = sim?.noise ?? true
     return attempt(id, async () => {
       const exports = await wasm
       if (wanted !== id) return           // stopped while it loaded
       if (receiving) receiving.close()
       receiving = new Receiving(exports, id, rate)
-      receiving.simulate({ ...sim, preset: simPreset })
+      receiving.simulate({ ...sim, preset: simPreset, noise: simNoise })
     })
   },
   stop({ id }) {
@@ -167,6 +169,10 @@ const on = {
   'sim-preset'({ preset }) {
     simPreset = preset
     receiving?.sim?.setPreset(preset)
+  },
+  'sim-noise'({ on }) {
+    simNoise = Boolean(on)
+    receiving?.sim?.setNoise(simNoise)
   },
   'sim-sound'({ on }) { simSound = !!on },
   read({ ask, from, to }) {
