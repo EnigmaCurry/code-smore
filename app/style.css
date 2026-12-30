@@ -76,15 +76,21 @@ header, .bar, .row { display: flex; align-items: center; gap: 6px; padding: 4px 
 .chip { border: 1px solid var(--line); border-radius: 8px; padding: 5px 14px; }
 .chip[aria-pressed=true] { background: var(--chosen); border-color: var(--chosen); color: var(--copy); }
 
-#source-row { flex-wrap: wrap; }
-#source { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; background: var(--back); border: 0; padding: 8px 4px; cursor: pointer; }
+#source-row { flex-wrap: wrap; align-content: flex-start; padding-top: 8px; padding-bottom: 7px; }
+#waterfall-view { display: inline-flex; align-items: center; justify-content: center; gap: 5px; flex: none; min-width: 78px; height: 36px; padding: 0 10px; font-size: 13px; color: var(--copy); border-color: color-mix(in srgb, var(--copy) 45%, var(--line)); white-space: nowrap; }
+#waterfall-view.off { color: var(--dim); border-color: var(--line); }
+#waterfall-view:hover { color: var(--text); }
+#waterfall-view svg { width: 16px; height: 16px; }
+#source { flex: 0 1 auto; min-width: 0; height: 36px; overflow: hidden; text-overflow: ellipsis; background: var(--back); border: 0; padding: 0 4px; cursor: pointer; }
 #sim-preset { flex: 0 1 auto; min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; font-size: 14px; cursor: pointer; }
 #sim-sound, #sim-noise { width: 36px; height: 36px; color: var(--copy); }
 #sim-sound svg, #sim-noise svg { width: 20px; height: 20px; }
 #sim-sound.muted, #sim-noise.muted { color: var(--dim); }
-#show-waterfall { display: flex; align-items: center; gap: 5px; flex: none; padding: 4px 10px; font-size: 13px; color: var(--dim); white-space: nowrap; }
-#show-waterfall:hover { color: var(--text); }
-#show-waterfall svg { width: 16px; height: 16px; }
+@media (max-width: 420px) {
+  #source-row { padding-left: 10px; gap: 4px; }
+  #waterfall-view { min-width: 36px; width: 36px; padding: 0; }
+  #waterfall-label { display: none; }
+}
 #live { margin-left: auto; padding-right: 8px; display: flex; align-items: center; gap: 9px; }
 #time { font-family: var(--mono); }
 .rec { background: var(--red); }
@@ -92,14 +98,18 @@ header, .bar, .row { display: flex; align-items: center; gap: 6px; padding: 4px 
 .level i { display: block; height: 100%; width: 0; border-radius: 3px; background: var(--copy); }
 .level i.loud { background: var(--red); }
 
-#scale { position: relative; height: 30px; flex: none; font-size: 12px; overflow: hidden; }
-#scale span { position: absolute; top: 2px; transform: translateX(-50%); }
+#scale { position: relative; height: 30px; flex: none; font-size: 12px; overflow: hidden; cursor: pointer; touch-action: pan-y; user-select: none; }
+#scale.locked { cursor: ew-resize; }
+#scale span { position: absolute; top: 2px; transform: translateX(-50%); pointer-events: none; }
 #scale span:first-child { transform: translateX(3px); }
 #scale span:nth-child(10) { transform: translateX(calc(-100% - 3px)); }
-#scale i { position: absolute; bottom: 0; width: 1px; height: 7px; background: var(--text); }
-#scale b { position: absolute; bottom: 0; margin-left: -6px; border: 6px solid transparent; border-top: 10px solid var(--mark); border-bottom: 0; }
+#scale i { position: absolute; bottom: 0; width: 1px; height: 7px; background: var(--text); pointer-events: none; }
+#scale b { position: absolute; bottom: 0; margin-left: -7px; border: 7px solid transparent; border-top: 11px solid var(--mark); border-bottom: 0; transform-origin: center bottom; transition: transform .1s ease, filter .1s ease; }
+#scale.locked:hover b, #scale.dragging b { transform: scale(1.18); filter: brightness(1.15); }
 :root { --fall: 150px; }
-#waterfall { position: relative; height: var(--fall); flex: none; cursor: crosshair; touch-action: manipulation; border-bottom: 1px solid var(--line); overflow: hidden; }
+#waterfall { position: relative; height: var(--fall); flex: none; cursor: crosshair; touch-action: pan-y; user-select: none; border-bottom: 1px solid var(--line); overflow: hidden; }
+#waterfall.locked { cursor: grab; }
+#waterfall.dragging, #scale.dragging { cursor: grabbing; }
 @media (min-width: 1000px) and (min-height: 800px) { :root { --fall: 220px; } }
 #picture { width: 100%; height: 100%; display: block; }
 /* darker behind letters */
@@ -110,17 +120,9 @@ header, .bar, .row { display: flex; align-items: center; gap: 6px; padding: 4px 
 #band { position: absolute; top: 0; bottom: 0; border: solid var(--call); border-width: 0 1.5px; pointer-events: none; }
 #unlock { position: absolute; top: 60%; padding: 3px 8px; border: 1px solid var(--mark); border-radius: 6px; background: color-mix(in srgb, var(--back) 85%, transparent); color: var(--mark); font: 13px var(--mono); white-space: nowrap; }
 
-.view { width: 32px; height: 28px; display: grid; place-items: center; border-radius: 6px; color: var(--dim); flex: none; }
-.view:hover { color: var(--text); background: color-mix(in srgb, var(--text) 10%, transparent); }
-.view svg { width: 20px; height: 20px; }
-/* over the corner of the waterfall, which is right before it */
-.corner { position: relative; height: 0; }
-.corner .view { position: absolute; right: 42px; bottom: 7px; background: color-mix(in srgb, var(--back) 75%, transparent); }
-.corner .minimize { right: 6px; }
 /* what lies over the waterfall is kept off the newest */
 .rising #picture { transform: scaleY(-1); }
 .rising #hint { bottom: auto; top: 4px; }
-.rising .corner .view { bottom: calc(var(--fall) - 35px); }
 /* as wide as its zoom, if that leaves enough for the rest */
 #tall { --base: 116px; position: relative; width: calc(var(--base) * var(--zoom, 1)); max-width: calc(100% - 250px); flex: none; display: flex; flex-direction: column; border-left: 1px solid var(--line); }
 @media (min-width: 1000px) {
@@ -160,14 +162,12 @@ header, .bar, .row { display: flex; align-items: center; gap: 6px; padding: 4px 
   #open-send, #open-quiz { padding: 7px 9px; }
 }
 @container (max-width: 400px) {
-  #show-waterfall span:last-child { display: none; }
-  #show-waterfall { padding: 5px 7px; }
   #live { gap: 6px; padding-right: 4px; }
 }
 @container (max-width: 375px) {
   .logo { display: none; }
   #receive :is(h1, h2) { font-size: 17px; white-space: nowrap; }
-  #receive :is(.bar, header, .row) { padding-left: 10px; gap: 2px; }
+  #receive :is(.bar, header) { padding-left: 10px; gap: 2px; }
   #sim-preset { font-size: 13px; padding: 3px 6px; }
 }
 @container (max-width: 300px) {
@@ -178,13 +178,8 @@ header, .bar, .row { display: flex; align-items: center; gap: 6px; padding: 4px 
   #receive .pill:not(#open-send):not(#open-quiz) { padding: 7px 10px; }
   #receive .pill:not(#open-send):not(#open-quiz) svg { display: none; }
 }
-#tall .bar { padding: 4px; gap: 2px; }
-@media (max-width: 999.9px) {
-  #tall .bar { flex-wrap: wrap; justify-content: end; padding: 1px 4px; }
-  #tall .bar .view { height: 24px; }
-  #tall #pitch { order: 1; flex: 1 0 100%; padding: 1px; }
-}
-#pitch { flex: 1; min-width: 0; padding: 4px; color: var(--dim); font: 13px var(--mono); white-space: nowrap; }
+#tall .bar { padding: 4px 6px; }
+#pitch { flex: 1; min-width: 0; padding: 4px; color: var(--dim); font: 13px var(--mono); white-space: nowrap; text-align: center; }
 #pitch.on { color: var(--mark); }
 #keying { flex: 1; min-height: 0; width: 100%; display: block; background: var(--deep); cursor: pointer; }
 
