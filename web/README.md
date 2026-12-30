@@ -49,6 +49,10 @@ It does what the [Android app](../android/README.md) does:
   pauses too, as far as the last hour goes back. Under History it can be read, played from any word, copied and saved
   as a WAV file. Saved again when more has come in, it takes the place of the first one, until the copy is cleared.
   An hour of sound takes 115 MB.
+- **FECR Quiz**: built-in offline Fast Enough Character Recognition (WA7PGE) instant character recognition trainer and
+  baseline reaction latency calibration, with presets or custom character sets, configurable WPM/tone/trials, an
+  on-screen keypad for touch devices alongside physical keyboard input, per-character timing breakdown, focused
+  practice for missed characters, and the same radio-adapter output safety check as replay.
 
 The sound comes from:
 

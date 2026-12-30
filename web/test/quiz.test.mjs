@@ -1,0 +1,1038 @@
+// node --test web/test/quiz.test.mjs
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import test from 'node:test'
+import {
+  buildPrompts,
+  DEFAULTS,
+  detectPreset,
+  FecrQuiz,
+  GRADE_MESSAGES,
+  MORSE_MAP,
+  normalizeCharSet,
+  PRESETS,
+  Quiz,
+  raisedCosineEnvelope,
+  rampSamples,
+  summarizeResults,
+  synthesizeMorsePcm,
+  synthesizeTonePcm,
+  wpmToDotMs,
+} from '../site/quiz.js'
+import { Session, SIM } from '../site/session.js'
+
+/** Deterministic PRNG (Mulberry32) for reproducible shuffle/random tests. */
+function makeRng(seed) {
+  let a = seed >>> 0
+  return () => {
+    a |= 0
+    a = (a + 0x6d2b79f5) | 0
+    let t = Math.imul(a ^ (a >>> 15), 1 | a)
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+test('MORSE_MAP, wpmToDotMs, normalizeCharSet, and presets match CLI', () => {
+  assert.equal(Quiz, FecrQuiz)
+  assert.equal(Object.keys(MORSE_MAP).length, 45)
+  assert.equal(MORSE_MAP.A, '.-')
+  assert.equal(MORSE_MAP.V, '...-')
+  assert.equal(MORSE_MAP['0'], '-----')
+  assert.equal(MORSE_MAP['@'], '.--.-.')
+  assert.equal(MORSE_MAP['('], '-.--.')
+  assert.equal(MORSE_MAP[')'], '-.--.-')
+
+  assert.equal(wpmToDotMs(20), 60)
+  assert.equal(wpmToDotMs(17), 70)
+  assert.equal(wpmToDotMs(18), 66)
+  assert.equal(wpmToDotMs(12), 100)
+  assert.equal(wpmToDotMs(60), 20)
+  assert.equal(wpmToDotMs(5), 240)
+  assert.equal(wpmToDotMs(2000), 1)
+
+  assert.equal(normalizeCharSet('a b c a ! ? # z 1 1'), 'ABC!?Z1')
+  assert.equal(normalizeCharSet(''), '')
+  assert.equal(normalizeCharSet('   $$$  '), '')
+  assert.equal(PRESETS.alnum, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890')
+  assert.equal(PRESETS.letters, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ')
+  assert.equal(PRESETS.numbers, '0123456789')
+  assert.equal(PRESETS.punct, '.,?!-/@()')
+  assert.equal(detectPreset(PRESETS.alnum), 'alnum')
+  assert.equal(detectPreset(PRESETS.letters.toLowerCase()), 'letters')
+  assert.equal(detectPreset('AEIOU'), 'custom')
+})
+
+test('synthesizeTonePcm applies exact 5 ms raised-cosine Hann ramp and sustain peak', () => {
+  const rate = 44100
+  const durMs = 60
+  const expectedSamples = Math.floor((rate * durMs) / 1000) // 2646
+  const ramp = rampSamples(expectedSamples, rate) // round(0.005 * 44100) = 221
+  assert.equal(ramp, 221)
+  assert.equal(raisedCosineEnvelope(0, expectedSamples, ramp), 0)
+  assert.equal(raisedCosineEnvelope(expectedSamples - 1, expectedSamples, ramp), 0)
+  assert.equal(raisedCosineEnvelope(ramp, expectedSamples, ramp), 1)
+  assert.equal(raisedCosineEnvelope(expectedSamples - ramp - 1, expectedSamples, ramp), 1)
+  assert.ok(Math.abs(raisedCosineEnvelope(Math.floor(ramp / 2), expectedSamples, ramp) - 0.5) < 0.02)
+
+  // Very short tone clamps ramp to floor(totalSamples / 2)
+  assert.equal(rampSamples(10, rate), 5)
+  assert.equal(rampSamples(1, rate), 0)
+
+  const pcm = synthesizeTonePcm(durMs, 600, rate)
+  assert.ok(pcm instanceof Float32Array)
+  assert.equal(pcm.length, expectedSamples)
+  assert.equal(pcm[0], 0)
+  assert.equal(pcm[pcm.length - 1], 0)
+
+  // Peak in sustain region reaches ~1.0
+  let sustainPeak = 0
+  for (let i = ramp; i < expectedSamples - ramp; i++) {
+    sustainPeak = Math.max(sustainPeak, Math.abs(pcm[i]))
+  }
+  assert.ok(sustainPeak > 0.999 && sustainPeak <= 1.0, `expected sustain peak ~1, got ${sustainPeak}`)
+
+  // Symmetry of envelope around endpoints
+  const e10 = raisedCosineEnvelope(10, expectedSamples, ramp)
+  const eEnd10 = raisedCosineEnvelope(expectedSamples - 1 - 10, expectedSamples, ramp)
+  assert.ok(Math.abs(e10 - eEnd10) < 1e-12)
+})
+
+test('synthesizeMorsePcm produces exact element, intra-char, inter-char, and word gap durations', () => {
+  const rate = 1000 // 1 sample per ms for exact sample-count verification
+  const dotMs = 60
+
+  // 'A' = '.-' -> dot(60) + intra(60) + dash(180) = 300 ms
+  const aPcm = synthesizeMorsePcm('A', { dotMs, toneHz: 250, sampleRate: rate })
+  assert.equal(aPcm.length, 300)
+  // Intra-character gap [60, 120) must be exact silence
+  for (let i = 60; i < 120; i++) assert.equal(aPcm[i], 0, `expected silence at sample ${i}`)
+  // Tone regions must have non-zero energy
+  assert.ok(aPcm.slice(10, 50).some((v) => Math.abs(v) > 0.5))
+  assert.ok(aPcm.slice(130, 290).some((v) => Math.abs(v) > 0.5))
+
+  // 'E T' -> E(60) + wordGap(420) + T(180) = 660 ms
+  const etWords = synthesizeMorsePcm('E T', { dotMs, toneHz: 250, sampleRate: rate })
+  assert.equal(etWords.length, 60 + 420 + 180)
+  for (let i = 60; i < 480; i++) assert.equal(etWords[i], 0)
+
+  // 'ET' -> E(60) + charGap(180) + T(180) = 420 ms
+  const etChars = synthesizeMorsePcm('ET', { dotMs, toneHz: 250, sampleRate: rate })
+  assert.equal(etChars.length, 60 + 180 + 180)
+  for (let i = 60; i < 240; i++) assert.equal(etChars[i], 0)
+
+  // 'VVV' -> 3 * ('...-' = 4*60 + 3*60 + 180 = 600ms? Wait: 3 dots(180) + 1 dash(180) + 3 intra(180) = 540ms) + 2*charGap(180)
+  // V = '...-': 60+60+60+60+60+60+180 = 540 ms; VVV = 3*540 + 2*180 = 1980 ms
+  const vvv = synthesizeMorsePcm('VVV', { dotMs, toneHz: 250, sampleRate: rate })
+  assert.equal(vvv.length, 3 * 540 + 2 * 180)
+
+  // Unknown characters only -> empty
+  assert.equal(synthesizeMorsePcm('$$$', { dotMs, toneHz: 250, sampleRate: rate }).length, 0)
+})
+
+test('buildPrompts supports shuffle-deck and true-random modes', () => {
+  const rng = makeRng(42)
+  // Shuffle deck: 4 chars, 12 trials -> each char appears exactly 3 times
+  const deck = buildPrompts('ABCD', 12, false, rng)
+  assert.equal(deck.length, 12)
+  const counts = Object.fromEntries(['A', 'B', 'C', 'D'].map((c) => [c, 0]))
+  for (const ch of deck) counts[ch]++
+  assert.deepEqual(counts, { A: 3, B: 3, C: 3, D: 3 })
+
+  // Shuffle deck with remainder: 4 chars, 10 trials -> every char appears 2 or 3 times
+  const deckRem = buildPrompts('abcd', 10, false, makeRng(7))
+  assert.equal(deckRem.length, 10)
+  const remCounts = Object.fromEntries(['A', 'B', 'C', 'D'].map((c) => [c, 0]))
+  for (const ch of deckRem) remCounts[ch]++
+  assert.deepEqual(Object.values(remCounts).sort(), [2, 2, 3, 3])
+
+  // Randomize with replacement: length matches trials, all members from charSet, counts can be unbalanced
+  const rand = buildPrompts('AB', 40, true, makeRng(1234))
+  assert.equal(rand.length, 40)
+  assert.ok(rand.every((c) => c === 'A' || c === 'B'))
+  const aCount = rand.filter((c) => c === 'A').length
+  assert.ok(aCount > 0 && aCount < 40 && aCount !== 20)
+
+  // Empty charset or 0 trials
+  assert.deepEqual(buildPrompts('', 10, false), [])
+  assert.deepEqual(buildPrompts('AB', 0, false), [])
+})
+
+test('summarizeResults computes per-character averages, sorting, speed ratings, grades, and calibration', () => {
+  // Per-character avgCorrectMs divides by timesCorrect (not count), avgIncorrectMs divides by timesIncorrect
+  const res = summarizeResults({
+    prompts: ['A', 'A', 'A', 'B', 'B', 'C'],
+    responses: [true, true, false, true, true, false],
+    reactionMs: [40, 80, 300, 100, 140, 250],
+    dotMs: 60,
+    calibration: false,
+    baselineMs: 500,
+  })
+
+  assert.equal(res.total, 6)
+  assert.equal(res.correct, 4)
+  assert.equal(res.incorrect, 2)
+  assert.ok(Math.abs(res.percentageCorrect - (4 / 6) * 100) < 1e-9)
+  assert.equal(res.totalMs, 910)
+  assert.equal(res.avgCorrectMs, (40 + 80 + 100 + 140) / 4) // 90 ms
+  assert.equal(res.avgIncorrectMs, (300 + 250) / 2) // 275 ms
+  assert.equal(res.speedScore, 'Good') // 60 < 90 <= 120
+  assert.equal(res.grade, 'D') // 66.7% -> D
+  assert.equal(res.message, GRADE_MESSAGES.D)
+  assert.equal(res.baselineMs, 500)
+  assert.equal(res.calibratedBaselineMs, null)
+
+  // Row sorting: timesIncorrect asc, then avgCorrectMs asc (null treated as Infinity), then character
+  assert.deepEqual(res.rows.map((r) => r.character), ['B', 'A', 'C'])
+  const rowA = res.rows.find((r) => r.character === 'A')
+  assert.equal(rowA.count, 3)
+  assert.equal(rowA.timesCorrect, 2)
+  assert.equal(rowA.timesIncorrect, 1)
+  assert.equal(rowA.avgCorrectMs, 60) // (40 + 80) / 2, NOT / 3!
+  assert.equal(rowA.avgIncorrectMs, 300) // 300 / 1, NOT / 3!
+  assert.equal(rowA.morse, '.-')
+
+  const rowB = res.rows.find((r) => r.character === 'B')
+  assert.equal(rowB.avgCorrectMs, 120)
+  assert.equal(rowB.avgIncorrectMs, null)
+
+  const rowC = res.rows.find((r) => r.character === 'C')
+  assert.equal(rowC.avgCorrectMs, null)
+  assert.equal(rowC.avgIncorrectMs, 250)
+  assert.deepEqual(res.missedCharacters, ['A', 'C'])
+
+  // Grade matrix: A+, A, B, C, D, F and speed thresholds (<= dotMs, <= 2*dotMs, > 2*dotMs)
+  const mk = (correctCount, total, rt, dotMs = 60) => summarizeResults({
+    prompts: Array.from({ length: total }, () => 'E'),
+    responses: Array.from({ length: total }, (_, i) => i < correctCount),
+    reactionMs: Array.from({ length: total }, () => rt),
+    dotMs,
+  })
+  assert.equal(mk(10, 10, 60).speedScore, 'Excellent')
+  assert.equal(mk(10, 10, 60).grade, 'A+')
+  assert.equal(mk(9, 10, 60).grade, 'A+')
+  assert.equal(mk(9, 10, 61).speedScore, 'Good')
+  assert.equal(mk(9, 10, 61).grade, 'A')
+  assert.equal(mk(9, 10, 120).speedScore, 'Good')
+  assert.equal(mk(9, 10, 121).speedScore, 'Needs Improvement')
+  assert.equal(mk(9, 10, 121).grade, 'A')
+  assert.equal(mk(8, 10, 50).grade, 'B')
+  assert.equal(mk(7, 10, 50).grade, 'C')
+  assert.equal(mk(6, 10, 50).grade, 'D')
+  assert.equal(mk(5, 10, 50).grade, 'F')
+  assert.equal(mk(0, 5, 0).speedScore, 'Needs Improvement')
+  assert.equal(mk(0, 5, 0).grade, 'F')
+
+  // Calibration mode
+  const cal = summarizeResults({
+    prompts: ['A', 'B', 'C'],
+    responses: [true, true, true],
+    reactionMs: [410, 460, 480],
+    dotMs: 60,
+    calibration: true,
+    baselineMs: 500,
+  })
+  assert.equal(cal.calibration, true)
+  assert.equal(cal.baselineMs, 0)
+  assert.equal(cal.calibratedBaselineMs, 450)
+})
+
+test('FecrQuiz controller timing: warmup VVV, early answer 0 ms, baseline clamping, calibration, and Escape', async () => {
+  let clock = 1000
+  const timers = []
+  const playedPcms = []
+  let stopCount = 0
+  let pendingAudio = null
+  const audioStates = []
+  const store = new Map()
+  const storage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+  }
+
+  const audio = {
+    sampleRate: 1000,
+    preparedSink: null,
+    async prepare(sink) { this.preparedSink = sink },
+    play(pcm) {
+      playedPcms.push(pcm.length)
+      return new Promise((resolve) => {
+        pendingAudio = { resolve }
+      })
+    },
+    stop() {
+      stopCount++
+      if (pendingAudio) {
+        const p = pendingAudio
+        pendingAudio = null
+        p.resolve(false)
+      }
+    },
+  }
+  const finishAudio = () => {
+    const p = pendingAudio
+    pendingAudio = null
+    p?.resolve(true)
+  }
+  const fireTimer = () => {
+    const t = timers.shift()
+    if (t && !t.cancelled) t.fn()
+  }
+
+  const quiz = new FecrQuiz({
+    prepareOutput: async () => ({ sink: 'usb-headphones' }),
+    onAudioActive: (active) => audioStates.push(active),
+    audio,
+    now: () => clock,
+    setTimer: (fn, ms) => { const entry = { fn, ms, cancelled: false }; timers.push(entry); return entry },
+    clearTimer: (entry) => { if (entry) entry.cancelled = true },
+    rng: makeRng(1),
+    storage,
+  })
+
+  quiz.set('characters', 'ET')
+  quiz.set('trials', 3)
+  quiz.set('wpm', 20)
+  quiz.set('baselineMs', 500)
+  assert.equal(JSON.parse(store.get('quiz')).characters, 'ET')
+  assert.equal(JSON.parse(store.get('quiz')).trials, 3)
+
+  // Start normal quiz: plays VVV warmup first
+  const startPromise = quiz.start({ calibration: false })
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.equal(audio.preparedSink, 'usb-headphones')
+  assert.equal(quiz.phase, 'warmup')
+  assert.deepEqual(audioStates, [true])
+  assert.equal(playedPcms.length, 1) // VVV = 1980 samples at 1000 Hz
+  assert.equal(playedPcms[0], 1980)
+
+  // Finish VVV -> enters 500 ms gap before trial 1
+  finishAudio()
+  await startPromise
+  assert.equal(quiz.phase, 'gap')
+  assert.equal(timers[0].ms, 500)
+
+  // Trial 1: answer EARLY while playing -> 0 ms reaction and audio cut off cleanly
+  fireTimer()
+  assert.equal(quiz.phase, 'playing')
+  const prompt0 = quiz.currentPrompt
+  const stopsBefore = stopCount
+  const fb0 = quiz.submitAnswer(prompt0.toLowerCase())
+  assert.equal(fb0.correct, true)
+  assert.equal(fb0.reactionMs, 0)
+  assert.equal(stopCount, stopsBefore + 1)
+  assert.equal(quiz.phase, 'gap')
+
+  // Trial 2: wait for character audio to finish, answer 620 ms later -> 620 - 500 = 120 ms
+  fireTimer()
+  assert.equal(quiz.phase, 'playing')
+  const prompt1 = quiz.currentPrompt
+  clock = 2000
+  finishAudio()
+  await new Promise((r) => setTimeout(r, 0))
+  assert.equal(quiz.phase, 'awaiting')
+  clock = 2620
+  const fb1 = quiz.submitAnswer(prompt1)
+  assert.equal(fb1.correct, true)
+  assert.equal(fb1.reactionMs, 120)
+  assert.equal(quiz.phase, 'gap')
+
+  // Trial 3: wait for audio to finish, answer 200 ms later -> clamped to 0 ms (200 - 500 < 0), wrong key
+  fireTimer()
+  clock = 3000
+  finishAudio()
+  await new Promise((r) => setTimeout(r, 0))
+  clock = 3200
+  const wrongKey = quiz.currentPrompt === 'E' ? 'T' : 'E'
+  const fb2 = quiz.submitAnswer(wrongKey)
+  assert.equal(fb2.correct, false)
+  assert.equal(fb2.reactionMs, 0)
+
+  assert.equal(quiz.phase, 'results')
+  assert.equal(quiz.results.total, 3)
+  assert.equal(quiz.results.correct, 2)
+  assert.equal(quiz.results.incorrect, 1)
+  assert.deepEqual(audioStates, [true, false])
+
+  // Calibration mode: skips VVV, plays non-blocking dotMs cue, records raw elapsed without baseline subtraction
+  playedPcms.length = 0
+  timers.length = 0
+  await quiz.start({ calibration: true })
+  assert.equal(quiz.phase, 'gap')
+  assert.equal(playedPcms.length, 0) // VVV skipped!
+
+  clock = 5000
+  fireTimer()
+  assert.equal(quiz.phase, 'awaiting')
+  assert.equal(playedPcms.length, 1)
+  assert.equal(playedPcms[0], 60) // 1 dot cue tone at 20 WPM
+  clock = 5412
+  const calFb = quiz.submitAnswer(quiz.currentPrompt)
+  assert.equal(calFb.correct, true)
+  assert.equal(calFb.reactionMs, 412) // no baseline subtracted
+
+  // Early stop with >= 1 completed trial -> transitions to results for completed trials only
+  quiz.stop({ showResults: true })
+  assert.equal(quiz.phase, 'results')
+  assert.equal(quiz.results.total, 1)
+  assert.equal(quiz.results.calibratedBaselineMs, 412)
+
+  // Early stop with 0 completed trials -> transitions to idle
+  await quiz.start({ calibration: true })
+  assert.equal(quiz.phase, 'gap')
+  quiz.stop({ showResults: true })
+  assert.equal(quiz.phase, 'idle')
+})
+
+test('Session prepareOutput gates Digirig adapter and setQuizAudio deafens mic + ducks simulated band', async () => {
+  const posted = []
+  let sinkDevices = [
+    { kind: 'audiooutput', deviceId: 'default', label: 'Digirig Mobile Analog Stereo', groupId: 'g-digi' },
+  ]
+  const monitorGain = {
+    value: 1,
+    cancelScheduledValues() {},
+    setValueAtTime(v) { this.value = v },
+    linearRampToValueAtTime(v) { this.value = v },
+  }
+  const fakeContext = {
+    currentTime: 0,
+    state: 'running',
+    sinkId: '',
+    destination: {},
+    sampleRate: 44100,
+    createGain: () => ({ gain: monitorGain, connect() { return this } }),
+    createBuffer: (_ch, len) => ({ getChannelData: () => new Float32Array(len) }),
+    createBufferSource: () => ({ connect() {}, start() {}, stop() {} }),
+    createMediaStreamSource: () => ({ connect() { return this } }),
+    audioWorklet: { addModule: async () => {} },
+    resume: async () => {},
+    close: async () => {},
+    setSinkId: async (id) => { fakeContext.sinkId = id },
+  }
+  const saved = {}
+  const setG = (k, v) => {
+    saved[k] = Object.getOwnPropertyDescriptor(globalThis, k)
+    Object.defineProperty(globalThis, k, { value: v, configurable: true, writable: true })
+  }
+  class FakeAudioContext {
+    constructor() { return fakeContext }
+  }
+  FakeAudioContext.prototype.setSinkId = async () => {}
+
+  const idbReq = (result) => { const r = { result }; queueMicrotask(() => r.onsuccess?.()); return r }
+  setG('Worker', class { postMessage(msg) { posted.push(msg) } })
+  setG('localStorage', { getItem: () => null, setItem() {} })
+  setG('indexedDB', { open: () => idbReq({ transaction: () => ({ objectStore: () => ({ getAll: () => idbReq([]) }) }) }) })
+  setG('AudioContext', FakeAudioContext)
+  setG('AudioWorkletNode', class { constructor() { this.port = { postMessage() {} } } connect() { return this } })
+  setG('document', { visibilityState: 'visible', addEventListener() {} })
+  setG('navigator', {
+    mediaDevices: {
+      enumerateDevices: async () => sinkDevices,
+      getUserMedia: async () => ({
+        getAudioTracks: () => [{
+          label: 'Built-in Microphone',
+          getSettings: () => ({ groupId: 'g-mic' }),
+          stop() {},
+        }],
+        getTracks: () => [{ stop() {} }],
+      }),
+      addEventListener() {},
+    },
+  })
+
+  try {
+    const session = new Session()
+    await session.findDevices()
+
+    // 1. Digirig output blocks prepareOutput until user clicks 'Play anyway'
+    let retried = 0
+    const blocked = await session.prepareOutput(() => { retried++ })
+    assert.equal(blocked, null)
+    assert.ok(session.problem?.text.includes('Digirig Mobile Analog Stereo'))
+    assert.equal(session.problem?.action, 'Play anyway')
+
+    // Clicking 'Play anyway' allows the adapter and invokes retry
+    session.problem.act()
+    assert.equal(retried, 1)
+    assert.equal(session.problem, null)
+    const allowed = await session.prepareOutput()
+    assert.deepEqual(allowed, { sink: '' })
+
+    // 2. setQuizAudio(true) deafens live microphone capture immediately and restores after stop
+    posted.length = 0
+    await session.start()
+    posted.length = 0
+    session.setQuizAudio(true)
+    assert.ok(posted.some((m) => m.type === 'deaf' && m.on === true))
+
+    posted.length = 0
+    session.setQuizAudio(false)
+    clearTimeout(session.deafening)
+    session.stop()
+
+    // 3. setQuizAudio(true) ducks simulated band monitor gain and restores on false
+    sinkDevices = [{ kind: 'audiooutput', deviceId: 'default', label: 'Headphones', groupId: 'g-hp' }]
+    await session.findDevices()
+    session.choose(SIM)
+    await session.start()
+    assert.equal(monitorGain.value, 1)
+    session.setQuizAudio(true)
+    assert.equal(monitorGain.value, 0)
+    session.setQuizAudio(false)
+    assert.equal(monitorGain.value, 1)
+    session.stop()
+  } finally {
+    for (const [k, desc] of Object.entries(saved)) {
+      if (desc) Object.defineProperty(globalThis, k, desc)
+      else delete globalThis[k]
+    }
+  }
+})
+
+test('app.js Quiz tab integration: tab switching, Digirig gate, Escape early-stop, and sw.js FILES', async () => {
+  // Verify sw.js includes 'quiz.js' in single quotes
+  const swText = readFileSync(new URL('../site/sw.js', import.meta.url), 'utf8')
+  const match = swText.match(/const FILES = \[([^\]]+)\]/)
+  assert.ok(match, 'FILES list not found in sw.js')
+  assert.ok(match[1].includes("'quiz.js'"), "sw.js FILES must include 'quiz.js'")
+
+  // Mock DOM modeled after web/test/receive.test.mjs
+  class FakeClassList {
+    #set = new Set()
+    add(...names) { for (const n of names) this.#set.add(n) }
+    remove(...names) { for (const n of names) this.#set.delete(n) }
+    toggle(name, force) {
+      if (force === undefined) { if (this.#set.has(name)) this.#set.delete(name); else this.#set.add(name) }
+      else if (force) this.#set.add(name)
+      else this.#set.delete(name)
+    }
+    contains(name) { return this.#set.has(name) }
+    set value(v) { this.#set = new Set(String(v).split(/\s+/).filter(Boolean)) }
+  }
+  class FakeElement {
+    constructor(tag = 'div') {
+      this.tagName = tag.toUpperCase()
+      this.childNodes = []
+      this.parentElement = null
+      this.classList = new FakeClassList()
+      this.dataset = {}
+      this.style = { setProperty() {} }
+      this.attributes = new Map()
+      this.hidden = false
+      this.disabled = false
+      this.value = ''
+      this.checked = false
+      this.textContent = ''
+      this.title = ''
+      this.id = ''
+    }
+    get children() { return this.childNodes.filter((c) => c instanceof FakeElement) }
+    get firstElementChild() { return this.children[0] ?? null }
+    get lastElementChild() { return this.children.at(-1) ?? null }
+    set className(v) { this.classList.value = v }
+    setAttribute(k, v) { this.attributes.set(k, String(v)) }
+    getAttribute(k) { return this.attributes.get(k) ?? null }
+    removeAttribute(k) { this.attributes.delete(k) }
+    toggleAttribute(k, force) { if (force) this.attributes.set(k, ''); else this.attributes.delete(k) }
+    replaceChildren(...nodes) {
+      for (const c of this.childNodes) if (c instanceof FakeElement) c.parentElement = null
+      this.childNodes = []
+      this.append(...nodes)
+    }
+    append(...nodes) {
+      for (const n of nodes) {
+        if (n instanceof FakeElement) { n.remove(); n.parentElement = this }
+        this.childNodes.push(n)
+      }
+    }
+    remove() {
+      if (!this.parentElement) return
+      const i = this.parentElement.childNodes.indexOf(this)
+      if (i >= 0) this.parentElement.childNodes.splice(i, 1)
+      this.parentElement = null
+    }
+    querySelectorAll(sel) {
+      const out = []
+      const walk = (el) => {
+        for (const c of el.children) {
+          if (sel === 'tr' ? c.tagName === 'TR' : sel.startsWith('.') ? c.classList.contains(sel.slice(1)) : c.tagName === sel.toUpperCase()) out.push(c)
+          walk(c)
+        }
+      }
+      walk(this)
+      return out
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] ?? null }
+    closest() { return null }
+    contains() { return false }
+    addEventListener() {}
+    focus() {}
+    blur() {}
+    showModal() {}
+    close() {}
+    getBoundingClientRect() { return { left: 0, top: 0, width: 100, height: 100 } }
+    getContext() {
+      return {
+        createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+        putImageData() {}, setTransform() {}, clearRect() {},
+        measureText: () => ({ width: 8 }), fillRect() {}, strokeText() {}, fillText() {},
+        save() {}, translate() {}, scale() {}, drawImage() {}, restore() {},
+        beginPath() {}, roundRect() {}, fill() {},
+      }
+    }
+  }
+
+  const byId = new Map()
+  const getEl = (id) => {
+    if (!byId.has(id)) { const e = new FakeElement('div'); e.id = id; byId.set(id, e) }
+    return byId.get(id)
+  }
+  const colorPicker = getEl('color-picker')
+  const shades = new FakeElement('div'); shades.className = 'shades'; shades.append(new FakeElement('i'))
+  const hues = new FakeElement('div'); hues.className = 'hues'; hues.append(new FakeElement('i'))
+  colorPicker.append(shades, hues, new FakeElement('input'))
+  getEl('problem').append(new FakeElement('span'))
+  const corner = new FakeElement('div'); corner.className = 'corner'
+  const themeMeta = { content: '' }
+
+  const listeners = new Map()
+  const frames = []
+  const flushFrames = () => { while (frames.length) frames.shift()() }
+  const store = new Map()
+  const idbReq = (result) => { const r = { result }; queueMicrotask(() => r.onsuccess?.()); return r }
+  const fakeDb = { transaction: () => ({ objectStore: () => ({ getAll: () => idbReq([]) }) }) }
+
+  const saved = {}
+  const setG = (k, v) => {
+    saved[k] = Object.getOwnPropertyDescriptor(globalThis, k)
+    Object.defineProperty(globalThis, k, { value: v, configurable: true, writable: true })
+  }
+
+  setG('Worker', class { postMessage() {} })
+  setG('localStorage', { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) })
+  setG('navigator', {
+    mediaDevices: {
+      enumerateDevices: async () => [{ kind: 'audiooutput', deviceId: 'default', label: 'Digirig Mobile', groupId: 'g1' }],
+      addEventListener() {},
+    },
+  })
+  setG('AudioContext', undefined)
+  setG('indexedDB', { open: () => idbReq(fakeDb) })
+  setG('addEventListener', (type, fn) => {
+    if (!listeners.has(type)) listeners.set(type, [])
+    listeners.get(type).push(fn)
+  })
+  setG('getComputedStyle', () => ({ getPropertyValue: (n) => (n === '--base' ? '176' : n === '--mono' ? 'monospace' : '#ffffff') }))
+  setG('matchMedia', () => ({ matches: false }))
+  setG('devicePixelRatio', 1)
+  setG('requestAnimationFrame', (fn) => { frames.push(fn); return frames.length })
+  setG('setInterval', () => 0)
+  setG('document', {
+    documentElement: new FakeElement('html'),
+    body: new FakeElement('body'),
+    visibilityState: 'hidden',
+    activeElement: null,
+    getElementById: getEl,
+    createElement: (tag) => new FakeElement(tag),
+    createElementNS: (_ns, tag) => new FakeElement(tag),
+    addEventListener() {},
+    querySelector: (sel) => (sel === 'meta[name=theme-color]' ? themeMeta : sel === '.corner' ? corner : null),
+    querySelectorAll: () => [],
+  })
+
+  try {
+    await import('../site/app.js?quiz-integration-test')
+    flushFrames()
+
+    // Default tab is 'receive'
+    assert.equal(document.body.dataset.tab, 'receive')
+
+    // Clicking #open-quiz switches to 'quiz'
+    getEl('open-quiz').onclick()
+    flushFrames()
+    assert.equal(document.body.dataset.tab, 'quiz')
+    assert.equal(getEl('quiz-setup').hidden, false)
+    assert.equal(getEl('quiz-active').hidden, true)
+    assert.equal(getEl('quiz-chars').value, DEFAULTS.characters)
+
+    // Configure single character and 3 trials
+    getEl('quiz-chars').value = 'E'
+    getEl('quiz-chars').onchange()
+    getEl('quiz-trials').value = '3'
+    getEl('quiz-trials').onchange()
+    flushFrames()
+    assert.equal(getEl('quiz-char-count').textContent, '1 character')
+
+    // Starting quiz with Digirig output is blocked by safety gate
+    getEl('quiz-calibrate').onclick()
+    await new Promise((r) => setTimeout(r, 10))
+    flushFrames()
+    assert.equal(getEl('quiz-active').hidden, true)
+    assert.equal(getEl('problem').hidden, false)
+    assert.ok(getEl('problem').firstElementChild.textContent.includes('Digirig Mobile'))
+    assert.equal(getEl('act').textContent, 'Play anyway')
+
+    // Clicking 'Play anyway' starts calibration drill cleanly
+    getEl('act').onclick()
+    await new Promise((r) => setTimeout(r, 10))
+    flushFrames()
+    assert.equal(getEl('problem').hidden, true)
+    assert.equal(getEl('quiz-active').hidden, false)
+    assert.equal(getEl('quiz-mode-badge').textContent, 'Baseline calibration')
+
+    // Wait for 500 ms inter-trial gap to display trial 1 prompt ('E')
+    await new Promise((r) => setTimeout(r, 540))
+    flushFrames()
+    assert.equal(getEl('quiz-prompt').textContent, 'E')
+
+    // Answer trial 1 via keydown ('e')
+    const keydowns = listeners.get('keydown') ?? []
+    let prevented = false
+    for (const fn of keydowns) fn({ key: 'e', repeat: false, ctrlKey: false, metaKey: false, altKey: false, preventDefault: () => { prevented = true } })
+    flushFrames()
+    assert.equal(prevented, true)
+    assert.equal(getEl('quiz-feedback').hidden, false)
+    assert.ok(getEl('quiz-feedback').textContent.startsWith('✓ E · '))
+
+    // Press Escape after 1 answered trial -> transitions to results view
+    for (const fn of keydowns) fn({ key: 'Escape', repeat: false, ctrlKey: false, metaKey: false, altKey: false, preventDefault() {} })
+    flushFrames()
+    assert.equal(getEl('quiz-active').hidden, true)
+    assert.equal(getEl('quiz-results').hidden, false)
+    assert.equal(getEl('quiz-tbody').querySelectorAll('tr').length, 1)
+
+    // Back to Receive switches tab cleanly
+    getEl('close-quiz').onclick()
+    flushFrames()
+    assert.equal(document.body.dataset.tab, 'receive')
+
+    // Switching away while a drill is active stops it cleanly
+    getEl('open-quiz').onclick()
+    getEl('quiz-calibrate').onclick()
+    await new Promise((r) => setTimeout(r, 10))
+    flushFrames()
+    assert.equal(getEl('quiz-active').hidden, false)
+    getEl('close-quiz').onclick()
+    flushFrames()
+    assert.equal(document.body.dataset.tab, 'receive')
+    assert.equal(getEl('quiz-active').hidden, true)
+    assert.equal(getEl('quiz-setup').hidden, false)
+
+    // Regression #1: clearing numeric inputs on oninput/onchange preserves settings and restores value
+    getEl('open-quiz').onclick()
+    flushFrames()
+    getEl('quiz-baseline').value = '420'
+    getEl('quiz-baseline').onchange()
+    flushFrames()
+    assert.equal(JSON.parse(store.get('quiz')).baselineMs, 420)
+    getEl('quiz-baseline').value = ''
+    getEl('quiz-baseline').oninput()
+    assert.equal(JSON.parse(store.get('quiz')).baselineMs, 420)
+    getEl('quiz-baseline').onchange()
+    assert.equal(JSON.parse(store.get('quiz')).baselineMs, 420)
+    assert.equal(getEl('quiz-baseline').value, '420')
+    getEl('quiz-wpm').value = '   '
+    getEl('quiz-wpm').oninput()
+    getEl('quiz-wpm').onchange()
+    assert.equal(JSON.parse(store.get('quiz')).wpm, DEFAULTS.wpm)
+    assert.equal(getEl('quiz-wpm').value, String(DEFAULTS.wpm))
+
+    // Regression #2: dropping a file on Quiz tab switches to Receive and stops active drill
+    getEl('quiz-calibrate').onclick()
+    await new Promise((r) => setTimeout(r, 10))
+    flushFrames()
+    assert.equal(getEl('quiz-active').hidden, false)
+    const drops = listeners.get('drop') ?? []
+    for (const fn of drops) {
+      fn({
+        preventDefault() {},
+        dataTransfer: { files: [{ name: 'test.wav', arrayBuffer: async () => new ArrayBuffer(0) }] },
+      })
+    }
+    flushFrames()
+    assert.equal(document.body.dataset.tab, 'receive')
+    assert.equal(getEl('quiz-active').hidden, true)
+
+    // Regression #2b: clicking #play stops an active quiz cleanly
+    getEl('open-quiz').onclick()
+    getEl('quiz-calibrate').onclick()
+    await new Promise((r) => setTimeout(r, 10))
+    flushFrames()
+    assert.equal(getEl('quiz-active').hidden, false)
+    getEl('play').onclick()
+    flushFrames()
+    assert.equal(getEl('quiz-active').hidden, true)
+    assert.equal(getEl('quiz-setup').hidden, false)
+  } finally {
+    for (const [k, desc] of Object.entries(saved)) {
+      if (desc) Object.defineProperty(globalThis, k, desc)
+      else delete globalThis[k]
+    }
+  }
+})
+
+test('FecrQuiz regressions: blank numeric clampInt, async startup cancellation, and audio.play() errors', async () => {
+  // 1. Blank/whitespace/null/boolean values keep previous setting instead of clamping to min
+  const quiz1 = new FecrQuiz({ storage: { getItem: () => null, setItem() {} } })
+  quiz1.set('wpm', 25)
+  quiz1.set('toneHz', 750)
+  quiz1.set('trials', 40)
+  quiz1.set('baselineMs', 350)
+  for (const bad of ['', '   ', null, undefined, false, true, NaN]) {
+    quiz1.set('wpm', bad)
+    quiz1.set('toneHz', bad)
+    quiz1.set('trials', bad)
+    quiz1.set('baselineMs', bad)
+  }
+  assert.equal(quiz1.settings.wpm, 25)
+  assert.equal(quiz1.settings.toneHz, 750)
+  assert.equal(quiz1.settings.trials, 40)
+  assert.equal(quiz1.settings.baselineMs, 350)
+
+  // 2. Async startup race: stop() called while prepareOutput() or audio.prepare() is pending cancels start()
+  let resolveOut
+  const audioStates = []
+  let playCalls = 0
+  const quiz2 = new FecrQuiz({
+    prepareOutput: () => new Promise((r) => { resolveOut = r }),
+    onAudioActive: (on) => audioStates.push(on),
+    audio: {
+      sampleRate: 1000,
+      async prepare() {},
+      play() { playCalls++; return Promise.resolve(true) },
+      stop() {},
+    },
+    storage: { getItem: () => null, setItem() {} },
+  })
+  const startPending = quiz2.start({ calibration: false })
+  assert.equal(quiz2.active, false)
+  // User leaves Quiz tab or changes output while prepareOutput is still pending
+  quiz2.stop({ showResults: false })
+  resolveOut({ sink: '' })
+  assert.equal(await startPending, false)
+  assert.equal(quiz2.phase, 'idle')
+  assert.equal(playCalls, 0)
+  assert.deepEqual(audioStates, [])
+
+  // 3. Unexpected audio.play() rejection during warm-up resets phase to idle, clears audioActive, sets error
+  const warmupStates = []
+  const quiz3 = new FecrQuiz({
+    prepareOutput: async () => ({ sink: '' }),
+    onAudioActive: (on) => warmupStates.push(on),
+    audio: {
+      sampleRate: 1000,
+      async prepare() {},
+      play() { return Promise.reject(new Error('device lost')) },
+      stop() {},
+    },
+    storage: { getItem: () => null, setItem() {} },
+  })
+  assert.equal(await quiz3.start({ calibration: false }), false)
+  assert.equal(quiz3.phase, 'idle')
+  assert.equal(quiz3.active, false)
+  assert.match(quiz3.error, /Quiz audio playback failed: device lost/)
+  assert.deepEqual(warmupStates, [true, false])
+
+  // 4. Unexpected audio.play() rejection during a trial resets phase to idle, clears audioActive, sets error
+  const trialStates = []
+  const timers = []
+  let callNum = 0
+  const quiz4 = new FecrQuiz({
+    prepareOutput: async () => ({ sink: '' }),
+    onAudioActive: (on) => trialStates.push(on),
+    audio: {
+      sampleRate: 1000,
+      async prepare() {},
+      play() {
+        callNum++
+        if (callNum === 1) return Promise.resolve(true) // VVV warmup succeeds
+        return Promise.reject(new Error('context closed')) // Trial 1 fails
+      },
+      stop() {},
+    },
+    setTimer: (fn) => { timers.push(fn); return timers.length },
+    clearTimer: () => {},
+    storage: { getItem: () => null, setItem() {} },
+  })
+  assert.equal(await quiz4.start({ calibration: false }), true)
+  assert.equal(quiz4.phase, 'gap')
+  timers.shift()()
+  await new Promise((r) => setTimeout(r, 0))
+  assert.equal(quiz4.phase, 'idle')
+  assert.equal(quiz4.active, false)
+  assert.match(quiz4.error, /Quiz audio playback failed: context closed/)
+  assert.deepEqual(trialStates, [true, false])
+})
+
+test('app.js regression: Digirig Play anyway clicked after leaving Quiz tab does not start off-tab drill', async () => {
+  class FakeClassList {
+    #set = new Set()
+    add(...names) { for (const n of names) this.#set.add(n) }
+    remove(...names) { for (const n of names) this.#set.delete(n) }
+    toggle(name, force) {
+      if (force === undefined) { if (this.#set.has(name)) this.#set.delete(name); else this.#set.add(name) }
+      else if (force) this.#set.add(name)
+      else this.#set.delete(name)
+    }
+    contains(name) { return this.#set.has(name) }
+    set value(v) { this.#set = new Set(String(v).split(/\s+/).filter(Boolean)) }
+  }
+  class FakeElement {
+    constructor(tag = 'div') {
+      this.tagName = tag.toUpperCase()
+      this.childNodes = []
+      this.parentElement = null
+      this.classList = new FakeClassList()
+      this.dataset = {}
+      this.style = { setProperty() {} }
+      this.attributes = new Map()
+      this.hidden = false
+      this.disabled = false
+      this.value = ''
+      this.checked = false
+      this.textContent = ''
+      this.title = ''
+      this.id = ''
+    }
+    get children() { return this.childNodes.filter((c) => c instanceof FakeElement) }
+    get firstElementChild() { return this.children[0] ?? null }
+    get lastElementChild() { return this.children.at(-1) ?? null }
+    set className(v) { this.classList.value = v }
+    setAttribute(k, v) { this.attributes.set(k, String(v)) }
+    getAttribute(k) { return this.attributes.get(k) ?? null }
+    removeAttribute(k) { this.attributes.delete(k) }
+    toggleAttribute(k, force) { if (force) this.attributes.set(k, ''); else this.attributes.delete(k) }
+    replaceChildren(...nodes) {
+      for (const c of this.childNodes) if (c instanceof FakeElement) c.parentElement = null
+      this.childNodes = []
+      this.append(...nodes)
+    }
+    append(...nodes) {
+      for (const n of nodes) {
+        if (n instanceof FakeElement) { n.remove(); n.parentElement = this }
+        this.childNodes.push(n)
+      }
+    }
+    remove() {
+      if (!this.parentElement) return
+      const i = this.parentElement.childNodes.indexOf(this)
+      if (i >= 0) this.parentElement.childNodes.splice(i, 1)
+      this.parentElement = null
+    }
+    querySelectorAll(sel) {
+      const out = []
+      const walk = (el) => {
+        for (const c of el.children) {
+          if (sel.startsWith('.') ? c.classList.contains(sel.slice(1)) : c.tagName === sel.toUpperCase()) out.push(c)
+          walk(c)
+        }
+      }
+      walk(this)
+      return out
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] ?? null }
+    closest() { return null }
+    contains() { return false }
+    addEventListener() {}
+    focus() {}
+    blur() {}
+    showModal() {}
+    close() {}
+    getBoundingClientRect() { return { left: 0, top: 0, width: 100, height: 100 } }
+    getContext() {
+      return {
+        createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+        putImageData() {}, setTransform() {}, clearRect() {},
+        measureText: () => ({ width: 8 }), fillRect() {}, strokeText() {}, fillText() {},
+        save() {}, translate() {}, scale() {}, drawImage() {}, restore() {},
+        beginPath() {}, roundRect() {}, fill() {},
+      }
+    }
+  }
+
+  const byId = new Map()
+  const getEl = (id) => {
+    if (!byId.has(id)) { const e = new FakeElement('div'); e.id = id; byId.set(id, e) }
+    return byId.get(id)
+  }
+  const colorPicker = getEl('color-picker')
+  const shades = new FakeElement('div'); shades.className = 'shades'; shades.append(new FakeElement('i'))
+  const hues = new FakeElement('div'); hues.className = 'hues'; hues.append(new FakeElement('i'))
+  colorPicker.append(shades, hues, new FakeElement('input'))
+  getEl('problem').append(new FakeElement('span'))
+  const corner = new FakeElement('div'); corner.className = 'corner'
+  const themeMeta = { content: '' }
+  const frames = []
+  const flushFrames = () => { while (frames.length) frames.shift()() }
+  const idbReq = (result) => { const r = { result }; queueMicrotask(() => r.onsuccess?.()); return r }
+  const fakeDb = { transaction: () => ({ objectStore: () => ({ getAll: () => idbReq([]) }) }) }
+
+  const saved = {}
+  const setG = (k, v) => {
+    saved[k] = Object.getOwnPropertyDescriptor(globalThis, k)
+    Object.defineProperty(globalThis, k, { value: v, configurable: true, writable: true })
+  }
+
+  setG('Worker', class { postMessage() {} })
+  setG('localStorage', { getItem: () => null, setItem() {} })
+  setG('navigator', {
+    mediaDevices: {
+      enumerateDevices: async () => [{ kind: 'audiooutput', deviceId: 'default', label: 'Digirig Mobile', groupId: 'g1' }],
+      addEventListener() {},
+    },
+  })
+  setG('AudioContext', undefined)
+  setG('indexedDB', { open: () => idbReq(fakeDb) })
+  setG('addEventListener', () => {})
+  setG('getComputedStyle', () => ({ getPropertyValue: (n) => (n === '--base' ? '176' : n === '--mono' ? 'monospace' : '#ffffff') }))
+  setG('matchMedia', () => ({ matches: false }))
+  setG('devicePixelRatio', 1)
+  setG('requestAnimationFrame', (fn) => { frames.push(fn); return frames.length })
+  setG('setInterval', () => 0)
+  setG('document', {
+    documentElement: new FakeElement('html'),
+    body: new FakeElement('body'),
+    visibilityState: 'hidden',
+    activeElement: null,
+    getElementById: getEl,
+    createElement: (tag) => new FakeElement(tag),
+    createElementNS: (_ns, tag) => new FakeElement(tag),
+    addEventListener() {},
+    querySelector: (sel) => (sel === 'meta[name=theme-color]' ? themeMeta : sel === '.corner' ? corner : null),
+    querySelectorAll: () => [],
+  })
+
+  try {
+    await import('../site/app.js?quiz-offtab-retry-test')
+    flushFrames()
+
+    getEl('open-quiz').onclick()
+    flushFrames()
+    getEl('quiz-calibrate').onclick()
+    await new Promise((r) => setTimeout(r, 10))
+    flushFrames()
+    assert.equal(getEl('problem').hidden, false)
+    assert.equal(getEl('act').textContent, 'Play anyway')
+
+    // Leave Quiz tab before clicking 'Play anyway'
+    getEl('close-quiz').onclick()
+    flushFrames()
+    assert.equal(document.body.dataset.tab, 'receive')
+
+    // Clicking 'Play anyway' off-tab dismisses alert without starting a hidden drill
+    getEl('act').onclick()
+    await new Promise((r) => setTimeout(r, 10))
+    flushFrames()
+    assert.equal(getEl('problem').hidden, true)
+    assert.equal(getEl('quiz-active').hidden, true)
+    assert.equal(getEl('quiz-setup').hidden, false)
+  } finally {
+    for (const [k, desc] of Object.entries(saved)) {
+      if (desc) Object.defineProperty(globalThis, k, desc)
+      else delete globalThis[k]
+    }
+  }
+})

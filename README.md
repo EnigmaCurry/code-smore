@@ -294,10 +294,15 @@ Available at [EnigmaCurry.github.io/code-smore/app/](https://EnigmaCurry.github.
   default for clean single-QSO copy, plus multi-signal **Active band**, **Busy /
   QRM**, and **Weak DX** presets for practicing waterfall pitch-lock — a live
   noise-floor toggle, and a radio-safe live audio monitor).
+- **FECR Quiz**: built-in offline Fast Enough Character Recognition (WA7PGE)
+  trainer with personal baseline reaction-latency calibration, character set
+  presets, physical keyboard and on-screen touch keypad input, speed/accuracy
+  grading, per-character performance breakdown, and focused practice for missed
+  characters.
 - **Offline and radio-safe**: strict CSP plus offline service worker. Before
-  replaying audio or unmuting the simulated band when a radio sound adapter
-  (such as a Digirig) may be connected, the app prompts so playback does not
-  accidentally key a transmitter.
+  replaying audio, unmuting the simulated band, or starting the FECR quiz when
+  a radio sound adapter (such as a Digirig) may be connected, the app prompts
+  so playback does not accidentally key a transmitter.
 
 | Light "Ink-on-Paper" theme, tall keying waterfall & selection replay | Custom four-color palette & built-in color picker |
 | :---: | :---: |

@@ -2,6 +2,7 @@
 import { COLUMNS, HIGH, LOW } from './decoder.js'
 import { Picker } from './picker.js'
 import { Player, waveformOf } from './player.js'
+import { FecrQuiz, MORSE_MAP, wpmToDotMs } from './quiz.js'
 import { wav } from './recording.js'
 import { DISPLAY, FILE, Session, SIM } from './session.js'
 import { adaptTheme, isTheme, normalizeTheme, random, scheme, USUAL_DARK, USUAL_LIGHT } from './theme.js'
@@ -27,6 +28,8 @@ const LINES = {
   wide: 'M3,7.5h18v9H3zM9,7.5v9',
   tall: 'M7.5,3h9v18h-9zM7.5,9h9',
   minimize: 'M5,18h14',
+  quiz: 'M13,2L4,14h7l-1,8l9,-12h-7z',
+  back: 'M15,6l-6,6l6,6',
   settings: 'M12,8.8a3.2,3.2 0,1 1,-0.01 0zM10.3,2.8h3.4l0.6,2.6l1.9,1.1l2.6,-0.8l1.7,3l-2,1.8v2.2l2,1.8l-1.7,3l-2.6,-0.8l-1.9,1.1l-0.6,2.6h-3.4l-0.6,-2.6l-1.9,-1.1l-2.6,0.8l-1.7,-3l2,-1.8v-2.2l-2,-1.8l1.7,-3l2.6,0.8l1.9,-1.1z',
 }
 const SOLID = { bookmarked: LINES.bookmark, play: 'M8,5v14l11,-7z', pause: 'M7,5h3.5v14h-3.5zM13.5,5h3.5v14h-3.5z' }
@@ -104,7 +107,10 @@ addEventListener('dragleave', (e) => { if (!e.relatedTarget) document.body.class
 addEventListener('drop', (e) => {
   e.preventDefault()
   document.body.classList.remove('drop')
-  if (e.dataTransfer.files[0]) session.open(e.dataTransfer.files[0])
+  if (e.dataTransfer.files[0]) {
+    if (tab === 'quiz') setTab('receive')
+    session.open(e.dataTransfer.files[0])
+  }
 })
 
 function drawSource() {
@@ -640,7 +646,7 @@ const minutes = (s) => length(s).replace(/^00:/, '')
 
 function drawPlayer() {
   const { clip, player } = session
-  $('player').hidden = !clip
+  $('player').hidden = !clip || (tab === 'quiz' && quiz.active)
   if (!clip) return
   const { at, playing } = player
   const { seconds } = clip.sound
@@ -755,7 +761,10 @@ function drawWaveform(g, wide, high, seconds, at, fresh) {
     g.fillRect(atX - 0.5, 0, 1, high)
   }
 }
-$('play').onclick = () => session.playClip()
+$('play').onclick = () => {
+  if (!session.player.playing) quiz.stop({ showResults: true })
+  session.playClip()
+}
 $('seek').oninput = () => session.scrub(Number($('seek').value))
 $('seek').onkeydown = (e) => {
   const { seconds } = session.clip.sound
@@ -998,9 +1007,13 @@ for (const id of ['transcript', 'past', 'saved']) $(id).addEventListener('scroll
 addEventListener('resize', updateSelectionBar)
 for (const e of document.querySelectorAll('dialog')) e.addEventListener('click', (c) => { if (c.target === e && pressed === e) e.close() })
 $('open-settings').onclick = () => $('settings').showModal()
+$('quiz-settings').onclick = () => $('settings').showModal()
 for (const e of document.querySelectorAll('fieldset[data-setting] .chip')) e.onclick = () => session.set(e.closest('fieldset').dataset.setting, Number(e.value))
 for (const e of document.querySelectorAll('input[data-setting]')) e.onchange = () => session.set(e.dataset.setting, e.checked)
-$('output').onchange = () => session.set('output', $('output').value)
+$('output').onchange = () => {
+  quiz.stop({ showResults: false })
+  session.set('output', $('output').value)
+}
 
 function drawSettings() {
   for (const e of document.querySelectorAll('fieldset[data-setting] .chip')) e.setAttribute('aria-pressed', session.settings[e.closest('fieldset').dataset.setting] === Number(e.value))
@@ -1012,8 +1025,228 @@ function drawSettings() {
   if ($('output').selectedIndex < 0) $('output').value = ''
 }
 
+// -- FECR quiz --
+
+const quiz = new FecrQuiz({
+  prepareOutput: (retry) => session.prepareOutput(() => { if (tab === 'quiz') retry?.() }),
+  onAudioActive: (active) => session.setQuizAudio(active),
+})
+quiz.onchange = () => changed()
+
+for (const e of document.querySelectorAll('[data-quiz-preset]')) {
+  e.onclick = () => {
+    quiz.setPreset(e.dataset.quizPreset)
+    $('quiz-chars').value = quiz.settings.characters
+  }
+}
+$('quiz-chars').oninput = () => quiz.set('characters', $('quiz-chars').value)
+$('quiz-chars').onchange = () => {
+  quiz.set('characters', $('quiz-chars').value)
+  $('quiz-chars').value = quiz.settings.characters
+}
+
+function bindQuizNumber(id, setting, min, max) {
+  const input = $(id)
+  input.oninput = () => {
+    if (!input.value.trim()) return
+    const n = Number(input.value)
+    if (Number.isFinite(n) && n >= min && n <= max) quiz.set(setting, n)
+  }
+  input.onchange = () => {
+    quiz.set(setting, input.value)
+    input.value = String(quiz.settings[setting])
+  }
+}
+bindQuizNumber('quiz-wpm', 'wpm', 5, 60)
+bindQuizNumber('quiz-tone', 'toneHz', 300, 1200)
+bindQuizNumber('quiz-trials', 'trials', 1, 200)
+bindQuizNumber('quiz-baseline', 'baselineMs', 0, 2000)
+
+$('quiz-randomize').onchange = () => quiz.set('randomize', $('quiz-randomize').checked)
+$('quiz-show-text').onchange = () => quiz.set('showText', $('quiz-show-text').checked)
+
+$('quiz-start').onclick = () => {
+  document.activeElement?.blur?.()
+  quiz.start({ calibration: false })
+}
+$('quiz-calibrate').onclick = () => {
+  document.activeElement?.blur?.()
+  quiz.start({ calibration: true })
+}
+$('quiz-stop').onclick = () => quiz.stop({ showResults: true })
+$('quiz-again').onclick = () => quiz.start({ calibration: quiz.calibration })
+$('quiz-change-settings').onclick = () => quiz.reset()
+$('quiz-save-baseline').onclick = () => {
+  if (quiz.results?.calibratedBaselineMs == null) return
+  quiz.set('baselineMs', quiz.results.calibratedBaselineMs)
+  quiz.reset()
+}
+$('quiz-use-baseline').onclick = () => {
+  if (quiz.results?.calibratedBaselineMs == null) return
+  quiz.set('baselineMs', quiz.results.calibratedBaselineMs)
+  quiz.start({ calibration: false })
+}
+$('quiz-practice-missed').onclick = () => {
+  const missed = quiz.results?.missedCharacters?.join('') ?? ''
+  if (!missed) return
+  quiz.set('characters', missed)
+  quiz.start({ calibration: false, characters: missed })
+}
+
+addEventListener('keydown', (e) => {
+  if (tab !== 'quiz' || !quiz.active) return
+  if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return
+  if (document.querySelector('dialog[open]')) return
+  if (e.key === 'Escape') {
+    e.preventDefault()
+    quiz.stop({ showResults: true })
+    return
+  }
+  if (e.key.length === 1 && Object.prototype.hasOwnProperty.call(MORSE_MAP, e.key.toUpperCase())) {
+    e.preventDefault()
+    quiz.submitAnswer(e.key)
+  }
+})
+
+const formatMs = (ms) => ms == null ? '—' : `${Math.round(ms)} ms`
+
+function drawQuiz() {
+  const { settings, phase, calibration, results } = quiz
+  const active = quiz.active
+  $('quiz-setup').hidden = active || phase === 'results'
+  $('quiz-active').hidden = !active
+  $('quiz-results').hidden = phase !== 'results'
+
+  // Setup controls
+  const err = quiz.error
+  $('quiz-error').hidden = !err
+  say('quiz-error', err ?? '')
+  for (const e of document.querySelectorAll('[data-quiz-preset]')) {
+    e.setAttribute('aria-pressed', settings.preset === e.dataset.quizPreset)
+  }
+  if (document.activeElement !== $('quiz-chars')) $('quiz-chars').value = settings.characters
+  say('quiz-char-count', `${settings.characters.length} character${settings.characters.length === 1 ? '' : 's'}`)
+  if (document.activeElement !== $('quiz-wpm')) $('quiz-wpm').value = String(settings.wpm)
+  say('quiz-dot-ms', `(${wpmToDotMs(settings.wpm)} ms dot)`)
+  if (document.activeElement !== $('quiz-tone')) $('quiz-tone').value = String(settings.toneHz)
+  if (document.activeElement !== $('quiz-trials')) $('quiz-trials').value = String(settings.trials)
+  if (document.activeElement !== $('quiz-baseline')) $('quiz-baseline').value = String(settings.baselineMs)
+  $('quiz-randomize').checked = settings.randomize
+  $('quiz-show-text').checked = settings.showText
+
+  // Active drill
+  if (active) {
+    const total = quiz.prompts.length
+    const shownTrial = Math.min(total, quiz.trialIndex + 1)
+    const badge = $('quiz-mode-badge')
+    badge.classList.toggle('cal', calibration)
+    say('quiz-mode-badge', calibration ? 'Baseline calibration' : 'Quiz')
+    say('quiz-progress', phase === 'warmup' ? 'Warm-up' : `Trial ${shownTrial} of ${total}`)
+    $('quiz-bar-fill').style.width = `${total > 0 ? (quiz.trialIndex / total) * 100 : 0}%`
+
+    const promptEl = $('quiz-prompt')
+    const showGlyph = (calibration || settings.showText) && quiz.currentPrompt && (phase === 'playing' || phase === 'awaiting')
+    if (phase === 'warmup') {
+      promptEl.className = 'quiz-prompt status'
+      say('quiz-prompt', 'Initializing audio (VVV)…')
+      say('quiz-stage-hint', 'Listening check before the first trial.')
+    } else if (phase === 'gap') {
+      promptEl.className = 'quiz-prompt listening'
+      say('quiz-prompt', '…')
+      say('quiz-stage-hint', 'Get ready for the next character.')
+    } else if (showGlyph) {
+      promptEl.className = 'quiz-prompt'
+      say('quiz-prompt', quiz.currentPrompt)
+      say('quiz-stage-hint', calibration ? 'Press or tap the displayed character as fast as you can.' : 'Type or tap the character you hear.')
+    } else {
+      promptEl.className = 'quiz-prompt listening'
+      say('quiz-prompt', '• —')
+      say('quiz-stage-hint', 'Listen and press or tap the character you hear.')
+    }
+
+    const fb = quiz.lastFeedback
+    const fbEl = $('quiz-feedback')
+    fbEl.hidden = !fb
+    if (fb) {
+      fbEl.className = `quiz-feedback ${fb.correct ? 'ok' : 'miss'}`
+      say('quiz-feedback', fb.correct
+        ? `✓ ${fb.expected} · ${fb.reactionMs} ms`
+        : `✗ Heard ${fb.expected} (typed ${fb.actual})`)
+    }
+
+    const keys = [...quiz.charSet]
+    put($('quiz-keypad'), quiz.charSet, (e) => {
+      e.replaceChildren(...keys.map((ch) => el('button', {
+        type: 'button',
+        className: 'quiz-key',
+        textContent: ch,
+        label: `Answer ${ch}`,
+        onclick: () => quiz.submitAnswer(ch),
+      })))
+    })
+  }
+
+  // Results
+  if (phase === 'results' && results) {
+    put($('quiz-results'), results, () => {
+      const cal = results.calibration
+      const gradeClass = cal ? 'quiz-grade cal' : (results.grade === 'D' || results.grade === 'F') ? 'quiz-grade low' : 'quiz-grade'
+      $('quiz-callout').replaceChildren(
+        el('div', { className: gradeClass, textContent: cal ? `${results.calibratedBaselineMs} ms` : results.grade }),
+        el('div', { className: 'quiz-callout-text' },
+          el('h2', { textContent: cal ? 'Baseline calibration complete' : 'Quiz complete' }),
+          !cal && el('p', { className: 'quiz-speed', textContent: `Speed rating: ${results.speedScore}` }),
+          el('p', { className: 'dim', textContent: cal
+            ? `Your average typing/tap reaction latency was ${results.calibratedBaselineMs} ms across ${results.total} trial${results.total === 1 ? '' : 's'}.`
+            : results.message }),
+        ),
+      )
+
+      const metricItems = [
+        ['Score', `${results.correct} / ${results.total} (${results.percentageCorrect.toFixed(0)}%)`],
+        ['Avg reaction', formatMs(results.avgMs)],
+        ['Avg correct', results.correct > 0 ? formatMs(results.avgCorrectMs) : '—'],
+        ['Avg incorrect', results.incorrect > 0 ? formatMs(results.avgIncorrectMs) : '—'],
+        cal ? ['Dot length', `${results.dotMs} ms`] : ['Baseline', `${results.baselineMs} ms`],
+      ]
+      $('quiz-metrics').replaceChildren(...metricItems.map(([k, v]) => el('div', {}, el('dt', { textContent: k }), el('dd', { textContent: v }))))
+
+      $('quiz-use-baseline').hidden = !cal
+      $('quiz-save-baseline').hidden = !cal
+      if (cal) {
+        $('quiz-use-baseline').textContent = `Use ${results.calibratedBaselineMs} ms as baseline & start quiz`
+      }
+      const missedCount = results.missedCharacters.length
+      $('quiz-practice-missed').hidden = cal || missedCount === 0
+      if (missedCount > 0) {
+        $('quiz-practice-missed').textContent = `Practice missed (${missedCount})`
+      }
+      $('quiz-again').className = cal ? 'pill' : 'main'
+      $('quiz-again').textContent = cal ? 'Calibrate again' : 'Run again'
+
+      $('quiz-tbody').replaceChildren(...results.rows.map((r) => el('tr', { className: r.timesIncorrect > 0 ? 'missed' : '' },
+        el('td', { className: 'mono', textContent: r.character }),
+        el('td', { className: 'morse', textContent: r.morse }),
+        el('td', { className: 'mono', textContent: String(r.count) }),
+        el('td', { className: 'mono', textContent: String(r.timesCorrect) }),
+        el('td', { className: 'mono miss-count', textContent: String(r.timesIncorrect) }),
+        el('td', { className: 'mono', textContent: formatMs(r.avgCorrectMs) }),
+        el('td', { className: 'mono', textContent: formatMs(r.avgIncorrectMs) }),
+      )))
+    })
+  }
+}
+
 let tab = 'receive'
-for (const e of document.querySelectorAll('nav button')) e.onclick = () => { tab = e.dataset.tab; draw() }
+function setTab(next) {
+  if (tab === 'quiz' && next !== 'quiz') quiz.stop({ showResults: false })
+  if (next !== tab) hideSelectionBar()
+  tab = next
+  draw()
+}
+for (const e of document.querySelectorAll('nav button')) e.onclick = () => setTab(e.dataset.tab)
+$('open-quiz').onclick = () => setTab('quiz')
+$('close-quiz').onclick = () => setTab('receive')
 
 function drawFrame() {
   document.body.dataset.tab = tab
@@ -1029,7 +1262,7 @@ $('dismiss').onclick = () => session.dismiss()
 
 function draw() {
   played = session.played
-  drawTheme(); drawFrame(); drawSource(); drawView(); drawTelemetry(); drawCopy(); drawPlayer(); drawHistory(); drawSettings()
+  drawTheme(); drawFrame(); drawSource(); drawView(); drawTelemetry(); drawCopy(); drawPlayer(); drawHistory(); drawSettings(); drawQuiz()
   if (!$('selection-bar').hidden) updateSelectionBar()
 }
 let due = false
@@ -1039,7 +1272,13 @@ function changed() {
   due = true
   requestAnimationFrame(() => { due = false; draw() })
 }
-session.onchange = changed
+let wasPlayerPlaying = false
+session.onchange = () => {
+  const nowPlaying = session.player.playing
+  if (nowPlaying && !wasPlayerPlaying) quiz.stop({ showResults: true })
+  wasPlayerPlaying = nowPlaying
+  changed()
+}
 addEventListener('resize', changed)
 draw()
 
@@ -1054,7 +1293,7 @@ serviceWorker?.addEventListener('controllerchange', async () => {
   const page = await fetch('./').then((r) => r.text()).catch(() => '')
   const version = page.match(/data-version="([^"]*)"/)?.[1]
   if (!version || version === document.documentElement.dataset.version) return
-  if (session.untouched && !document.querySelector('dialog[open]')) location.reload()
+  if (session.untouched && quiz.phase === 'idle' && !document.querySelector('dialog[open]')) location.reload()
   else session.offer('There is a new version of this page. Loading it clears the copy, and only bookmarks and saved transcripts keep their sound.', 'Load it', () => location.reload())
 })
 serviceWorker?.register('sw.js', { updateViaCache: 'none' }).then((registration) => {

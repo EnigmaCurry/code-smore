@@ -185,6 +185,7 @@ export class Session {
   #monitor = null
   #monitorTurn = 0
   #monitorWarned = false
+  #quizAudio = false
   #devices = Promise.resolve()
 
   constructor() {
@@ -230,7 +231,7 @@ export class Session {
 
   /** Would nothing be lost with the page? The sound of what is not bookmarked would. */
   get untouched() {
-    return !this.live && !this.starting && !this.clip && !this.file && !this.transcript.messages.length && !this.library.messages.some((m) => m.run === this.#run)
+    return !this.live && !this.starting && !this.clip && !this.file && !this.#quizAudio && !this.transcript.messages.length && !this.library.messages.some((m) => m.run === this.#run)
   }
 
   // -- where the sound comes from --
@@ -523,7 +524,7 @@ export class Session {
   #duckMonitor() {
     const m = this.#monitor
     if (!m) return
-    const want = m.ready && this.settings.simSound && !this.player.playing ? 1 : 0
+    const want = m.ready && this.settings.simSound && !this.player.playing && !this.#quizAudio ? 1 : 0
     if (m.target === want) return
     m.target = want
     const now = m.context.currentTime
@@ -576,10 +577,36 @@ export class Session {
   setLock(hz) { this.lock = hz; this.#tellLock(); this.onchange() }
   #tellLock() { this.#worker.postMessage({ type: 'lock', hz: this.lock, width: this.settings.width }) }
 
+  /** Checks radio-adapter output safety and returns { sink } if safe to play, or null if blocked. */
+  async prepareOutput(retry = null) {
+    await this.#devices
+    if (this.player.playing) this.player.pause()
+    const { sink, name, risk } = this.#output()
+    if (risk && !this.#allowed.has(name)) {
+      this.#say(
+        `Not played: ${risk}. If that is an adapter to a radio, playing would key it.${Player.canChoose ? ' Another output can be chosen in the settings.' : ''}`,
+        'Play anyway',
+        () => { this.#allowed.add(name); this.dismiss(); retry?.() },
+      )
+      return null
+    }
+    return { sink }
+  }
+
+  /** Marks whether quiz audio is active so live microphone capture deafens and simulated band ducks. */
+  setQuizAudio(active) {
+    const on = Boolean(active)
+    if (this.#quizAudio === on) return
+    this.#quizAudio = on
+    this.#deafen()
+    this.#duckMonitor()
+    this.onchange()
+  }
+
   /** The microphone hears what the page plays: that was received before. */
   #deafen() {
     clearTimeout(this.deafening)
-    const on = this.player.playing && this.settings.deaf && !!this.#receiving?.hearsPage
+    const on = (this.player.playing || this.#quizAudio) && this.settings.deaf && !!this.#receiving?.hearsPage
     if (on) this.#worker.postMessage({ type: 'deaf', on })
     else this.deafening = setTimeout(() => this.#worker.postMessage({ type: 'deaf', on }), 700)       // until it has died away
   }
