@@ -675,27 +675,31 @@ test('app.js Quiz tab integration: tab switching, Digirig gate, Escape early-sto
     assert.ok(getEl('problem').firstElementChild.textContent.includes('Digirig Mobile'))
     assert.equal(getEl('act').textContent, 'Play anyway')
 
-    // Clicking 'Play anyway' starts calibration drill cleanly
+    // Clicking 'Play anyway' starts calibration drill cleanly in gap phase (blank prompt, no ellipsis)
     getEl('act').onclick()
     await new Promise((r) => setTimeout(r, 10))
     flushFrames()
     assert.equal(getEl('problem').hidden, true)
     assert.equal(getEl('quiz-active').hidden, false)
     assert.equal(getEl('quiz-mode-badge').textContent, 'Baseline calibration')
+    assert.equal(getEl('quiz-prompt').hidden, false)
+    assert.equal(getEl('quiz-prompt').textContent, '')
 
     // Wait for 500 ms inter-trial gap to display trial 1 prompt ('E')
     await new Promise((r) => setTimeout(r, 540))
     flushFrames()
+    assert.equal(getEl('quiz-prompt').hidden, false)
     assert.equal(getEl('quiz-prompt').textContent, 'E')
 
-    // Answer trial 1 via keydown ('e')
+    // Answer trial 1 via keydown ('e'): advances blindly with no per-trial feedback
     const keydowns = listeners.get('keydown') ?? []
     let prevented = false
     for (const fn of keydowns) fn({ key: 'e', repeat: false, ctrlKey: false, metaKey: false, altKey: false, preventDefault: () => { prevented = true } })
     flushFrames()
     assert.equal(prevented, true)
-    assert.equal(getEl('quiz-feedback').hidden, false)
-    assert.ok(getEl('quiz-feedback').textContent.startsWith('✓ E · '))
+    assert.equal(byId.has('quiz-feedback'), false)
+    assert.equal(getEl('quiz-progress').textContent, 'Trial 2 of 3')
+    assert.equal(getEl('quiz-prompt').textContent, '')
 
     // Press Escape after 1 answered trial -> transitions to results view
     for (const fn of keydowns) fn({ key: 'Escape', repeat: false, ctrlKey: false, metaKey: false, altKey: false, preventDefault() {} })
@@ -1034,5 +1038,608 @@ test('app.js regression: Digirig Play anyway clicked after leaving Quiz tab does
       if (desc) Object.defineProperty(globalThis, k, desc)
       else delete globalThis[k]
     }
+  }
+})
+
+test('app.js quiz stage is blind and never displays Morse symbols or per-trial feedback until results', async () => {
+  const MORSE_OR_ELLIPSIS = /[•—.\-…]/
+  const FEEDBACK_LEAK = /[✓✗]|Heard|typed|\bms\b/
+  const indexHtml = readFileSync(new URL('../site/index.html', import.meta.url), 'utf8')
+  assert.equal(indexHtml.includes('quiz-feedback'), false, 'index.html must not contain #quiz-feedback')
+  assert.ok(
+    indexHtml.includes('Type with your physical keyboard to measure the best reaction time'),
+    'index.html .quiz-intro must advise using a physical keyboard for best reaction time',
+  )
+
+  class FakeClassList {
+    #set = new Set()
+    add(...names) { for (const n of names) this.#set.add(n) }
+    remove(...names) { for (const n of names) this.#set.delete(n) }
+    toggle(name, force) {
+      if (force === undefined) { if (this.#set.has(name)) this.#set.delete(name); else this.#set.add(name) }
+      else if (force) this.#set.add(name)
+      else this.#set.delete(name)
+    }
+    contains(name) { return this.#set.has(name) }
+    set value(v) { this.#set = new Set(String(v).split(/\s+/).filter(Boolean)) }
+  }
+  class FakeElement {
+    constructor(tag = 'div') {
+      this.tagName = tag.toUpperCase()
+      this.childNodes = []
+      this.parentElement = null
+      this.classList = new FakeClassList()
+      this.dataset = {}
+      this.style = { setProperty() {} }
+      this.attributes = new Map()
+      this.hidden = false
+      this.disabled = false
+      this.value = ''
+      this.checked = false
+      this.textContent = ''
+      this.title = ''
+      this.id = ''
+    }
+    get children() { return this.childNodes.filter((c) => c instanceof FakeElement) }
+    get firstElementChild() { return this.children[0] ?? null }
+    get lastElementChild() { return this.children.at(-1) ?? null }
+    set className(v) { this.classList.value = v }
+    setAttribute(k, v) { this.attributes.set(k, String(v)) }
+    getAttribute(k) { return this.attributes.get(k) ?? null }
+    removeAttribute(k) { this.attributes.delete(k) }
+    toggleAttribute(k, force) { if (force) this.attributes.set(k, ''); else this.attributes.delete(k) }
+    replaceChildren(...nodes) {
+      for (const c of this.childNodes) if (c instanceof FakeElement) c.parentElement = null
+      this.childNodes = []
+      this.append(...nodes)
+    }
+    append(...nodes) {
+      for (const n of nodes) {
+        if (n instanceof FakeElement) { n.remove(); n.parentElement = this }
+        this.childNodes.push(n)
+      }
+    }
+    remove() {
+      if (!this.parentElement) return
+      const i = this.parentElement.childNodes.indexOf(this)
+      if (i >= 0) this.parentElement.childNodes.splice(i, 1)
+      this.parentElement = null
+    }
+    querySelectorAll(sel) {
+      const out = []
+      const walk = (el) => {
+        for (const c of el.children) {
+          if (sel === 'tr' ? c.tagName === 'TR' : sel.startsWith('.') ? c.classList.contains(sel.slice(1)) : c.tagName === sel.toUpperCase()) out.push(c)
+          walk(c)
+        }
+      }
+      walk(this)
+      return out
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] ?? null }
+    closest() { return null }
+    contains() { return false }
+    addEventListener() {}
+    focus() {}
+    blur() {}
+    showModal() {}
+    close() {}
+    getBoundingClientRect() { return { left: 0, top: 0, width: 100, height: 100 } }
+    getContext() {
+      return {
+        createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+        putImageData() {}, setTransform() {}, clearRect() {},
+        measureText: () => ({ width: 8 }), fillRect() {}, strokeText() {}, fillText() {},
+        save() {}, translate() {}, scale() {}, drawImage() {}, restore() {},
+        beginPath() {}, roundRect() {}, fill() {},
+      }
+    }
+  }
+
+  const byId = new Map()
+  const getEl = (id) => {
+    if (!byId.has(id)) { const e = new FakeElement('div'); e.id = id; byId.set(id, e) }
+    return byId.get(id)
+  }
+  const colorPicker = getEl('color-picker')
+  const shades = new FakeElement('div'); shades.className = 'shades'; shades.append(new FakeElement('i'))
+  const hues = new FakeElement('div'); hues.className = 'hues'; hues.append(new FakeElement('i'))
+  colorPicker.append(shades, hues, new FakeElement('input'))
+  getEl('problem').append(new FakeElement('span'))
+  const corner = new FakeElement('div'); corner.className = 'corner'
+  const themeMeta = { content: '' }
+  const listeners = new Map()
+  const frames = []
+  const flushFrames = () => { while (frames.length) frames.shift()() }
+  const idbReq = (result) => { const r = { result }; queueMicrotask(() => r.onsuccess?.()); return r }
+  const fakeDb = { transaction: () => ({ objectStore: () => ({ getAll: () => idbReq([]) }) }) }
+
+  const sources = []
+  const fakeContext = {
+    currentTime: 0,
+    state: 'running',
+    sinkId: '',
+    destination: {},
+    sampleRate: 1000,
+    createGain: () => ({
+      gain: { value: 1, cancelScheduledValues() {}, setValueAtTime(v) { this.value = v }, linearRampToValueAtTime(v) { this.value = v } },
+      connect() { return this },
+    }),
+    createBuffer: (_ch, len) => ({ getChannelData: () => new Float32Array(len) }),
+    createBufferSource: () => {
+      const node = {
+        buffer: null,
+        onended: null,
+        connect() { return this },
+        start() { sources.push(node) },
+        stop() {},
+      }
+      return node
+    },
+    resume: async () => {},
+    setSinkId: async (id) => { fakeContext.sinkId = id },
+  }
+  class FakeAudioContext {
+    constructor() { return fakeContext }
+  }
+
+  const saved = {}
+  const setG = (k, v) => {
+    saved[k] = Object.getOwnPropertyDescriptor(globalThis, k)
+    Object.defineProperty(globalThis, k, { value: v, configurable: true, writable: true })
+  }
+
+  setG('Worker', class { postMessage() {} })
+  setG('localStorage', { getItem: () => null, setItem() {} })
+  setG('navigator', {
+    mediaDevices: {
+      enumerateDevices: async () => [{ kind: 'audiooutput', deviceId: 'default', label: 'Headphones', groupId: 'g1' }],
+      addEventListener() {},
+    },
+  })
+  setG('AudioContext', FakeAudioContext)
+  setG('indexedDB', { open: () => idbReq(fakeDb) })
+  setG('addEventListener', (type, fn) => {
+    if (!listeners.has(type)) listeners.set(type, [])
+    listeners.get(type).push(fn)
+  })
+  setG('getComputedStyle', () => ({ getPropertyValue: (n) => (n === '--base' ? '176' : n === '--mono' ? 'monospace' : '#ffffff') }))
+  setG('matchMedia', () => ({ matches: false }))
+  setG('devicePixelRatio', 1)
+  setG('requestAnimationFrame', (fn) => { frames.push(fn); return frames.length })
+  setG('setInterval', () => 0)
+  setG('document', {
+    documentElement: new FakeElement('html'),
+    body: new FakeElement('body'),
+    visibilityState: 'hidden',
+    activeElement: null,
+    getElementById: getEl,
+    createElement: (tag) => new FakeElement(tag),
+    createElementNS: (_ns, tag) => new FakeElement(tag),
+    addEventListener() {},
+    querySelector: (sel) => (sel === 'meta[name=theme-color]' ? themeMeta : sel === '.corner' ? corner : null),
+    querySelectorAll: () => [],
+  })
+
+  const pressKey = (key) => {
+    for (const fn of listeners.get('keydown') ?? []) {
+      fn({ key, repeat: false, ctrlKey: false, metaKey: false, altKey: false, preventDefault() {} })
+    }
+  }
+  const assertBlindStage = () => {
+    assert.equal(getEl('quiz-results').hidden, true)
+    assert.equal(byId.has('quiz-feedback'), false)
+    assert.equal(getEl('quiz-prompt').hidden, true)
+    assert.equal(getEl('quiz-prompt').textContent, '')
+    assert.doesNotMatch(getEl('quiz-prompt').textContent, MORSE_OR_ELLIPSIS)
+    assert.equal(getEl('quiz-stage-hint').textContent, 'Listen, then type with your physical keyboard for the best reaction time (or tap below).')
+    const stageText = `${getEl('quiz-prompt').textContent} ${getEl('quiz-stage-hint').textContent}`
+    assert.doesNotMatch(stageText, FEEDBACK_LEAK)
+    assert.doesNotMatch(stageText, /\b[ET]\b/)
+  }
+
+  try {
+    await import('../site/app.js?quiz-no-morse-prompt-test')
+    flushFrames()
+
+    getEl('open-quiz').onclick()
+    getEl('quiz-chars').value = 'E'
+    getEl('quiz-chars').onchange()
+    getEl('quiz-trials').value = '3'
+    getEl('quiz-trials').onchange()
+    getEl('quiz-show-text').checked = false
+    getEl('quiz-show-text').onchange()
+    flushFrames()
+
+    // 1. Normal audio-only quiz (showText: false, calibration: false):
+    //    warmup -> trial 1 (correct) -> trial 2 (wrong) -> trial 3 -> results
+    getEl('quiz-start').onclick()
+    await new Promise((r) => setTimeout(r, 10))
+    flushFrames()
+    assert.equal(getEl('quiz-active').hidden, false)
+    assert.equal(sources.length, 1) // VVV warm-up playing
+    assert.equal(getEl('quiz-prompt').hidden, false)
+    assert.equal(getEl('quiz-prompt').textContent, 'Initializing audio (VVV)')
+    assert.doesNotMatch(getEl('quiz-prompt').textContent, MORSE_OR_ELLIPSIS)
+    assert.equal(getEl('quiz-stage-hint').textContent, 'Listening check before the first trial.')
+    assert.equal(byId.has('quiz-feedback'), false)
+
+    // Trial 1: gap -> playing -> awaiting -> submit CORRECT ('e')
+    sources[0].onended()
+    await new Promise((r) => setTimeout(r, 10))
+    flushFrames()
+    assert.equal(getEl('quiz-progress').textContent, 'Trial 1 of 3')
+    assertBlindStage()
+
+    await new Promise((r) => setTimeout(r, 540))
+    flushFrames()
+    assert.equal(sources.length, 2) // Trial 1 playing
+    assertBlindStage()
+
+    sources[1].onended()
+    await new Promise((r) => setTimeout(r, 10))
+    flushFrames()
+    assertBlindStage()
+
+    pressKey('e')
+    flushFrames()
+    // Trial 2 (after correct answer): completely blind across gap -> playing -> awaiting
+    assert.equal(getEl('quiz-progress').textContent, 'Trial 2 of 3')
+    assertBlindStage()
+
+    await new Promise((r) => setTimeout(r, 540))
+    flushFrames()
+    assert.equal(sources.length, 3) // Trial 2 playing
+    assertBlindStage()
+
+    sources[2].onended()
+    await new Promise((r) => setTimeout(r, 10))
+    flushFrames()
+    assertBlindStage()
+
+    // Submit WRONG answer ('t') on Trial 2
+    pressKey('t')
+    flushFrames()
+    // Trial 3 (after wrong answer): still completely blind across gap -> playing -> awaiting
+    assert.equal(getEl('quiz-progress').textContent, 'Trial 3 of 3')
+    assertBlindStage()
+
+    await new Promise((r) => setTimeout(r, 540))
+    flushFrames()
+    assert.equal(sources.length, 4) // Trial 3 playing
+    assertBlindStage()
+
+    sources[3].onended()
+    await new Promise((r) => setTimeout(r, 10))
+    flushFrames()
+    assertBlindStage()
+
+    // Submit Trial 3 -> only now transitions to results and reveals scores/errors
+    pressKey('e')
+    flushFrames()
+    assert.equal(getEl('quiz-active').hidden, true)
+    assert.equal(getEl('quiz-results').hidden, false)
+    assert.equal(byId.has('quiz-feedback'), false)
+    assert.equal(getEl('quiz-tbody').querySelectorAll('tr').length, 1)
+
+    // 2. Calibration mode (calibration: true): gap phase is blank (no '…') before target flashes,
+    //    and remains blind (no per-trial feedback) after answering
+    getEl('quiz-change-settings').onclick()
+    flushFrames()
+    getEl('quiz-calibrate').onclick()
+    await new Promise((r) => setTimeout(r, 10))
+    flushFrames()
+    assert.equal(getEl('quiz-active').hidden, false)
+    assert.equal(byId.has('quiz-feedback'), false)
+    assert.equal(getEl('quiz-prompt').hidden, false)
+    assert.equal(getEl('quiz-prompt').textContent, '')
+    assert.doesNotMatch(getEl('quiz-prompt').textContent, MORSE_OR_ELLIPSIS)
+    assert.equal(getEl('quiz-stage-hint').textContent, 'Type the displayed character with your physical keyboard as fast as you can for the best reaction time (or tap below).')
+
+    await new Promise((r) => setTimeout(r, 540))
+    flushFrames()
+    assert.equal(getEl('quiz-prompt').hidden, false)
+    assert.equal(getEl('quiz-prompt').textContent, 'E')
+    assert.equal(getEl('quiz-stage-hint').textContent, 'Type the displayed character with your physical keyboard as fast as you can for the best reaction time (or tap below).')
+
+    pressKey('t') // wrong answer in calibration still shows zero feedback in next gap
+    flushFrames()
+    assert.equal(byId.has('quiz-feedback'), false)
+    assert.equal(getEl('quiz-prompt').hidden, false)
+    assert.equal(getEl('quiz-prompt').textContent, '')
+    assert.doesNotMatch(getEl('quiz-stage-hint').textContent, FEEDBACK_LEAK)
+
+    getEl('quiz-stop').onclick()
+    flushFrames()
+    assert.equal(getEl('quiz-active').hidden, true)
+
+    // 3. Normal quiz with showText: true: gap is blank (no '…'), then shows target during playing & awaiting
+    getEl('quiz-change-settings').onclick()
+    getEl('quiz-show-text').checked = true
+    getEl('quiz-show-text').onchange()
+    flushFrames()
+    const sourcesBefore = sources.length
+    getEl('quiz-start').onclick()
+    await new Promise((r) => setTimeout(r, 10))
+    flushFrames()
+    sources[sourcesBefore].onended()
+    await new Promise((r) => setTimeout(r, 10))
+    flushFrames()
+    assert.equal(byId.has('quiz-feedback'), false)
+    assert.equal(getEl('quiz-prompt').hidden, false)
+    assert.equal(getEl('quiz-prompt').textContent, '')
+    assert.doesNotMatch(getEl('quiz-prompt').textContent, MORSE_OR_ELLIPSIS)
+    assert.equal(getEl('quiz-stage-hint').textContent, 'Type the character you hear with your physical keyboard for the best reaction time (or tap below).')
+
+    await new Promise((r) => setTimeout(r, 540))
+    flushFrames()
+    assert.equal(getEl('quiz-prompt').hidden, false)
+    assert.equal(getEl('quiz-prompt').textContent, 'E')
+    assert.equal(getEl('quiz-stage-hint').textContent, 'Type the character you hear with your physical keyboard for the best reaction time (or tap below).')
+
+    sources[sourcesBefore + 1].onended()
+    await new Promise((r) => setTimeout(r, 10))
+    flushFrames()
+    assert.equal(getEl('quiz-prompt').hidden, false)
+    assert.equal(getEl('quiz-prompt').textContent, 'E')
+    assert.equal(byId.has('quiz-feedback'), false)
+
+    getEl('quiz-stop').onclick()
+    flushFrames()
+    assert.equal(getEl('quiz-active').hidden, true)
+  } finally {
+    for (const [k, desc] of Object.entries(saved)) {
+      if (desc) Object.defineProperty(globalThis, k, desc)
+      else delete globalThis[k]
+    }
+  }
+})
+
+test('app.js quiz deep links: initial load (#quiz, #fecr-quiz, ?quiz), pushState, and popstate/hashchange', async () => {
+  const createHarness = async (initialLocation, queryTag) => {
+    class FakeClassList {
+      #set = new Set()
+      add(...names) { for (const n of names) this.#set.add(n) }
+      remove(...names) { for (const n of names) this.#set.delete(n) }
+      toggle(name, force) {
+        if (force === undefined) { if (this.#set.has(name)) this.#set.delete(name); else this.#set.add(name) }
+        else if (force) this.#set.add(name)
+        else this.#set.delete(name)
+      }
+      contains(name) { return this.#set.has(name) }
+      set value(v) { this.#set = new Set(String(v).split(/\s+/).filter(Boolean)) }
+    }
+    class FakeElement {
+      constructor(tag = 'div') {
+        this.tagName = tag.toUpperCase()
+        this.childNodes = []
+        this.parentElement = null
+        this.classList = new FakeClassList()
+        this.dataset = {}
+        this.style = { setProperty() {} }
+        this.attributes = new Map()
+        this.hidden = false
+        this.disabled = false
+        this.value = ''
+        this.checked = false
+        this.textContent = ''
+        this.title = ''
+        this.id = ''
+      }
+      get children() { return this.childNodes.filter((c) => c instanceof FakeElement) }
+      get firstElementChild() { return this.children[0] ?? null }
+      get lastElementChild() { return this.children.at(-1) ?? null }
+      set className(v) { this.classList.value = v }
+      setAttribute(k, v) { this.attributes.set(k, String(v)) }
+      getAttribute(k) { return this.attributes.get(k) ?? null }
+      removeAttribute(k) { this.attributes.delete(k) }
+      toggleAttribute(k, force) { if (force) this.attributes.set(k, ''); else this.attributes.delete(k) }
+      replaceChildren(...nodes) {
+        for (const c of this.childNodes) if (c instanceof FakeElement) c.parentElement = null
+        this.childNodes = []
+        this.append(...nodes)
+      }
+      append(...nodes) {
+        for (const n of nodes) {
+          if (n instanceof FakeElement) { n.remove(); n.parentElement = this }
+          this.childNodes.push(n)
+        }
+      }
+      remove() {
+        if (!this.parentElement) return
+        const i = this.parentElement.childNodes.indexOf(this)
+        if (i >= 0) this.parentElement.childNodes.splice(i, 1)
+        this.parentElement = null
+      }
+      querySelectorAll(sel) {
+        const out = []
+        const walk = (el) => {
+          for (const c of el.children) {
+            if (sel.startsWith('.') ? c.classList.contains(sel.slice(1)) : c.tagName === sel.toUpperCase()) out.push(c)
+            walk(c)
+          }
+        }
+        walk(this)
+        return out
+      }
+      querySelector(sel) { return this.querySelectorAll(sel)[0] ?? null }
+      closest() { return null }
+      contains() { return false }
+      addEventListener() {}
+      focus() {}
+      blur() {}
+      showModal() {}
+      close() {}
+      getBoundingClientRect() { return { left: 0, top: 0, width: 100, height: 100 } }
+      getContext() {
+        return {
+          createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+          putImageData() {}, setTransform() {}, clearRect() {},
+          measureText: () => ({ width: 8 }), fillRect() {}, strokeText() {}, fillText() {},
+          save() {}, translate() {}, scale() {}, drawImage() {}, restore() {},
+          beginPath() {}, roundRect() {}, fill() {},
+        }
+      }
+    }
+
+    const byId = new Map()
+    const getEl = (id) => {
+      if (!byId.has(id)) { const e = new FakeElement('div'); e.id = id; byId.set(id, e) }
+      return byId.get(id)
+    }
+    const colorPicker = getEl('color-picker')
+    const shades = new FakeElement('div'); shades.className = 'shades'; shades.append(new FakeElement('i'))
+    const hues = new FakeElement('div'); hues.className = 'hues'; hues.append(new FakeElement('i'))
+    colorPicker.append(shades, hues, new FakeElement('input'))
+    getEl('problem').append(new FakeElement('span'))
+    const corner = new FakeElement('div'); corner.className = 'corner'
+    const themeMeta = { content: '' }
+    const listeners = new Map()
+    const frames = []
+    const flushFrames = () => { while (frames.length) frames.shift()() }
+    const idbReq = (result) => { const r = { result }; queueMicrotask(() => r.onsuccess?.()); return r }
+    const fakeDb = { transaction: () => ({ objectStore: () => ({ getAll: () => idbReq([]) }) }) }
+
+    const loc = { pathname: '/code-smore/app/', search: '', hash: '', ...initialLocation }
+    const pushed = []
+    const applyUrl = (url) => {
+      const parsed = new URL(url, 'https://enigmacurry.github.io')
+      loc.pathname = parsed.pathname
+      loc.search = parsed.search
+      loc.hash = parsed.hash
+    }
+    const fakeHistory = {
+      pushState(_state, _title, url) {
+        pushed.push(url)
+        applyUrl(url)
+      },
+    }
+
+    const saved = {}
+    const setG = (k, v) => {
+      saved[k] = Object.getOwnPropertyDescriptor(globalThis, k)
+      Object.defineProperty(globalThis, k, { value: v, configurable: true, writable: true })
+    }
+
+    setG('Worker', class { postMessage() {} })
+    setG('localStorage', { getItem: () => null, setItem() {} })
+    setG('navigator', {
+      mediaDevices: {
+        enumerateDevices: async () => [{ kind: 'audiooutput', deviceId: 'default', label: 'Headphones', groupId: 'g1' }],
+        addEventListener() {},
+      },
+    })
+    setG('AudioContext', undefined)
+    setG('indexedDB', { open: () => idbReq(fakeDb) })
+    setG('location', loc)
+    setG('history', fakeHistory)
+    setG('addEventListener', (type, fn) => {
+      if (!listeners.has(type)) listeners.set(type, [])
+      listeners.get(type).push(fn)
+    })
+    setG('getComputedStyle', () => ({ getPropertyValue: (n) => (n === '--base' ? '176' : n === '--mono' ? 'monospace' : '#ffffff') }))
+    setG('matchMedia', () => ({ matches: false }))
+    setG('devicePixelRatio', 1)
+    setG('requestAnimationFrame', (fn) => { frames.push(fn); return frames.length })
+    setG('setInterval', () => 0)
+    setG('document', {
+      documentElement: new FakeElement('html'),
+      body: new FakeElement('body'),
+      visibilityState: 'hidden',
+      activeElement: null,
+      getElementById: getEl,
+      createElement: (tag) => new FakeElement(tag),
+      createElementNS: (_ns, tag) => new FakeElement(tag),
+      addEventListener() {},
+      querySelector: (sel) => (sel === 'meta[name=theme-color]' ? themeMeta : sel === '.corner' ? corner : null),
+      querySelectorAll: () => [],
+    })
+
+    await import(`../site/app.js?${queryTag}`)
+    flushFrames()
+
+    return {
+      getEl,
+      loc,
+      pushed,
+      listeners,
+      flushFrames,
+      fire: (type) => { for (const fn of listeners.get(type) ?? []) fn() },
+      cleanup: () => {
+        for (const [k, desc] of Object.entries(saved)) {
+          if (desc) Object.defineProperty(globalThis, k, desc)
+          else delete globalThis[k]
+        }
+      },
+    }
+  }
+
+  // 1. Initial deep links (#quiz, #FECR-Quiz, ?quiz, ?fecr-quiz, ?tab=quiz, #history)
+  for (const [label, init, expected] of [
+    ['hash-quiz', { hash: '#quiz' }, 'quiz'],
+    ['hash-fecr-quiz', { hash: '#FECR-Quiz' }, 'quiz'],
+    ['query-quiz', { search: '?quiz' }, 'quiz'],
+    ['query-fecr-quiz', { search: '?fecr-quiz=1' }, 'quiz'],
+    ['query-tab-quiz', { search: '?foo=1&tab=quiz' }, 'quiz'],
+    ['hash-history', { hash: '#history' }, 'history'],
+  ]) {
+    const h = await createHarness(init, `quiz-deeplink-${label}`)
+    try {
+      assert.equal(document.body.dataset.tab, expected, `expected tab=${expected} for ${label}`)
+      assert.equal(h.pushed.length, 0, `initial load should not call pushState for ${label}`)
+    } finally {
+      h.cleanup()
+    }
+  }
+
+  // 2. pushState navigation (preserving unrelated query params, stripping quiz/tab params)
+  //    plus popstate & hashchange stopping an active drill when leaving #quiz
+  const h = await createHarness({ pathname: '/code-smore/app/', search: '?foo=bar&tab=receive', hash: '' }, 'quiz-deeplink-nav')
+  try {
+    assert.equal(document.body.dataset.tab, 'receive')
+
+    // Click #open-quiz -> pushes clean #quiz URL preserving ?foo=bar
+    h.getEl('open-quiz').onclick()
+    h.flushFrames()
+    assert.equal(document.body.dataset.tab, 'quiz')
+    assert.deepEqual(h.pushed, ['/code-smore/app/?foo=bar#quiz'])
+
+    // Click #close-quiz -> restores clean base URL without #quiz
+    h.getEl('close-quiz').onclick()
+    h.flushFrames()
+    assert.equal(document.body.dataset.tab, 'receive')
+    assert.deepEqual(h.pushed, ['/code-smore/app/?foo=bar#quiz', '/code-smore/app/?foo=bar'])
+
+    // hashchange to #fecr-quiz enters quiz without pushing duplicate history
+    const pushesBefore = h.pushed.length
+    h.loc.hash = '#fecr-quiz'
+    h.fire('hashchange')
+    h.flushFrames()
+    assert.equal(document.body.dataset.tab, 'quiz')
+    assert.equal(h.pushed.length, pushesBefore)
+
+    // Start an active calibration drill, then navigate back via popstate -> stops drill cleanly
+    h.getEl('quiz-calibrate').onclick()
+    await new Promise((r) => setTimeout(r, 10))
+    h.flushFrames()
+    assert.equal(h.getEl('quiz-active').hidden, false)
+
+    h.loc.search = ''
+    h.loc.hash = ''
+    h.fire('popstate')
+    h.flushFrames()
+    assert.equal(document.body.dataset.tab, 'receive')
+    assert.equal(h.getEl('quiz-active').hidden, true)
+    assert.equal(h.getEl('quiz-setup').hidden, false)
+    assert.equal(h.pushed.length, pushesBefore)
+
+    // popstate forward to #quiz re-opens quiz view without pushState
+    h.loc.hash = '#quiz'
+    h.fire('popstate')
+    h.flushFrames()
+    assert.equal(document.body.dataset.tab, 'quiz')
+    assert.equal(h.pushed.length, pushesBefore)
+  } finally {
+    h.cleanup()
   }
 })

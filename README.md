@@ -294,7 +294,8 @@ Available at [EnigmaCurry.github.io/code-smore/app/](https://EnigmaCurry.github.
   default for clean single-QSO copy, plus multi-signal **Active band**, **Busy /
   QRM**, and **Weak DX** presets for practicing waterfall pitch-lock — a live
   noise-floor toggle, and a radio-safe live audio monitor).
-- **FECR Quiz**: built-in offline Fast Enough Character Recognition (WA7PGE)
+- **FECR Quiz** ([direct link](https://EnigmaCurry.github.io/code-smore/app/#quiz)
+  via `#quiz`): built-in offline Fast Enough Character Recognition (WA7PGE)
   trainer with personal baseline reaction-latency calibration, character set
   presets, physical keyboard and on-screen touch keypad input, speed/accuracy
   grading, per-character performance breakdown, and focused practice for missed
