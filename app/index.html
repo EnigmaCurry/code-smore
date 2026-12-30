@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" data-version="5e386f9be561a55520c064cdea580d1699f007af">
+<html lang="en" data-version="f3b165250f883f9270b9728bcf5ea1545b8f4061">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -20,7 +20,8 @@
       <svg class="logo" viewBox="0 0 38 8" aria-hidden="true"><path d="M4 4h.01M14 4h10M34 4h.01"/></svg>
       <h1>Code-Smore</h1>
       <button id="toggle" class="pill"></button>
-      <button id="open-quiz" class="pill"><span data-icon="quiz"></span><span>Quiz</span></button>
+      <button id="open-send" class="pill" aria-label="Send CW" title="Send CW"><span data-icon="send"></span><span>Send</span></button>
+      <button id="open-quiz" class="pill" aria-label="FECR Quiz" title="FECR Quiz"><span data-icon="quiz"></span><span>Quiz</span></button>
       <button id="open-settings" class="icon" data-icon="settings" aria-label="Settings"></button>
     </header>
     <div class="row" id="source-row">
@@ -82,18 +83,82 @@
     <div id="past"></div>
     <div id="saved" hidden></div>
   </section>
+  <section id="send" aria-label="Send CW">
+    <header>
+      <svg class="logo" viewBox="0 0 38 8" aria-hidden="true"><path d="M4 4h.01M14 4h10M34 4h.01"/></svg>
+      <h1>Send CW</h1>
+      <button id="send-open-quiz" class="pill"><span data-icon="quiz"></span><span>Quiz</span></button>
+      <button id="close-send" class="pill"><span data-icon="back"></span><span>Back to Receive</span></button>
+      <button id="send-settings" class="icon" data-icon="settings" aria-label="Settings"></button>
+    </header>
+    <div id="send-body">
+      <div class="send-wrap">
+        <p id="send-error" class="quiz-error" role="alert" hidden></p>
+        <div class="send-field">
+          <div class="send-label-row">
+            <label for="send-input" id="send-input-label">Message</label>
+            <span id="send-stats" class="dim"></span>
+          </div>
+          <textarea id="send-input" rows="4" spellcheck="false" autocomplete="off" placeholder="Type text to send as CW (e.g. CQ CQ DE W1AW K &lt;BK&gt;)…"></textarea>
+          <div class="send-toolbar">
+            <div id="send-chips" class="send-chips" role="group" aria-label="Insert prosign or abbreviation">
+              <button type="button" class="chip" data-send-insert="CQ ">CQ</button>
+              <button type="button" class="chip" data-send-insert="&lt;AR&gt;">&lt;AR&gt;</button>
+              <button type="button" class="chip" data-send-insert="&lt;BT&gt;">&lt;BT&gt;</button>
+              <button type="button" class="chip" data-send-insert="&lt;BK&gt;">&lt;BK&gt;</button>
+              <button type="button" class="chip" data-send-insert="&lt;KN&gt;">&lt;KN&gt;</button>
+              <button type="button" class="chip" data-send-insert="&lt;SK&gt;">&lt;SK&gt;</button>
+            </div>
+            <button type="button" id="send-clear" class="text">Clear</button>
+          </div>
+        </div>
+        <div id="send-monitor" class="send-monitor" hidden>
+          <div class="send-monitor-head">
+            <span id="send-status-badge" class="quiz-badge"></span>
+            <span id="send-progress-text" class="quiz-progress"></span>
+          </div>
+          <div class="quiz-bar"><i id="send-bar-fill"></i></div>
+          <div id="send-tokens" class="send-tokens" aria-live="off"></div>
+        </div>
+        <div id="send-translation" class="send-translation" hidden>
+          <div class="send-label-row">
+            <span id="send-translation-label" class="dim"></span>
+            <button type="button" id="send-copy-output" class="text">Copy</button>
+          </div>
+          <pre id="send-output" class="send-output"></pre>
+        </div>
+        <div class="send-grid">
+          <label class="quiz-num"><span>Speed (WPM) <em id="send-dot-ms" class="dim"></em></span><input type="number" id="send-wpm" min="5" max="60" step="1"></label>
+          <label class="quiz-num"><span>Spacing (WPM) <em id="send-spacing-mode" class="dim"></em></span><input type="number" id="send-farnsworth" min="5" max="60" step="1"></label>
+          <label class="quiz-num"><span>Tone (Hz)</span><input type="number" id="send-tone" min="300" max="1200" step="10"></label>
+        </div>
+        <div class="quiz-toggles">
+          <label class="quiz-check"><input type="checkbox" id="send-live"><span>Send as you type (live keyer)</span></label>
+          <label class="quiz-check"><input type="checkbox" id="send-morse-input"><span>Input is Morse code</span></label>
+          <label class="quiz-check"><input type="checkbox" id="send-show-text"><span>Show Morse / decoded text</span></label>
+        </div>
+        <div class="quiz-actions">
+          <button type="button" id="send-play" class="main">Send</button>
+          <button type="button" id="send-stop" class="pill" disabled>Stop</button>
+          <button type="button" id="send-download" class="pill">Download WAV</button>
+          <button type="button" id="send-loopback" class="pill">Open in Receiver</button>
+        </div>
+      </div>
+    </div>
+  </section>
   <section id="quiz" aria-label="FECR Quiz">
     <header>
       <svg class="logo" viewBox="0 0 38 8" aria-hidden="true"><path d="M4 4h.01M14 4h10M34 4h.01"/></svg>
       <h1>FECR Quiz</h1>
+      <button id="quiz-open-send" class="pill"><span data-icon="send"></span><span>Send</span></button>
       <button id="close-quiz" class="pill"><span data-icon="back"></span><span>Back to Receive</span></button>
       <button id="quiz-settings" class="icon" data-icon="settings" aria-label="Settings"></button>
     </header>
     <div id="quiz-body">
       <div class="quiz-wrap">
+        <p id="quiz-error" class="quiz-error" role="alert" hidden></p>
         <div id="quiz-setup">
           <p class="quiz-intro dim">Fast Enough Character Recognition (WA7PGE): hear a Morse character and answer as soon as you recognize it. Type with your physical keyboard to measure the best reaction time (or use the keypad below on touch devices), and calibrate your baseline first to subtract your personal input latency.</p>
-          <p id="quiz-error" class="quiz-error" role="alert" hidden></p>
           <div class="quiz-field">
             <div class="quiz-label-row">
               <label for="quiz-chars">Characters</label>
@@ -138,6 +203,7 @@
         <div id="quiz-results" hidden>
           <div id="quiz-callout" class="quiz-callout"></div>
           <dl id="quiz-metrics" class="quiz-metrics"></dl>
+          <div id="quiz-scale" class="quiz-scale" hidden></div>
           <div id="quiz-result-actions" class="quiz-actions">
             <button type="button" id="quiz-use-baseline" class="main" hidden></button>
             <button type="button" id="quiz-save-baseline" class="pill" hidden>Save baseline</button>
@@ -145,10 +211,11 @@
             <button type="button" id="quiz-again" class="main">Run again</button>
             <button type="button" id="quiz-change-settings" class="pill">Change settings</button>
           </div>
+          <p id="quiz-table-hint" class="quiz-table-hint dim">Click or tap any character to hear its sound.</p>
           <div class="quiz-table-wrap">
             <table id="quiz-table">
               <thead>
-                <tr><th>Char</th><th>Morse</th><th>Trials</th><th>Correct</th><th>Incorrect</th><th>Avg correct</th><th>Avg incorrect</th></tr>
+                <tr><th>Char</th><th>Trials</th><th>Correct</th><th>Incorrect</th><th>Avg correct</th><th>Avg incorrect</th></tr>
               </thead>
               <tbody id="quiz-tbody"></tbody>
             </table>
@@ -167,8 +234,9 @@
   </div>
   <nav>
     <button data-tab="receive"><span data-icon="receive"></span>Receive</button>
-    <button data-tab="history"><span data-icon="clock"></span>History</button>
+    <button data-tab="send"><span data-icon="send"></span>Send</button>
     <button data-tab="quiz"><span data-icon="quiz"></span>Quiz</button>
+    <button data-tab="history"><span data-icon="clock"></span>History</button>
   </nav>
 </footer>
 <div id="selection-bar" role="toolbar" aria-label="Selected text" hidden>
