@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" data-version="f7544ff776c0f8ce6c7cd3d665d413b092b97894">
+<html lang="en" data-version="183fae605b7c336cf6de99bac0eb9793f6bbff4b">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -20,6 +20,7 @@
       <svg class="logo" viewBox="0 0 38 8" aria-hidden="true"><path d="M4 4h.01M14 4h10M34 4h.01"/></svg>
       <h1>Code-Smore</h1>
       <button id="toggle" class="pill"></button>
+      <button id="open-quiz" class="pill"><span data-icon="quiz"></span><span>Quiz</span></button>
       <button id="open-settings" class="icon" data-icon="settings" aria-label="Settings"></button>
     </header>
     <div class="row" id="source-row">
@@ -32,6 +33,7 @@
         <option value="dx">Weak DX</option>
       </select>
       <button id="sim-sound" class="icon" aria-label="Mute the simulated band" aria-pressed="true" hidden></button>
+      <button id="sim-noise" class="icon" aria-label="Disable the noise floor" aria-pressed="true" hidden></button>
       <input type="file" id="file" accept="audio/*,.flac,.wav,.ogg,.mp3,.m4a" hidden>
       <button id="show-waterfall" class="chip" aria-label="Show the waterfall" title="Show the waterfall" hidden><span id="waterfall-icon"></span><span>Waterfall</span></button>
       <span id="live">
@@ -80,6 +82,82 @@
     <div id="past"></div>
     <div id="saved" hidden></div>
   </section>
+  <section id="quiz" aria-label="FECR Quiz">
+    <header>
+      <svg class="logo" viewBox="0 0 38 8" aria-hidden="true"><path d="M4 4h.01M14 4h10M34 4h.01"/></svg>
+      <h1>FECR Quiz</h1>
+      <button id="close-quiz" class="pill"><span data-icon="back"></span><span>Back to Receive</span></button>
+      <button id="quiz-settings" class="icon" data-icon="settings" aria-label="Settings"></button>
+    </header>
+    <div id="quiz-body">
+      <div class="quiz-wrap">
+        <div id="quiz-setup">
+          <p class="quiz-intro dim">Fast Enough Character Recognition (WA7PGE): hear a Morse character and answer as soon as you recognize it. Calibrate your baseline first to subtract your personal keyboard or tap reaction latency.</p>
+          <p id="quiz-error" class="quiz-error" role="alert" hidden></p>
+          <div class="quiz-field">
+            <div class="quiz-label-row">
+              <label for="quiz-chars">Characters</label>
+              <span id="quiz-char-count" class="dim"></span>
+            </div>
+            <div class="quiz-presets" role="group" aria-label="Character set presets">
+              <button type="button" class="chip" data-quiz-preset="alnum">Letters + Numbers</button>
+              <button type="button" class="chip" data-quiz-preset="letters">Letters</button>
+              <button type="button" class="chip" data-quiz-preset="numbers">Numbers</button>
+              <button type="button" class="chip" data-quiz-preset="punct">Punctuation</button>
+            </div>
+            <input type="text" id="quiz-chars" spellcheck="false" autocomplete="off" autocapitalize="characters">
+          </div>
+          <div class="quiz-grid">
+            <label class="quiz-num"><span>Speed (WPM) <em id="quiz-dot-ms" class="dim"></em></span><input type="number" id="quiz-wpm" min="5" max="60" step="1"></label>
+            <label class="quiz-num"><span>Tone (Hz)</span><input type="number" id="quiz-tone" min="300" max="1200" step="10"></label>
+            <label class="quiz-num"><span>Trials</span><input type="number" id="quiz-trials" min="1" max="200" step="1"></label>
+            <label class="quiz-num"><span>Baseline (ms)</span><input type="number" id="quiz-baseline" min="0" max="2000" step="10"></label>
+          </div>
+          <div class="quiz-toggles">
+            <label class="quiz-check"><input type="checkbox" id="quiz-randomize"><span>True random (with replacement)</span></label>
+            <label class="quiz-check"><input type="checkbox" id="quiz-show-text"><span>Show character hint</span></label>
+          </div>
+          <div class="quiz-actions">
+            <button type="button" id="quiz-start" class="main">Start quiz</button>
+            <button type="button" id="quiz-calibrate" class="pill">Calibrate baseline</button>
+          </div>
+        </div>
+        <div id="quiz-active" hidden>
+          <div class="quiz-status">
+            <span id="quiz-mode-badge" class="quiz-badge"></span>
+            <span id="quiz-progress" class="quiz-progress"></span>
+            <button type="button" id="quiz-stop" class="pill">Stop (Esc)</button>
+          </div>
+          <div class="quiz-bar"><i id="quiz-bar-fill"></i></div>
+          <div id="quiz-stage">
+            <div id="quiz-prompt" class="quiz-prompt" aria-live="polite"></div>
+            <p id="quiz-stage-hint" class="dim"></p>
+            <p id="quiz-feedback" class="quiz-feedback" aria-live="polite" hidden></p>
+          </div>
+          <div id="quiz-keypad" class="quiz-keypad" role="group" aria-label="Character keypad"></div>
+        </div>
+        <div id="quiz-results" hidden>
+          <div id="quiz-callout" class="quiz-callout"></div>
+          <dl id="quiz-metrics" class="quiz-metrics"></dl>
+          <div id="quiz-result-actions" class="quiz-actions">
+            <button type="button" id="quiz-use-baseline" class="main" hidden></button>
+            <button type="button" id="quiz-save-baseline" class="pill" hidden>Save baseline</button>
+            <button type="button" id="quiz-practice-missed" class="pill" hidden></button>
+            <button type="button" id="quiz-again" class="main">Run again</button>
+            <button type="button" id="quiz-change-settings" class="pill">Change settings</button>
+          </div>
+          <div class="quiz-table-wrap">
+            <table id="quiz-table">
+              <thead>
+                <tr><th>Char</th><th>Morse</th><th>Trials</th><th>Correct</th><th>Incorrect</th><th>Avg correct</th><th>Avg incorrect</th></tr>
+              </thead>
+              <tbody id="quiz-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
 </main>
 <footer>
   <div id="problem" role="alert" hidden><span></span><button class="text" id="act"></button><button class="icon" data-icon="close" id="dismiss" aria-label="Dismiss"></button></div>
@@ -91,6 +169,7 @@
   <nav>
     <button data-tab="receive"><span data-icon="receive"></span>Receive</button>
     <button data-tab="history"><span data-icon="clock"></span>History</button>
+    <button data-tab="quiz"><span data-icon="quiz"></span>Quiz</button>
   </nav>
 </footer>
 <div id="selection-bar" role="toolbar" aria-label="Selected text" hidden>
