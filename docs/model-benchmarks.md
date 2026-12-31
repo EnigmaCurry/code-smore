@@ -8,6 +8,9 @@ real IC-7300 recordings. Every number on this page comes from one command,
 identical results. Timings depend on the machine (here an AMD Ryzen 9 9950X,
 PyTorch 2.16 CPU on one thread, Rust release build).
 
+<img width="1800" height="3530" alt="image" src="https://github.com/user-attachments/assets/afe430ab-b71d-416f-a210-574d6576731e" />
+
+
 ## Headline numbers
 
 | | |
