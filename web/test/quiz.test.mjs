@@ -319,8 +319,13 @@ test('FecrQuiz controller timing: warmup VVV, early answer 0 ms, baseline clampi
     p?.resolve(true)
   }
   const fireTimer = () => {
-    const t = timers.shift()
-    if (t && !t.cancelled) t.fn()
+    while (timers.length) {
+      const t = timers.shift()
+      if (!t.cancelled) {
+        t.fn()
+        return
+      }
+    }
   }
 
   const quiz = new FecrQuiz({
@@ -426,6 +431,203 @@ test('FecrQuiz controller timing: warmup VVV, early answer 0 ms, baseline clampi
   await quiz.start({ calibration: true })
   assert.equal(quiz.phase, 'gap')
   quiz.stop({ showResults: true })
+  assert.equal(quiz.phase, 'idle')
+})
+
+test('FecrQuiz delayed character hint: hintDelayMs, calibration immediacy, awaiting delay, and clean cancellation', async () => {
+  let clock = 1000
+  const timers = []
+  let pendingAudio = null
+  const audio = {
+    sampleRate: 1000,
+    async prepare() {},
+    play() {
+      return new Promise((resolve) => {
+        pendingAudio = { resolve }
+      })
+    },
+    stop() {
+      if (pendingAudio) {
+        const p = pendingAudio
+        pendingAudio = null
+        p.resolve(false)
+      }
+    },
+  }
+  const finishAudio = () => {
+    const p = pendingAudio
+    pendingAudio = null
+    p?.resolve(true)
+  }
+  const activeTimers = () => timers.filter((t) => !t.cancelled && !t.fired)
+  const fire = (entry) => {
+    entry.fired = true
+    entry.fn()
+  }
+
+  const quiz = new FecrQuiz({
+    prepareOutput: async () => ({ sink: '' }),
+    audio,
+    now: () => clock,
+    setTimer: (fn, ms) => {
+      const entry = { fn, ms, cancelled: false, fired: false }
+      timers.push(entry)
+      return entry
+    },
+    clearTimer: (entry) => {
+      if (entry) entry.cancelled = true
+    },
+    rng: makeRng(9),
+    storage: { getItem: () => null, setItem() {} },
+  })
+
+  // 1. hintDelayMs === baselineMs + 2 * dotMs (including baselineMs === 0 -> 2 * dotMs)
+  quiz.set('wpm', 20) // dotMs = 60
+  quiz.set('baselineMs', 500)
+  assert.equal(quiz.hintDelayMs, 620)
+  quiz.set('wpm', 30) // dotMs = 40
+  quiz.set('baselineMs', 300)
+  assert.equal(quiz.hintDelayMs, 380)
+  quiz.set('baselineMs', 0)
+  assert.equal(quiz.hintDelayMs, 80)
+  quiz.set('wpm', 20) // dotMs = 60
+  assert.equal(quiz.hintDelayMs, 120)
+
+  // Restore standard timing for trial lifecycle checks
+  quiz.set('characters', 'ET')
+  quiz.set('trials', 3)
+  quiz.set('baselineMs', 500)
+  quiz.set('showText', true)
+  assert.equal(quiz.hintDelayMs, 620)
+
+  // 2. Calibration mode: hintVisible is false during gap, true immediately upon awaiting, no hint timer
+  await quiz.start({ calibration: true })
+  assert.equal(quiz.phase, 'gap')
+  assert.equal(quiz.hintVisible, false)
+  assert.equal(activeTimers().length, 1)
+  fire(activeTimers()[0])
+  assert.equal(quiz.phase, 'awaiting')
+  assert.equal(quiz.hintVisible, true)
+  assert.equal(activeTimers().length, 0)
+  quiz.submitAnswer(quiz.currentPrompt)
+  assert.equal(quiz.phase, 'gap')
+  assert.equal(quiz.hintVisible, false)
+  quiz.stop({ showResults: false })
+  assert.equal(quiz.hintVisible, false)
+
+  // 3. Normal quiz with showText: true
+  let changes = 0
+  quiz.onchange = () => { changes++ }
+  const startPromise = quiz.start({ calibration: false })
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.equal(quiz.phase, 'warmup')
+  assert.equal(quiz.hintVisible, false)
+  finishAudio()
+  await startPromise
+  assert.equal(quiz.phase, 'gap')
+  assert.equal(quiz.hintVisible, false)
+
+  // Trial 1: stays false through playing and early awaiting, flips true after hintDelayMs
+  assert.equal(activeTimers().length, 1)
+  const gap1 = activeTimers()[0]
+  assert.equal(gap1.ms, 500)
+  fire(gap1)
+  assert.equal(quiz.phase, 'playing')
+  assert.equal(quiz.hintVisible, false)
+  assert.equal(activeTimers().length, 0)
+
+  clock = 2000
+  finishAudio()
+  await new Promise((r) => setTimeout(r, 0))
+  assert.equal(quiz.phase, 'awaiting')
+  assert.equal(quiz.hintVisible, false)
+  assert.equal(activeTimers().length, 1)
+  const hint1 = activeTimers()[0]
+  assert.equal(hint1.ms, 620)
+
+  const changesBeforeHint = changes
+  fire(hint1)
+  assert.equal(quiz.hintVisible, true)
+  assert.equal(changes, changesBeforeHint + 1)
+
+  quiz.submitAnswer(quiz.currentPrompt)
+  assert.equal(quiz.phase, 'gap')
+  assert.equal(quiz.hintVisible, false)
+
+  // Trial 2: submitAnswer before hintDelayMs cancels hint timer cleanly without leaking into Trial 3
+  assert.equal(activeTimers().length, 1)
+  const gap2 = activeTimers()[0]
+  assert.equal(gap2.ms, 500)
+  fire(gap2)
+  assert.equal(quiz.phase, 'playing')
+  assert.equal(quiz.hintVisible, false)
+  clock = 3000
+  finishAudio()
+  await new Promise((r) => setTimeout(r, 0))
+  assert.equal(quiz.phase, 'awaiting')
+  assert.equal(quiz.hintVisible, false)
+  assert.equal(activeTimers().length, 1)
+  const hint2 = activeTimers()[0]
+  assert.equal(hint2.ms, 620)
+
+  clock = 3100
+  quiz.submitAnswer(quiz.currentPrompt)
+  assert.equal(hint2.cancelled, true)
+  assert.equal(quiz.phase, 'gap')
+  assert.equal(quiz.hintVisible, false)
+
+  // Stale callback from Trial 2 must not leak into Trial 3 gap or playing/awaiting
+  hint2.fn()
+  assert.equal(quiz.hintVisible, false)
+
+  // Trial 3: stop() before hintDelayMs cancels hint timer cleanly
+  assert.equal(activeTimers().length, 1)
+  const gap3 = activeTimers()[0]
+  assert.equal(gap3.ms, 500)
+  fire(gap3)
+  assert.equal(quiz.phase, 'playing')
+  assert.equal(quiz.hintVisible, false)
+  hint2.fn()
+  assert.equal(quiz.hintVisible, false)
+  clock = 4000
+  finishAudio()
+  await new Promise((r) => setTimeout(r, 0))
+  assert.equal(quiz.phase, 'awaiting')
+  assert.equal(quiz.hintVisible, false)
+  assert.equal(activeTimers().length, 1)
+  const hint3 = activeTimers()[0]
+  assert.equal(hint3.ms, 620)
+
+  quiz.stop({ showResults: true })
+  assert.equal(hint3.cancelled, true)
+  assert.equal(quiz.phase, 'results')
+  assert.equal(quiz.hintVisible, false)
+  hint3.fn()
+  assert.equal(quiz.hintVisible, false)
+
+  // 4. With showText: false, hintVisible still flips after hintDelayMs without redundant onchange
+  quiz.set('showText', false)
+  quiz.set('baselineMs', 0)
+  const start2 = quiz.start({ calibration: false })
+  await Promise.resolve()
+  await Promise.resolve()
+  finishAudio()
+  await start2
+  assert.equal(activeTimers().length, 1)
+  fire(activeTimers()[0])
+  finishAudio()
+  await new Promise((r) => setTimeout(r, 0))
+  assert.equal(activeTimers().length, 1)
+  const hintOff = activeTimers()[0]
+  assert.equal(hintOff.ms, 120)
+  const changesBeforeSilentHint = changes
+  fire(hintOff)
+  assert.equal(quiz.hintVisible, true)
+  assert.equal(changes, changesBeforeSilentHint)
+
+  quiz.reset()
+  assert.equal(quiz.hintVisible, false)
   assert.equal(quiz.phase, 'idle')
 })
 
@@ -1397,7 +1599,8 @@ test('app.js quiz stage is blind and never displays Morse symbols or per-trial f
     flushFrames()
     assert.equal(getEl('quiz-active').hidden, true)
 
-    // 3. Normal quiz with showText: true: gap is blank (no '…'), then shows target during playing & awaiting
+    // 3. Normal quiz with showText: true: blank during gap, playing, and early awaiting,
+    //    then reveals character hint once baselineMs + 2 * dotMs (500 + 120 = 620 ms) elapses
     getEl('quiz-change-settings').onclick()
     getEl('quiz-show-text').checked = true
     getEl('quiz-show-text').onchange()
@@ -1415,14 +1618,24 @@ test('app.js quiz stage is blind and never displays Morse symbols or per-trial f
     assert.doesNotMatch(getEl('quiz-prompt').textContent, MORSE_OR_ELLIPSIS)
     assert.equal(getEl('quiz-stage-hint').textContent, 'Type the character you hear with your physical keyboard for the best reaction time (or tap below).')
 
+    // Playing phase: audio is sounding — prompt must stay blank (no visual head start)
     await new Promise((r) => setTimeout(r, 540))
     flushFrames()
+    assert.equal(sources.length, sourcesBefore + 2)
     assert.equal(getEl('quiz-prompt').hidden, false)
-    assert.equal(getEl('quiz-prompt').textContent, 'E')
+    assert.equal(getEl('quiz-prompt').textContent, '')
     assert.equal(getEl('quiz-stage-hint').textContent, 'Type the character you hear with your physical keyboard for the best reaction time (or tap below).')
 
+    // Early awaiting phase (right after audio ends, before baselineMs + 2 * dotMs): still blank
     sources[sourcesBefore + 1].onended()
     await new Promise((r) => setTimeout(r, 10))
+    flushFrames()
+    assert.equal(getEl('quiz-prompt').hidden, false)
+    assert.equal(getEl('quiz-prompt').textContent, '')
+    assert.equal(byId.has('quiz-feedback'), false)
+
+    // After baselineMs + 2 * dotMs (620 ms) elapses with no response: character hint appears
+    await new Promise((r) => setTimeout(r, 660))
     flushFrames()
     assert.equal(getEl('quiz-prompt').hidden, false)
     assert.equal(getEl('quiz-prompt').textContent, 'E')

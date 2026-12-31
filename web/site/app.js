@@ -1237,7 +1237,7 @@ function drawQuiz() {
       say('quiz-prompt', 'Initializing audio (VVV)')
       say('quiz-stage-hint', 'Listening check before the first trial.')
     } else if (calibration || settings.showText) {
-      const showGlyph = (phase === 'playing' || phase === 'awaiting') && quiz.currentPrompt
+      const showGlyph = Boolean(quiz.currentPrompt) && (calibration ? phase === 'awaiting' : (phase === 'awaiting' && quiz.hintVisible))
       promptEl.hidden = false
       promptEl.className = 'quiz-prompt'
       say('quiz-prompt', showGlyph ? quiz.currentPrompt : '')
