@@ -453,6 +453,7 @@ export class FecrQuiz {
   reactionMs = []
   trialIndex = 0
   currentPrompt = null
+  hintVisible = false
   playingChar = null
   lastFeedback = null
   results = null
@@ -470,6 +471,7 @@ export class FecrQuiz {
   #gapMs
   #run = 0
   #timer = null
+  #hintTimer = null
   #audioEndTime = null
   #trialStartTime = null
 
@@ -498,6 +500,10 @@ export class FecrQuiz {
 
   get active() {
     return this.phase === 'warmup' || this.phase === 'gap' || this.phase === 'playing' || this.phase === 'awaiting'
+  }
+
+  get hintDelayMs() {
+    return this.settings.baselineMs + 2 * this.dotMs
   }
 
   #getStorage() {
@@ -583,6 +589,10 @@ export class FecrQuiz {
       this.#clearTimer(this.#timer)
       this.#timer = null
     }
+    if (this.#hintTimer != null) {
+      this.#clearTimer(this.#hintTimer)
+      this.#hintTimer = null
+    }
   }
 
   async start({ calibration = false, characters = null } = {}) {
@@ -625,6 +635,7 @@ export class FecrQuiz {
     this.reactionMs = []
     this.trialIndex = 0
     this.currentPrompt = null
+    this.hintVisible = false
     this.lastFeedback = null
     this.results = null
     this.#audioEndTime = null
@@ -668,6 +679,7 @@ export class FecrQuiz {
     }
     this.phase = 'gap'
     this.currentPrompt = null
+    this.hintVisible = false
     this.#audioEndTime = null
     this.#trialStartTime = null
     this.onchange()
@@ -697,11 +709,13 @@ export class FecrQuiz {
         return
       }
       this.#trialStartTime = this.#now()
+      this.hintVisible = true
       this.phase = 'awaiting'
       this.onchange()
       return
     }
 
+    this.hintVisible = false
     this.phase = 'playing'
     this.#audioEndTime = null
     this.onchange()
@@ -719,7 +733,15 @@ export class FecrQuiz {
     }
     if (run !== this.#run || !completed || this.trialIndex !== idx || this.phase !== 'playing') return
     this.#audioEndTime = this.#now()
+    this.hintVisible = false
     this.phase = 'awaiting'
+    this.#clearPendingTimer()
+    this.#hintTimer = this.#setTimer(() => {
+      this.#hintTimer = null
+      if (run !== this.#run || this.trialIndex !== idx || this.phase !== 'awaiting') return
+      this.hintVisible = true
+      if (this.settings.showText) this.onchange()
+    }, this.hintDelayMs)
     this.onchange()
   }
 
@@ -746,6 +768,8 @@ export class FecrQuiz {
       rt = Math.max(0, Math.round(elapsed - this.settings.baselineMs))
     }
 
+    this.#clearPendingTimer()
+    this.hintVisible = false
     this.responses.push(correct)
     this.typed.push(ch)
     this.reactionMs.push(rt)
@@ -833,6 +857,7 @@ export class FecrQuiz {
     this.#audio.stop()
     this.#setAudioActive(false)
     this.currentPrompt = null
+    this.hintVisible = false
     this.playingChar = null
     this.prompts = this.prompts.slice(0, this.responses.length)
     this.results = summarizeResults({
@@ -855,6 +880,7 @@ export class FecrQuiz {
     this.#audio.stop()
     this.#setAudioActive(false)
     this.currentPrompt = null
+    this.hintVisible = false
     this.playingChar = null
     if (!this.active) {
       if (hadPreview) this.onchange()
@@ -880,6 +906,7 @@ export class FecrQuiz {
 
   reset() {
     this.stop({ showResults: false })
+    this.hintVisible = false
     this.results = null
     this.lastFeedback = null
     this.error = null
