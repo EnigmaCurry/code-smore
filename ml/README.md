@@ -13,6 +13,7 @@ the export byte layout and the forward-pass / GRU contract.
 | `synth.py` | synthetic 2 m CW/SSB/FM(MCW) generator + `SynthDataset` |
 | `train.py` | training (CTCLoss, AdamW, cosine+Warmup, AMP, SpecAugment, buckets) |
 | `eval.py`  | WAV/FLAC decoding, CER/WER/RTF against a manifest |
+| `benchmark.py` | reproducible benchmark: validation buckets, training-distribution holdout, SNR sweep, real recordings |
 | `export.py` | BatchNorm folding + `smore_cw_v1.bin` export/import + parity fixture |
 | `metrics.py` | CER / WER / Levenshtein |
 | `FORMAT.md` | the binary format and numerical contract |
@@ -42,9 +43,18 @@ uv pip install --python .venv/bin/python -e .
 python -m ml.train --out runs/train --epochs 50 --batch-size 32 --device cuda
 python -m ml.eval runs/train/best_smore_cw_v1.bin manifest.json --device cpu
 python -m ml.export runs/train/checkpoint_best.pt smore_cw_v1.bin --dtype f32
+python -m ml.benchmark models/smore_cw_v1.bin   # run from the repository root
 ```
 
 A manifest is a JSON list of `{"audio": "path/to.wav", "text": "CQ DE K1ABC"}`.
+
+`ml.benchmark` scores a model on the fixed validation buckets, a seeded
+1,000-clip holdout from the training distribution (with train-style vs. eval
+CTC loss), an SNR sweep and the recordings in `sample/`. Add `--rust-bin
+target/release/code-smore` to include the pure-Rust CLI and the legacy
+decoder, `--json OUT.json` / `--markdown OUT.md` to save the results, and
+`--fast` for a smoke test in under 10 seconds. The results for the shipped
+model are in [`docs/model-benchmarks.md`](../docs/model-benchmarks.md).
 
 ## Docker (CUDA, Blackwell sm_120)
 

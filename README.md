@@ -271,6 +271,33 @@ FLAC manifests. See [ml/README.md](ml/README.md) to train and export a custom
   speed ambiguity (`TT M M TT`), alternating `ETETET` merges, and Farnsworth
   spacing on uniform single-element runs.
 
+**Measured results** (`python -m ml.benchmark`, seed `20261230`; full tables and
+method in [docs/model-benchmarks.md](docs/model-benchmarks.md)):
+
+- **Synthetic holdout**: 1,000 unseen clips from the training distribution
+  (840 CW, 160 pure noise). 7.49% whole-clip corpus CER (8.10% streaming),
+  16.04% WER, 78.9% of clips exact. The three tiers at +8 dB and above are at
+  0.26%–1.09% CER; the "challenging" tier (-5..+8 dB with QSB, QRM, QRN and
+  reverb) is at 21%.
+- **Train vs. eval loss**: training clips are synthesised on the fly and never
+  reused, so there is no stored training set to memorise. On those 1,000
+  clips the CTC loss is 0.2108 in eval mode and 0.2162 with the training-time
+  `SpecAugment` on.
+- **Validation buckets** (`make_val_buckets(seed=0)`, the checkpoint
+  criterion): 0.80% mean whole-clip CER (2.75% streaming) over the 9 CW
+  buckets, and 0 hallucinated characters on the 12 pure-noise clips (also 0 on
+  the holdout's 160).
+- **Real IC-7300 recordings** (pure-Rust CLI, default / `--click-filter`):
+  straight key 7.21% / 6.31%, paddle 6.43% / 6.43%, paddle 20 WPM
+  9.09% / 8.08%, indirect 15.50% / 15.50% CER.
+- **SNR sweep**: at 0 dB and above on a clean channel the blind neural decoder
+  is at or below 0.8% streaming corpus CER (<= 0.3% whole-clip);
+  `--legacy-decoder`, given each clip's exact pitch and speed with default
+  `-t 0.3`, is between 33% and 99%.
+- **CPU speed**: `receive --file` decodes those recordings at 15.6x real time
+  on one core (45.8x with `--no-preview`); one 6 s window is a 30 ms forward
+  pass.
+
 ## Using `code-smore` Across Surfaces
 
 ### Web App
@@ -547,6 +574,7 @@ cargo install code-smore --features pipewire
 - [web/README.md](web/README.md) — WebAssembly browser receiver
 - [android/README.md](android/README.md) — Android receiver app
 - [ml/README.md](ml/README.md) — Python training, evaluation, and Docker Blackwell setup
+- [docs/model-benchmarks.md](docs/model-benchmarks.md) — Measured accuracy, loss, and speed of `smore_cw_v1` on synthetic and real audio
 - [ml/FORMAT.md](ml/FORMAT.md) — `smore_cw_v1.bin` binary layout and numerical contract
 - [sample/](sample/) — Real IC-7300 CW recordings used in evaluation
 - [DEVELOPMENT.md](DEVELOPMENT.md) — Local development workflow, `just` recipes, and releases
